@@ -510,7 +510,7 @@ then the gap between the route tick where `port1_polls` stops and the row where
 it resumes is the encode, in `cpu_tick`. Deleting that one call restores the
 1.1.3 boot timeline, which is the control.
 
-### The patch, ready to apply
+### The patch, and the local commit that carries it
 
 `docs/sdk/psx-mc-lzss-chain.patch` carries both changes against `psx-mc` at the
 pinned revision, applied at the fork root (`git apply`):
@@ -540,13 +540,21 @@ then; after the pin bump the lab can call the SDK's `compress_with` and the
 module goes away.
 
 Checked against the pinned tree, not just reasoned about: the patch applied to
-`.psoxide/sdk/crates/psx-mc` with no fuzz, `cargo test -p psx-mc --features
-compress` ran **62 passed** in 0.16 s (the two new ones included), the two
-`tools/host-tests` suites that touch compression still passed against it, and
-the PS1 build of `game` with `save::plan` flipped to
-`write_compressed_in_place_with` completed with cache-gate and inline-gate both
-`PASS`. The pinned tree was then restored byte for byte. `docs/sdk/README.md`
-has the apply/verify/bump steps.
+`.psoxide/sdk/crates/psx-mc` with no fuzz, `cargo test -p psx-mc
+--no-default-features --features compress` ran **62 passed** in 0.16 s (the two
+new ones included), the two `tools/host-tests` suites that touch compression
+still passed against it, and the PS1 build of `game` with `save::plan` flipped
+to `write_compressed_in_place_with` completed with cache-gate and inline-gate
+both `PASS`. The pinned tree was then restored byte for byte.
+
+It is also already a commit, not just a diff: a local clone of the fork at
+`~/.build/PSoXide-voxide` has it as **`845d12f`** on `voxide-opt`, parent
+`15fa85b` (the exact revision the lock pins), 62 tests passing, with nothing
+pushed. `make psoxide` auto-detects that directory and hydrates `.psoxide/`
+from it, so the flip can be built before the pin moves; `PSOXIDE_FROM=` forces
+the pinned tree back. After `git push origin voxide-opt`, the remaining work is
+the one-line `components.lock.json` bump. `docs/sdk/README.md` has the exact
+commands.
 
 ### Both changes belong in the fork
 

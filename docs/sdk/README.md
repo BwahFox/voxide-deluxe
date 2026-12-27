@@ -30,22 +30,47 @@ which is exactly the card compression exists for, it returns `NoSpace`.
   the scan's stored size; a compressed in-place re-save succeeds on a card with
   **zero** free blocks where `write_compressed` fails.
 
-### Apply it
+### It is already a commit, waiting on a push
+
+The change is staged on a local clone of the fork at
+`~/.build/PSoXide-voxide`, as `845d12f` on `voxide-opt`, parent `15fa85b`
+(exactly the revision `components.lock.json` pins):
 
 ```bash
-cd ~/.build/psoxide                 # or wherever the fork is checked out
-git checkout voxide-opt
-patch -p1 < /path/to/voxide-deluxe/docs/sdk/psx-mc-lzss-chain.patch
-cargo test -p psx-mc --features compress
-git commit -am "psx-mc: hash-chain encoder and in-place compressed writes"
-git push origin voxide-opt
+cd ~/.build/PSoXide-voxide
+git log --oneline -1              # 845d12f psx-mc: hash-chain LZSS finder and in-place compressed writes
+git push origin voxide-opt        # the only step that needs the network
 ```
 
-The patch is rooted at the fork top, so paths are `sdk/crates/psx-mc/src/...`.
-`patch -p1 --dry-run` against a clean checkout of the pinned revision applies
-without fuzz.
+Nothing is pushed from an agent session. Until it is, the patch also applies to
+a freshly pinned checkout, rooted at the fork top (`sdk/crates/psx-mc/src/...`)
+and without fuzz:
+
+```bash
+git clone --branch voxide-opt https://github.com/BwahFox/PSoXide /some/dir
+cd /some/dir && git apply /path/to/voxide-deluxe/docs/sdk/psx-mc-lzss-chain.patch
+```
+
+The crate's tests are host tests, so run them from the SDK workspace with the
+`hw` transport off:
+
+```bash
+cd sdk && cargo test -p psx-mc --no-default-features --features compress
+# 62 passed
+```
 
 ### Then, in this repo
+
+`make psoxide` auto-detects `~/.build/PSoXide-voxide` (the Makefile's
+`LOCAL_PSOXIDE`) and hydrates `.psoxide/` from it, so the game can be built
+against the patched tree **before** the pin moves. It prints which source it
+used (`psoxide-link: hydrated local:...`). To go back to the pinned revision,
+override it empty: `make psoxide PSOXIDE_FROM=`. Until the pin is bumped the
+lock and the local build differ, so a release build must use the pinned tree.
+
+(The PS1 build that cleared the cache/inline gates — `hot=500`, 927,744 B —
+was made by applying the patch to the hydrated `.psoxide` directly. Hydrating
+from the local fork puts the same bytes there.)
 
 1. Bump `components.lock.json`'s `sdk` revision to the new commit.
 2. `make psoxide` and check the gate: `psx-gate.toml`'s `psx-mc/compress`
