@@ -980,9 +980,10 @@ shipping `hot=500` + lockstep link measured **49,768 B** free with
 **47,880 B** of boot-overlay headroom. The 1.2 sign, rail and cart art (a sign
 that faces a way and is drawn as a post and a board, the words of the nearest
 sign painted on its board, two iron rails over plank ties, an open iron tub of a
-cart) cost a further 2,992 B: the shipping build now measures **46,776 B** free
-with **44,888 B** of boot-overlay headroom, which is the `PGO_RAM_FLOOR` the
-Makefile carries.
+cart) cost a further 2,992 B (46,776 B free). Keeping the hotbar and the bars
+above it built once per change instead of every frame then paid 2,544 B back:
+the shipping build now measures **49,320 B** free with **47,432 B** of
+boot-overlay headroom, which is the `PGO_RAM_FLOOR` the Makefile carries.
 
 The wide-but-mechanical part was exactly that: every column mask, light tier,
 sky/pick/mob loop and the meshers now walk 128 planes. Two spots caught array

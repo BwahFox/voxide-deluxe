@@ -9226,10 +9226,6 @@ fn emit_box_masked(
     }
 }
 
-/// First-person held item in the bottom-right: the arm, then the item as Java
-/// holds it (a flat icon, or the block's 3D model in its real tiles), with an
-/// idle bob and a downward dip while swinging (mining/placing).
-#[inline(never)]
 /// Horizontal shift from the 320-wide UI origin to the actual screen edge.
 /// The held item/arm is a right-edge first-person overlay, not part of the
 /// centred 320px HUD; in widescreen/PC mode it must stay at the right edge.
@@ -9252,6 +9248,9 @@ pub(crate) fn hand_dx() -> i16 {
 /// instead of sampling across the wrap.
 const ICON_UVS: [(u8, u8); 4] = [(15, 0), (0, 0), (15, 15), (0, 15)];
 
+/// First-person held item in the bottom-right: the arm, then the item as Java
+/// holds it (a flat icon, or the block's 3D model in its real tiles), with an
+/// idle bob and a downward dip while swinging (mining/placing).
 fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     let bob = (sincos::sin_q12(((tick * 18) & 0x0FFF) as u16) >> 9) as i16; // ~-8..8, 1.9 s cycle
     let dip = (swing * 3) as i16; // dips down + nudges right on a swing
@@ -14913,6 +14912,8 @@ fn draw_count(x: i16, y: i16, n: u16) {
     }
 }
 
+#[inline(never)]
+#[optimize(size)]
 fn draw_hotbar(_tool: (u8, u8)) {
     let bt = unsafe { BLOCK_TEX };
     let slot = HOTBAR_SLOT;
@@ -14985,6 +14986,8 @@ fn draw_hotbar(_tool: (u8, u8)) {
 
 /// Ten heart pips, left of the hotbar (2 hp each, rounded up).
 /// Experience bar (green) just above the hotbar, filling toward the next level.
+#[inline(never)]
+#[optimize(size)]
 fn draw_xp(xp: i32) {
     let l = xp_level(xp);
     let prog = xp - xp_total(l);
@@ -15003,6 +15006,8 @@ fn draw_xp(xp: i32) {
 /// points each (minecraft.wiki/w/Armor), a half pip for an odd point, so a full
 /// diamond set fills it and a lone helmet is one pip. Grey for iron, cyan once
 /// a diamond piece is worn; hidden when bare.
+#[inline(never)]
+#[optimize(size)]
 fn draw_armor(p: &Player) {
     let (points, _) = armor_points(p);
     if points == 0 {
@@ -15042,6 +15047,8 @@ fn draw_armor(p: &Player) {
     }
 }
 
+#[inline(never)]
+#[optimize(size)]
 fn draw_hearts(health: i32) {
     let total = (MAX_HEALTH / 2) as i16;
     let hearts = ((health + 1) / 2).clamp(0, MAX_HEALTH / 2) as i16;
@@ -15064,6 +15071,8 @@ fn draw_hearts(health: i32) {
 }
 
 /// Ten hunger pips, right of the hotbar (2 food each, rounded up).
+#[inline(never)]
+#[optimize(size)]
 fn draw_food(food: i32) {
     let total = (MAX_FOOD / 2) as i16;
     let pips = ((food + 1) / 2).clamp(0, MAX_FOOD / 2) as i16;
@@ -15183,6 +15192,10 @@ static mut UI_FLUSHED: usize = 0;
 /// Start a fresh frame's UI list. Must run before the first sky primitive.
 fn ui_reset() {
     unsafe {
+        if UI_POOL_N > BARS_AT {
+            // The last frame needed the memory the kept bars are in.
+            BARS_FOR = [[0; BARS_KEY]; RENDER_ARENAS];
+        }
         UI_POOL_N = 0;
         UI_N = 0;
         UI_FLUSHED = 0;
@@ -15230,7 +15243,17 @@ fn ui_flush<const N: usize>(ot: &mut OrderingTable<N>, slot: usize) {
         let mut i = UI_N;
         while i > UI_FLUSHED {
             i -= 1;
-            let p = UI_POOL[RENDER_ARENA].as_mut_ptr().add(UI_OFF[i] as usize);
+            let pool = UI_POOL[RENDER_ARENA].as_mut_ptr();
+            let p = pool.add(UI_OFF[i] as usize);
+            if UI_WC[i] == BARS_WC {
+                // An empty node takes the slot; then it leads to the first of
+                // the bars, and the last of them to what the slot held.
+                ot.insert(slot, p, 0);
+                let (last, words) = BARS_LAST[RENDER_ARENA];
+                *pool.add(last as usize) = (words as u32) << 24 | (*p & 0x00FF_FFFF);
+                *p = p.add(1) as u32 & 0x00FF_FFFF;
+                continue;
+            }
             ot.insert(slot, p, UI_WC[i]);
         }
         UI_FLUSHED = UI_N;
@@ -15983,6 +16006,101 @@ fn screen_tint(player: &Player) {
     }
 }
 
+// The hotbar and the bars above it are over a hundred packets that change a few
+// times a minute. Each arena keeps the ones it last built, chained in draw
+// order, in the last BARS_WORDS of its UI pool behind an empty node, and links
+// them in as one entry while everything they show is the same.
+const BARS_WORDS: usize = 1280;
+const BARS_AT: usize = UI_WORDS - BARS_WORDS;
+/// Pool words left below the bars for what `draw_all_hud` draws after them.
+const BARS_TAIL: usize = 512;
+/// `UI_WC` of that entry; a real packet is never this long.
+const BARS_WC: u8 = 0xFF;
+const BARS_KEY: usize = HOTBAR_VIS + 9;
+/// What each arena's kept bars show. All zero: none kept (the scale is in it).
+static mut BARS_FOR: [[u32; BARS_KEY]; RENDER_ARENAS] = [[0; BARS_KEY]; RENDER_ARENAS];
+/// Pool offset and data words of the last kept packet.
+static mut BARS_LAST: [(u16, u8); RENDER_ARENAS] = [(0, 0); RENDER_ARENAS];
+
+/// Everything `bars_build` reads that can change.
+#[inline(always)]
+fn bars_key(p: &Player) -> [u32; BARS_KEY] {
+    let word = |s: inventory::ItemStack| {
+        s.item as u32 | (s.count as u32) << 8 | (s.durability as u32) << 16
+    };
+    let mut key = [0u32; BARS_KEY];
+    let mut i = 0;
+    unsafe {
+        while i < HOTBAR_VIS {
+            key[i] = word(STOCK.slots[i]);
+            i += 1;
+        }
+        let mut k = 0;
+        while k < 4 {
+            key[i + k] = word(STOCK.armor[k]);
+            k += 1;
+        }
+        key[i + 4] = word(STOCK.offhand);
+        key[i + 5] = UI_SCALE_Q8 as u32 | (ui_offset_x() as u16 as u32) << 16;
+        key[i + 6] = STOCK.selected as u32 | (crate::mode::creative() as u32) << 8;
+    }
+    key[i + 7] = p.xp as u32;
+    key[i + 8] = p.health as u16 as u32 | (p.food as u16 as u32) << 16;
+    key
+}
+
+#[inline(never)]
+#[optimize(size)] // while playing, only when something on them changes
+fn bars_build(p: &Player, tool: (u8, u8), hotbar: bool) {
+    if hotbar {
+        draw_hotbar(tool);
+    }
+    if !crate::mode::creative() {
+        draw_xp(p.xp);
+        draw_armor(p);
+        draw_hearts(p.health);
+        draw_food(p.food);
+    }
+}
+
+/// Queue the kept bars, building them first if they show something else. With
+/// the pool too full to keep them, draw them like everything else.
+#[inline(never)]
+fn bars_link(p: &Player, tool: (u8, u8)) {
+    unsafe {
+        let arena = RENDER_ARENA;
+        let (words, n) = (UI_POOL_N, UI_N);
+        if words + BARS_TAIL > BARS_AT || n >= UI_MAX_PACKETS {
+            return bars_build(p, tool, true);
+        }
+        let key = bars_key(p);
+        if key != BARS_FOR[arena] {
+            BARS_FOR[arena] = [0; BARS_KEY];
+            UI_POOL_N = BARS_AT + 1;
+            bars_build(p, tool, true);
+            let (end, count) = (UI_POOL_N, UI_N);
+            UI_POOL_N = words;
+            UI_N = n;
+            // Close to either limit a packet may have been dropped.
+            if end + 32 > UI_WORDS || count == n || count == UI_MAX_PACKETS {
+                return bars_build(p, tool, true);
+            }
+            let pool = UI_POOL[arena].as_mut_ptr();
+            let mut i = n;
+            while i + 1 < count {
+                let next = pool.add(UI_OFF[i + 1] as usize) as u32 & 0x00FF_FFFF;
+                *pool.add(UI_OFF[i] as usize) = (UI_WC[i] as u32) << 24 | next;
+                i += 1;
+            }
+            BARS_LAST[arena] = (UI_OFF[i], UI_WC[i]);
+            BARS_FOR[arena] = key;
+        }
+        UI_OFF[n] = BARS_AT as u16;
+        UI_WC[n] = BARS_WC;
+        UI_N = n + 1;
+    }
+}
+
 /// The whole HUD stack in one call. Pulled out of the gameplay loop for the
 /// same reason as everything else here: MIPS branches reach +/-128KB and the
 /// loop is at the edge -- the telemetry build, which adds instrumentation to it,
@@ -16008,14 +16126,11 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
         draw_tutorial(font);
         draw_sleep_prompt(font);
     }
-    if menu != MENU_INV && !(1..=3).contains(&menu) {
-        draw_hotbar(tool); // these menus draw it over their dimming
-    }
-    if !crate::mode::creative() {
-        draw_xp(player.xp);
-        draw_armor(&player);
-        draw_hearts(player.health);
-        draw_food(player.food);
+    if menu == 0 {
+        bars_link(&player, tool);
+    } else {
+        // These menus draw the hotbar over their dimming.
+        bars_build(&player, tool, menu != MENU_INV && !(1..=3).contains(&menu));
     }
     draw_hud(font, player);
     // The chunk slot belongs to the coordinate readout: with SHOW COORDINATES

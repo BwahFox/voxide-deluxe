@@ -314,7 +314,7 @@ PGO_MEASURE  = "$$PSOXIDE_PGO" measure --frontend "$(FRONTEND)" --image "$$PSOXI
 # links under it is refused, not gated. Retake
 # it from the committed build (`psoxide-pgo ram MAP`) when the shipped variant or
 # the SDK pin changes.
-PGO_RAM_FLOOR ?= 46776
+PGO_RAM_FLOOR ?= 49320
 pgo-choose: psoxide
 	PSOXIDE="$(PSOXIDE)" $(PGO) choose --crate "$(GAME)" --profile "$(PGO_PROFILE)" \
 		$(foreach v,$(PGO_VARIANTS),--variant $(v)) --ram-floor $(PGO_RAM_FLOOR) --pack $(PGO_PACK) \
