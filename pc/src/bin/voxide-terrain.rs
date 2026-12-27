@@ -66,6 +66,10 @@ fn parse_shape(arg: Option<&String>) -> Option<u8> {
         Some("middle") => Some(2),
         Some("open") => Some(3),
         Some("ranges") => Some(4),
+        Some("grand") => Some(5),
+        Some("alpine") => Some(6),
+        Some("wild") => Some(7),
+        Some("crags") => Some(8),
         _ => None,
     }
 }
@@ -182,6 +186,7 @@ fn cmd_map(args: &[String]) -> ExitCode {
     let mut flat = false;
     let mut sky = false;
     let mut shape = 0u8;
+    let mut cliffs = 0u8;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -201,10 +206,11 @@ fn cmd_map(args: &[String]) -> ExitCode {
             "--sky" => sky = true,
             "--shape" => {
                 let Some(v) = parse_shape(it.next()) else {
-                    return fail("--shape wants current, calm, middle, open or ranges");
+                    return fail("--shape wants current, calm, middle, open, ranges, grand, alpine, wild or crags");
                 };
                 shape = v;
             }
+            "--cliffs" => cliffs = it.next().and_then(|v| v.parse().ok()).unwrap_or(8),
             other => return fail(&format!("unknown argument {other:?}")),
         }
     }
@@ -214,6 +220,7 @@ fn cmd_map(args: &[String]) -> ExitCode {
     let (ox, oz) = origin.unwrap_or((-n / 2, -n / 2));
     set_mode(flat, sky);
     terrain::set_shape(shape);
+    terrain::set_cliffs(cliffs);
     let g = Ground::sample(seed, ox, oz, blocks);
 
     let w = blocks * scale;
@@ -528,16 +535,18 @@ fn cmd_view(args: &[String]) -> ExitCode {
     let (mut flat, mut sky) = (false, false);
     let (mut haze, mut haze_at) = (0.55f32, 0.55f32);
     let mut shape = 0u8;
+    let mut cliffs = 0u8;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--seed" => seed = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--shape" => {
                 let Some(v) = parse_shape(it.next()) else {
-                    return fail("--shape wants current, calm, middle, open or ranges");
+                    return fail("--shape wants current, calm, middle, open, ranges, grand, alpine, wild or crags");
                 };
                 shape = v;
             }
+            "--cliffs" => cliffs = it.next().and_then(|v| v.parse().ok()).unwrap_or(8),
             "--haze" => haze = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.55),
             "--haze-from" => haze_at = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.55),
             "--radius" => radius = it.next().and_then(|v| v.parse().ok()).unwrap_or(384),
@@ -601,6 +610,7 @@ fn cmd_view(args: &[String]) -> ExitCode {
     radius = radius.clamp(16, 2048);
     set_mode(flat, sky);
     terrain::set_shape(shape);
+    terrain::set_cliffs(cliffs);
     if let Some((x, z)) = eye {
         let y = terrain::height_at(seed, x, z).max(SEA) + 2;
         from = [x as f32, y as f32, z as f32];

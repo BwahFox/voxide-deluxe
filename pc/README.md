@@ -374,11 +374,19 @@ felt: the mean/median/p95 height step between adjacent columns, and the share of
 `docs/1.3-ROADMAP.md`). Same seed, same camera, five worlds to compare:
 
 ```bash
-for s in current calm middle open ranges; do
+for s in current calm middle open ranges grand alpine; do
   pc/target/release/voxide-terrain map  /tmp/map-$s.png  --seed 0 --blocks 2048 --shape $s
   pc/target/release/voxide-terrain view /tmp/view-$s.png --seed 0 --shape $s \
       --from 560,190,560 --look 0,40,0 --radius 620 --size 1200x675
 done
+```
+
+`--cliffs N` terraces a slow mask into `N`-block plateaus, so the same shape
+gets real walls to walk around instead of only slopes (`--cliffs 0` is off):
+
+```bash
+pc/target/release/voxide-terrain view /tmp/walls.png --seed 0 --shape grand \
+    --cliffs 9 --from 0,170,-800 --look 0,40,0 --radius 900 --size 1600x900
 ```
 
 `map` also prints the biome shares it sampled, and `view --eye X,Z` stands the

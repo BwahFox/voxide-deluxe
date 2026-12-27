@@ -133,6 +133,19 @@ pub fn shape_kind() -> u8 {
     SHAPE_KIND.load(Ordering::Relaxed)
 }
 
+/// Mesa terracing, in blocks per step: 0 is off. The terrain is a heightfield,
+/// so a cliff can only come from snapping heights to a plateau; the mask keeps
+/// it to a few regions instead of terracing the whole world.
+static CLIFF_STEP: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_cliffs(step: u8) {
+    CLIFF_STEP.store(step, Ordering::Relaxed);
+}
+
+pub fn cliff_step() -> u8 {
+    CLIFF_STEP.load(Ordering::Relaxed)
+}
+
 /// `vnoise` with a runtime lattice, for the candidate table below. The shipped
 /// path keeps the const-generic version so the compiler folds the division.
 #[inline]
@@ -175,13 +188,21 @@ const OPEN_SPLINE: [(i32, i32); 7] = [
 
 /// One shape, with every knob the retune exposes. The fields are exactly the
 /// row a `Shape` table needs on PS1 once a candidate is chosen.
+///
+/// Three octaves of hill noise matter here: `hill` sets the landform, `detail`
+/// puts ridges and valleys inside it, `fine` is texture. Relief is amplitude
+/// divided by wavelength, so a landform gets *bigger* by moving to a longer
+/// lattice, not by raising the gain on a short one -- that is the difference
+/// between a hill and 1.2's one-block-per-four-columns staircase.
 struct ShapeCfg {
     cont_s: i32,
     ero_s: i32,
     hill_s: i32,
     detail_s: i32,
+    fine_s: i32,
     gain_div: i32,
     detail_div: i32,
+    fine_div: i32,
     sea_div: i32,
     spline: &'static [(i32, i32)],
     /// Ridge threshold: above it the land climbs into a massif. 0 disables
@@ -189,24 +210,40 @@ struct ShapeCfg {
     ridge: i32,
     ridge_div: i32,
     ridge_s: i32,
+    /// Snap the relief above the coast to `terrace`-block steps; 0 is off.
+    /// A heightfield can only make a wall where the ground steps down, so
+    /// terracing is how a hillside becomes the stair-stepped rock face Alpha
+    /// is recognised by.
+    terrace: i32,
+    /// Outcrop threshold on a 96-block field: above it the column climbs into
+    /// a flat-topped rock, `o * o / rock_div` blocks high. 0 is off.
+    rock: i32,
+    rock_div: i32,
 }
 
 const CALM: ShapeCfg = ShapeCfg {
     cont_s: 224,
     ero_s: 176,
     hill_s: 96,
-    detail_s: 40,
+    detail_s: 144,
+    fine_s: 40,
     gain_div: 110,
     detail_div: 700,
+    fine_div: 700,
     sea_div: 2,
     spline: &CALM_SPLINE,
     ridge: 0,
     ridge_div: 1,
     ridge_s: 300,
+    terrace: 0,
+    rock: 0,
+    rock_div: 128,
 };
 
-/// Same frame as CALM, with more of the erosion field's range turned into
-/// relief: hills and valleys stay readable instead of settling into a plate.
+/// Same lattice set, with the erosion field actually driving relief: plains
+/// stay plains, highlands rise. The previous `middle` only raised the gain,
+/// which steepened every slope in the world instead of making some of it
+/// mountainous.
 const MIDDLE: ShapeCfg = ShapeCfg {
     gain_div: 58,
     detail_div: 420,
@@ -232,26 +269,115 @@ const RANGES: ShapeCfg = ShapeCfg {
     ..CALM
 };
 
+/// Big country: 500-block landforms with 40 blocks of relief, an erosion field
+/// wide enough for whole plains and whole highlands, and massifs on top. This
+/// is the "looks like something" shape -- long slopes are still walkable, but
+/// the horizon is worth reaching.
+const GRAND: ShapeCfg = ShapeCfg {
+    cont_s: 512,
+    ero_s: 448,
+    hill_s: 512,
+    detail_s: 192,
+    fine_s: 56,
+    gain_div: 34,
+    detail_div: 130,
+    fine_div: 500,
+    ridge: 152,
+    ridge_div: 110,
+    ridge_s: 512,
+    ..CALM
+};
+
+/// First-person country: the landforms that matter are the ones inside the PS1
+/// draw distance (~20 blocks of fog, a ~48-block ring), not the 500-block ones
+/// the map view can see. A 64-block hill with 9 blocks of relief fills the view
+/// and is still walkable at four columns to the step; the 32-block detail
+/// octave gives it shoulders and little scarps, and the 192-block ridge field
+/// puts the occasional big thing on the skyline.
+const WILD: ShapeCfg = ShapeCfg {
+    cont_s: 320,
+    ero_s: 192,
+    hill_s: 64,
+    detail_s: 32,
+    fine_s: 24,
+    gain_div: 170,
+    detail_div: 230,
+    fine_div: 900,
+    ridge: 150,
+    ridge_div: 120,
+    ridge_s: 192,
+    ..CALM
+};
+
+/// WILD plus the two things that make Alpha read as Alpha: the hillside snaps
+/// to 4-block terraces, and a slow field lifts flat-topped rock outcrops out of
+/// the ground -- the mesas and pillars that give a skyline something to hold.
+/// Stone starts at `SEA + 34` here (`rock_line`) so an outcrop top is rock and
+/// not another green hill.
+const CRAGS: ShapeCfg = ShapeCfg {
+    hill_s: 96,
+    gain_div: 130,
+    detail_s: 40,
+    detail_div: 500,
+    fine_div: 1600,
+    terrace: 5,
+    rock: 176,
+    rock_div: 52,
+    ..WILD
+};
+
+/// GRAND with the ridge field doing most of the work: most of the map is
+/// mountain, valleys are deep, and stone starts at the rock line.
+const ALPINE: ShapeCfg = ShapeCfg {
+    ridge: 120,
+    ridge_div: 90,
+    ..GRAND
+};
+
 fn shape_of(c: &ShapeCfg, s: i32, wx: i32, wz: i32) -> i32 {
     let base = spline(vnoise_s(wx, wz, s, c.cont_s), c.spline);
     let ero = vnoise_s(wx, wz, s + 31, c.ero_s);
     let hill = vnoise_s(wx, wz, s + 11, c.hill_s);
     let detail = vnoise_s(wx, wz, s + 91, c.detail_s);
+    let fine = vnoise_s(wx, wz, s + 97, c.fine_s);
     let e = ero * ero / 255;
     let mut amp = 3 + e * 27 / 255;
     if base < SEA {
         amp /= c.sea_div;
     }
-    let mut h = base + (hill - 128) * amp / c.gain_div;
+    // The terrace step is applied to the hill term alone: quantising the
+    // whole height (detail included) makes a one-column tooth at every
+    // threshold crossing, which reads as a comb of spikes on every slope.
+    let mut hill_term = (hill - 128) * amp / c.gain_div;
+    if c.terrace > 1 && base >= SEA - 2 {
+        hill_term = hill_term / c.terrace * c.terrace;
+    }
+    let mut h = base + hill_term;
     if c.detail_div != 0 {
         h += (detail - 128) * amp / c.detail_div;
+    }
+    if c.fine_div != 0 {
+        h += (fine - 128) * amp / c.fine_div;
     }
     if c.ridge != 0 && base >= SEA {
         let r = vnoise_s(wx, wz, s + 57, c.ridge_s) - c.ridge;
         if r > 0 {
             // Rock, not a dome: the crest height wobbles with a second field.
             let crest = vnoise_s(wx, wz, s + 83, 64);
-            h += r * r / c.ridge_div + (crest - 128) * r / 700;
+            h += r * r / c.ridge_div + (crest - 128) * r / 300;
+        }
+    }
+    if c.rock != 0 && base >= SEA - 2 {
+        let o = vnoise_s(wx, wz, s + 211, 96) - c.rock;
+        if o > 0 {
+            h += o * o / c.rock_div;
+        }
+    }
+    let st = cliff_step() as i32;
+    if st > 1 && base >= SEA {
+        let mask = vnoise_s(wx, wz, s + 143, 512);
+        if mask > 172 {
+            h = h / st * st + st / 2;
         }
     }
     h.clamp(2, CH - 4)
@@ -264,6 +390,10 @@ fn height_shape(kind: u8, s: i32, wx: i32, wz: i32) -> i32 {
         2 => shape_of(&MIDDLE, s, wx, wz),
         3 => shape_of(&OPEN, s, wx, wz),
         4 => shape_of(&RANGES, s, wx, wz),
+        5 => shape_of(&GRAND, s, wx, wz),
+        6 => shape_of(&ALPINE, s, wx, wz),
+        7 => shape_of(&WILD, s, wx, wz),
+        8 => shape_of(&CRAGS, s, wx, wz),
         _ => shape_from(
             vnoise::<192>(wx, wz, s),
             vnoise::<112>(wx, wz, s + 31),
@@ -283,11 +413,17 @@ fn height_shape(kind: u8, s: i32, wx: i32, wz: i32) -> i32 {
 /// Above this height a mountain column is bare stone. Cold biomes are white
 /// anyway; the rock line is about peaks.
 pub fn rock_line() -> i32 {
-    if shape_kind() == 0 {
-        SEA + 22
-    } else {
-        SEA + 34
+    match shape_kind() {
+        0 => SEA + 22,
+        // Terraced country shows its stone: an outcrop top is the point.
+        8 => SEA + 34,
+        _ => SEA + 50,
     }
+}
+
+/// Above this a mountain keeps a snow cap even in a warm region.
+pub fn summit_line() -> i32 {
+    SEA + 75
 }
 
 /// The block `gen_column` places at the surface for this biome and height.
@@ -295,9 +431,11 @@ pub fn top_block(bm: u8, h: i32) -> u8 {
     match bm {
         B_DESERT | B_OCEAN => SAND,
         B_SNOW => SNOW,
-        // 1.2 capped a mountain with snow; the retune shows the rock and
-        // leaves snow to cold regions, so a massif reads as stone instead of
-        // a white dome. Shape 0 must stay byte-identical to the PS1 game.
+        // 1.2 capped a mountain with snow; the retune shows rock on the
+        // summit approach and keeps a white cap only on the very top, so a
+        // massif reads as a mountain instead of a white dome. Shape 0 must
+        // stay byte-identical to the PS1 game.
+        B_MOUNTAIN if shape_kind() != 0 && h > summit_line() => SNOW,
         B_MOUNTAIN if h > rock_line() => {
             if shape_kind() == 0 {
                 SNOW
