@@ -302,6 +302,16 @@ pub fn play(gpu: &mut Gpu, buffers: &mut DoubleBuffer, brightness: Brightness) {
             wait += 1;
         }
     }
+    // The cap above keeps the black first frame to a second; a drive that is
+    // slower than that (cold spindle, laser retry, first read after a loader)
+    // used to leave the logo running on a fixed timeline while the song
+    // arrived late -- so the logo stayed silent, and the unmute frame had
+    // already passed. Remember whether the decode was actually running, and
+    // restart the timeline when it does start.
+    let mut ready = match audio.as_mut() {
+        Some((player, _)) => player.is_streaming(),
+        None => true,
+    };
     let mut previous = crate::read_pad().buttons;
     let mut frame: i32 = 0;
     while !skip && frame < TOTAL {
@@ -313,7 +323,15 @@ pub fn play(gpu: &mut Gpu, buffers: &mut DoubleBuffer, brightness: Brightness) {
 
         if let Some((player, level)) = audio.as_mut() {
             let _ = player.poll();
-            if frame == FADE_IN_FRAMES {
+            if !ready && player.is_streaming() {
+                // The seek landed after the pre-roll gave up: start the logo
+                // over from frame 0 so the fade-in, the hold and the music are
+                // always in step. The first frames are near-black, so the
+                // rewind reads as part of the fade rather than a flicker.
+                ready = true;
+                frame = 0;
+            }
+            if ready && frame == FADE_IN_FRAMES {
                 player.set_volume(*level, *level);
             }
         }
