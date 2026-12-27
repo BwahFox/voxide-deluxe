@@ -9024,42 +9024,36 @@ pub fn aabb_collides_dims(cx: i32, feet: i32, cz: i32, halfw: i32, height: i32) 
     let bz1 = world_to_block_z(cz + halfw);
     let mut bx = bx0;
     while bx <= bx1 {
-        // One extra layer below: a fence's collision column is 1.5 blocks tall
-        // (here 2, so even the mobs' 1.5-block hop cannot clear it).
-        let mut by = by0 - 1;
-        while by <= by1 {
-            let mut bz = bz0;
-            while bz <= bz1 {
-                let b = get_block_i32(bx, by, bz);
-                if b != AIR {
-                    if kind_of(b) == FENCE {
-                        let top = (by + 2) * BLOCK;
-                        if feet < top && feet + height > by * BLOCK {
-                            return true;
+        let mut bz = bz0;
+        while bz <= bz1 {
+            // One extra layer below: a fence's collision column is 1.5 blocks tall
+            // (here 2, so even the mobs' 1.5-block hop cannot clear it).
+            let hit = world::column_any(bx, bz, by0 - 1, by1, |b, by| {
+                if kind_of(b) == FENCE {
+                    let top = (by + 2) * BLOCK;
+                    feet < top && feet + height > by * BLOCK
+                } else if by >= by0 {
+                    match shape::solid(b) {
+                        shape::Solid::No => false,
+                        // Slabs, stairs, doors and beds collide with their boxes
+                        // only: you step onto a slab at half a block, walk under
+                        // one placed overhead, and through an open door.
+                        shape::Solid::Parts => {
+                            shape::body_hits(b, bx, by, bz, cx, feet, cz, halfw, height)
                         }
-                    } else if by >= by0 {
-                        match shape::solid(b) {
-                            shape::Solid::No => {}
-                            // Slabs, stairs, doors and beds collide with their boxes
-                            // only: you step onto a slab at half a block, walk under
-                            // one placed overhead, and through an open door.
-                            shape::Solid::Parts => {
-                                if shape::body_hits(b, bx, by, bz, cx, feet, cz, halfw, height) {
-                                    return true;
-                                }
-                            }
-                            shape::Solid::Full => {
-                                // Fluids and cross plants are walk-through.
-                                if !is_water(b) && !is_lava(b) && !world::is_cross_plant(b) {
-                                    return true;
-                                }
-                            }
+                        // Fluids and cross plants are walk-through.
+                        shape::Solid::Full => {
+                            !is_water(b) && !is_lava(b) && !world::is_cross_plant(b)
                         }
                     }
+                } else {
+                    false
                 }
-                bz += 1;
+            });
+            if hit {
+                return true;
             }
-            by += 1;
+            bz += 1;
         }
         bx += 1;
     }
@@ -9357,7 +9351,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
             let tile = tool_tile(tool.0);
             let (u, v) = tex::tile_uv(tile);
             let win = TextureWindow::power_of_two_tile(u, v, 16, 16);
-            let btx = unsafe { BLOCK_TEX };
+            let btx = unsafe { &BLOCK_TEX };
             let mat = TextureMaterial::opaque(btx.clut[tile as usize], btx.tpage, tint)
                 .with_texture_window(win);
             ui_quad_textured(
@@ -9388,7 +9382,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
         let tile = tool_tile(class);
         let (u, v) = tex::tile_uv(tile);
         let win = TextureWindow::power_of_two_tile(u, v, 16, 16);
-        let btx = unsafe { BLOCK_TEX };
+        let btx = unsafe { &BLOCK_TEX };
         let mat = TextureMaterial::opaque(btx.clut[tile as usize], btx.tpage, tint)
             .with_texture_window(win);
         ui_quad_textured(
@@ -9412,7 +9406,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
         let f = (48 + l * 80 / 128).clamp(16, 255) as u8;
         let (u, v) = tex::tile_uv(icon);
         let win = TextureWindow::power_of_two_tile(u, v, 16, 16);
-        let btx = unsafe { BLOCK_TEX };
+        let btx = unsafe { &BLOCK_TEX };
         let mat = TextureMaterial::opaque(btx.clut[icon as usize], btx.tpage, (f, f, f))
             .with_texture_window(win);
         ui_quad_textured(
@@ -9430,7 +9424,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     // Every other block is held as its placed model (Java renders a block
     // item with its block model): a cube, or the slab, stairs, fence, bed
     // and enchanting-table shapes, wearing the world faces.
-    let bt = unsafe { BLOCK_TEX };
+    let bt = unsafe { &BLOCK_TEX };
     // Take the world's light, like every other surface. Held items sit in the
     // player's own hand so Java keeps them a little brighter than ambient; a
     // floor under the skylight rather than a full multiply.
@@ -9509,7 +9503,7 @@ fn held_box(
     b: HeldBox,
     tiles: (u8, u8, u8),
     shades: (u8, u8, u8),
-    bt: BlockTex,
+    bt: &BlockTex,
 ) {
     let (x0, x1, y0, y1, z0, z1) = b;
     let p = |x: i16, y: i16, z: i16| {
@@ -10745,7 +10739,7 @@ fn render_plants(cam: &Camera, tick: u32) {
     scene::load_translation(Vec3I32::new(0, 0, 0)); // camera-relative, like mobs
     unsafe { PLANT_N = 0 };
     render_drops(cam, tick);
-    let bt = unsafe { BLOCK_TEX };
+    let bt = unsafe { &BLOCK_TEX };
     let tint = face_tint(2); // top-face shade -> plants track day/night light
     let mut cross_n = 0usize;
     // Pass 0: nearby shapes only. Pass 1: everything else.
@@ -11326,7 +11320,7 @@ fn push_world_quad(
     }
     let (tux, tuy) = tex::tile_uv(tile);
     let mat = {
-        let bt = unsafe { BLOCK_TEX };
+        let bt = unsafe { &BLOCK_TEX };
         TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint).with_texture_window(
             TextureWindow::power_of_two_tile(tux, tuy, 16, 16),
         )
@@ -12041,7 +12035,7 @@ fn emit_drop_sprite(cam: &Camera, item: u8, x: i32, y: i32, z: i32, tick: u32, i
         tint = (m(c.0, light.0), m(c.1, light.1), m(c.2, light.2));
     }
     let mat = {
-        let bt = unsafe { BLOCK_TEX };
+        let bt = unsafe { &BLOCK_TEX };
         TextureMaterial::opaque(bt.clut[mat_id as usize], bt.tpage, tint)
             .with_texture_window(TextureWindow::power_of_two_tile(tux, tuy, 16, 16))
     };
@@ -12786,29 +12780,26 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
     // One packed-world read per cell, including a one-cell neighbour border.
     // Looking up six neighbours independently made this bounded pass 3x more
     // expensive than its triangle work on the R3000.
-    let mut cells = [[[AIR; 5]; 5]; 6];
-    let mut sky_top = [[0u8; 5]; 5];
+    // One run walk per column, stored column-major so a cell's six
+    // neighbours sit next to each other in the array.
+    let mut cells = [[[AIR; 6]; 5]; 5];
     let mut iz = 0usize;
     while iz < 5 {
         let mut ix = 0usize;
         while ix < 5 {
-            // One run walk per column. (Same line count as the per-cell
-            // loop it replaced: the PGO profile is keyed by line offsets.)
-            let mut col = [AIR; 6];
+            // The four corner columns are nobody's neighbour.
+            let corner = (ix == 0 || ix == 4) && (iz == 0 || iz == 4);
             let (x, z) = (shell_x0 + ix as i32 - 1, shell_z0 + iz as i32 - 1);
-            if regions::column_shown(x, z) {
-                world::get_span(x, cby - 3, z, &mut col);
-                sky_top[iz][ix] = world::mesh_sky_top_at(x, z);
-            }
-            let mut iy = 0usize;
-            while iy < 6 {
-                cells[iy][iz][ix] = col[iy];
-                iy += 1;
+            if !corner && regions::column_shown(x, z) {
+                world::get_span(x, cby - 3, z, &mut cells[iz][ix]);
             }
             ix += 1;
         }
         iz += 1;
     }
+    // Sky top of a column, looked up at its first drawn face.
+    const SKY_TOP_UNSET: u8 = 0xFF;
+    let mut sky_top = [[SKY_TOP_UNSET; 5]; 5];
 
     let mut iy = 1usize;
     while iy < 5 {
@@ -12819,7 +12810,7 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
             let mut ix = 1usize;
             while ix < 4 {
                 let bx = shell_x0 + ix as i32 - 1;
-                let block = cells[iy][iz][ix];
+                let block = cells[iz][ix][iy];
                 if near_shell_meshable(block) && !is_transparent(block) {
                     let x0 = bx * BLOCK;
                     let x1 = x0 + BLOCK;
@@ -12830,12 +12821,12 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
                     let mut dir = 0usize;
                     while dir < 6 {
                         let neighbour = match dir {
-                            0 => cells[iy][iz][ix + 1],
-                            1 => cells[iy][iz][ix - 1],
-                            2 => cells[iy + 1][iz][ix],
-                            3 => cells[iy - 1][iz][ix],
-                            4 => cells[iy][iz + 1][ix],
-                            _ => cells[iy][iz - 1][ix],
+                            0 => cells[iz][ix + 1][iy],
+                            1 => cells[iz][ix - 1][iy],
+                            2 => cells[iz][ix][iy + 1],
+                            3 => cells[iz][ix][iy - 1],
+                            4 => cells[iz + 1][ix][iy],
+                            _ => cells[iz - 1][ix][iy],
                         };
                         let facing = match dir {
                             0 => cam.x > x1,
@@ -12875,6 +12866,15 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
                                 dir += 1;
                                 continue;
                             }
+                            // Drop cells the clipper would throw away before
+                            // shading their corners or resolving material.
+                            let code = |i: usize| clip_code(camera[i].0, camera[i].1, camera[i].2);
+                            let (k0, k1, k2, k3) = (code(0), code(1), code(2), code(3));
+                            let verdict = cell_verdict(k0 & k1 & k2 & k3, k0 | k1 | k2 | k3);
+                            if verdict == CELL_DROP {
+                                dir += 1;
+                                continue;
+                            }
                             let mat = face_material(block, dir) as usize;
                             let win = unsafe { MAT_WIN[0][mat] };
                             let cl_hi = unsafe { MAT_CLUT_HI[0][mat] };
@@ -12885,6 +12885,9 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
                             // max(sky, torch), so matching the mesh can never darken
                             // the shell; holding a torch adds the brightest tier.
                             let (fx, fy, fz) = (bx + DIRS[dir].0, by + DIRS[dir].1, bz + DIRS[dir].2);
+                            if sky_top[iz][ix] == SKY_TOP_UNSET {
+                                sky_top[iz][ix] = world::mesh_sky_top_at(bx, bz);
+                            }
                             let depth = sky_top[iz][ix] as i32 - by;
                             let sky = if depth < 2 {
                                 3usize
@@ -12917,25 +12920,20 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
                                     b: ((rgb >> 16) & 0xFF) as i32,
                                 }
                             };
-                            let code = |i: usize| clip_code(camera[i].0, camera[i].1, camera[i].2);
-                            let (k0, k1, k2, k3) = (code(0), code(1), code(2), code(3));
-                            let verdict = cell_verdict(k0 & k1 & k2 & k3, k0 | k1 | k2 | k3);
-                            if verdict != CELL_DROP {
-                                set_clip_cell(
-                                    make(0, 0, 0),
-                                    make(1, 16, 0),
-                                    make(2, 0, 16),
-                                    make(3, 16, 16),
-                                );
-                                emit_clipped_cell(
-                                    win,
-                                    cl_hi,
-                                    tp_hi,
-                                    false,
-                                    BLOCK / 2,
-                                    verdict == CELL_INSIDE,
-                                );
-                            }
+                            set_clip_cell(
+                                make(0, 0, 0),
+                                make(1, 16, 0),
+                                make(2, 0, 16),
+                                make(3, 16, 16),
+                            );
+                            emit_clipped_cell(
+                                win,
+                                cl_hi,
+                                tp_hi,
+                                false,
+                                BLOCK / 2,
+                                verdict == CELL_INSIDE,
+                            );
                         }
                         dir += 1;
                     }
@@ -14206,6 +14204,18 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
         (hy + 14).clamp(0, h as i32) as i16,
         h,
     ];
+    // Colours along a band's two edges; a band's lower edge is the next one's
+    // upper edge, and every column but the ends serves two quads.
+    let edge_at = |y: i16| -> [(u8, u8, u8); SKY_COLS + 1] {
+        let mut e = [(haze); SKY_COLS + 1];
+        let mut c = 0usize;
+        while c <= SKY_COLS {
+            e[c] = sky_at(y as i32, col[c]);
+            c += 1;
+        }
+        e
+    };
+    let mut upper = edge_at(rows[0]);
     let mut r = 0usize;
     while r < 4 {
         let (y0, y1) = (rows[r], rows[r + 1]);
@@ -14213,18 +14223,17 @@ fn draw_sky(cam: &Camera, day: u32, tod: u32, light: u8, horizon: (u8, u8, u8), 
             r += 1;
             continue;
         }
+        let lower = edge_at(y1);
         let mut c = 0usize;
         while c < SKY_COLS {
             let x0 = (c as i32 * screen_w() as i32 / SKY_COLS as i32) as i16;
             let x1 = ((c + 1) as i32 * screen_w() as i32 / SKY_COLS as i32) as i16;
-            let top = sky_at(y0 as i32, col[c]);
-            let topr = sky_at(y0 as i32, col[c + 1]);
-            let bot = sky_at(y1 as i32, col[c]);
-            let botr = sky_at(y1 as i32, col[c + 1]);
+            let (top, topr, bot, botr) = (upper[c], upper[c + 1], lower[c], lower[c + 1]);
             ui_tri_gouraud([(x0, y0), (x1, y0), (x0, y1)], [top, topr, bot]);
             ui_tri_gouraud([(x1, y0), (x0, y1), (x1, y1)], [topr, bot, botr]);
             c += 1;
         }
+        upper = lower;
         r += 1;
     }
 
@@ -14646,7 +14655,7 @@ fn draw_break_face(
         pp[i] = (p.x, p.y);
         i += 1;
     }
-    let bt = unsafe { BLOCK_TEX };
+    let bt = unsafe { &BLOCK_TEX };
     let (u, vv) = tex::tile_uv(tile);
     let win = TextureWindow::power_of_two_tile(u, vv, 16, 16);
     // OPAQUE, plain CLUT: index 0 is texel 0x0000, which the GPU never paints
@@ -14889,7 +14898,7 @@ fn draw_item_icon(x: i16, y: i16, stack: inventory::ItemStack, lum: u8) {
 /// digits (one sprite each, shadow baked in). Capped at 999.
 #[inline(never)]
 fn draw_count(x: i16, y: i16, n: u16) {
-    let bt = unsafe { BLOCK_TEX };
+    let bt = unsafe { &BLOCK_TEX };
     let n = if n > 999 { 999 } else { n };
     let len: i16 = if n >= 100 {
         3
@@ -14915,7 +14924,7 @@ fn draw_count(x: i16, y: i16, n: u16) {
 #[inline(never)]
 #[optimize(size)]
 fn draw_hotbar(_tool: (u8, u8)) {
-    let bt = unsafe { BLOCK_TEX };
+    let bt = unsafe { &BLOCK_TEX };
     let slot = HOTBAR_SLOT;
     let x0 = (SCREEN_W as i16 - HOTBAR_VIS as i16 * slot) / 2;
     let y0 = HUD_HOTBAR_Y;
@@ -17098,7 +17107,7 @@ fn torch_tint(dir: usize) -> (u8, u8, u8) {
 /// gradient otherwise steps in 8-unit bands across the whole dome.
 #[inline(never)]
 fn queue_dither() {
-    let bt = unsafe { BLOCK_TEX };
+    let bt = unsafe { &BLOCK_TEX };
     let p = ui_alloc(1);
     if p.is_null() {
         return;
