@@ -1,13 +1,17 @@
 //! voxide-terrain: look at what the generator actually makes.
 //!
 //!   voxide-terrain map out.png [--seed N] [--blocks N] [--scale PX]
-//!                              [--origin X,Z] [--flat] [--sky]
+//!                              [--origin X,Z] [--shape NAME] [--flat|--sky]
 //!   voxide-terrain view out.png --from X,Y,Z --look X,Y,Z [--seed N]
-//!                              [--radius N] [--size WxH] [--fov DEG] [--flat|--sky]
+//!                              [--eye X,Z] [--radius N] [--size WxH]
+//!                              [--fov DEG] [--shape NAME] [--flat|--sky]
 //!
 //! Both call `terrain::height_at`/`biome_at` -- the game's own generator -- and
-//! colour each column with the block `gen_column` really places on top, so
-//! what you see is the world the seed makes, not an artist's idea of it.
+//! colour each column with `terrain::top_block`, the block `gen_column` really
+//! places on top, so what you see is the world the seed makes and not an
+//! artist's idea of it. `--shape` renders one of the 1.3 retune candidates
+//! (`current` is what the game builds) so two generator revisions can be
+//! compared through the same camera.
 //!
 //! `map` is a top-down shaded relief; `view` is a software-rasterised 3D still
 //! from any camera, with no chunk streaming, no fog wall and no draw-distance
@@ -22,7 +26,8 @@ use std::process::ExitCode;
 use std::thread;
 
 use voxide_pc::mode::{self, FLAG_FLAT, FLAG_SKY};
-use voxide_pc::terrain::{self, B_DESERT, B_MOUNTAIN, B_SNOW, SEA};
+use voxide_pc::terrain::{self, SEA};
+use voxide_pc::{GRASS, SAND, SNOW, STONE};
 
 const USAGE: &str = "usage:
   voxide-terrain map OUT.png [--seed N] [--blocks N] [--scale PX] [--origin X,Z] [--flat|--sky]
@@ -49,6 +54,19 @@ fn main() -> ExitCode {
             eprintln!("voxide-terrain: unknown command {other:?}\n{USAGE}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `--shape current|calm|middle|open`: the 1.3 retune candidates (see
+/// `terrain::set_shape`). `current` is what the game builds.
+fn parse_shape(arg: Option<&String>) -> Option<u8> {
+    match arg.map(String::as_str) {
+        Some("current") => Some(0),
+        Some("calm") => Some(1),
+        Some("middle") => Some(2),
+        Some("open") => Some(3),
+        Some("ranges") => Some(4),
+        _ => None,
     }
 }
 
@@ -141,10 +159,11 @@ impl Ground {
             // The sea floor: sand, seen through the water.
             return (168.0, 158.0, 122.0);
         }
-        match bm {
-            B_DESERT => (222.0, 210.0, 158.0),
-            B_SNOW => (222.0, 231.0, 240.0),
-            B_MOUNTAIN if h > SEA + 22 => (226.0, 234.0, 242.0),
+        match terrain::top_block(bm, h) {
+            SAND => (222.0, 210.0, 158.0),
+            SNOW => (232.0, 238.0, 246.0),
+            STONE => (136.0, 132.0, 126.0),
+            GRASS => (104.0, 166.0, 66.0),
             _ => (104.0, 166.0, 66.0),
         }
     }
@@ -162,6 +181,7 @@ fn cmd_map(args: &[String]) -> ExitCode {
     let mut origin = None;
     let mut flat = false;
     let mut sky = false;
+    let mut shape = 0u8;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -179,6 +199,12 @@ fn cmd_map(args: &[String]) -> ExitCode {
             }
             "--flat" => flat = true,
             "--sky" => sky = true,
+            "--shape" => {
+                let Some(v) = parse_shape(it.next()) else {
+                    return fail("--shape wants current, calm, middle, open or ranges");
+                };
+                shape = v;
+            }
             other => return fail(&format!("unknown argument {other:?}")),
         }
     }
@@ -187,6 +213,7 @@ fn cmd_map(args: &[String]) -> ExitCode {
     let n = blocks as i32;
     let (ox, oz) = origin.unwrap_or((-n / 2, -n / 2));
     set_mode(flat, sky);
+    terrain::set_shape(shape);
     let g = Ground::sample(seed, ox, oz, blocks);
 
     let w = blocks * scale;
@@ -299,6 +326,23 @@ fn stats(g: &Ground) {
             flat as f64 * 100.0 / count as f64
         );
     }
+    let mut per_biome = [0usize; 6];
+    for &bm in g.b.iter() {
+        per_biome[(bm as usize).min(5)] += 1;
+    }
+    let name = ["ocean", "plains", "desert", "mountain", "snow", "?"];
+    let mut shares = String::new();
+    for (i, &n) in per_biome.iter().enumerate() {
+        if n * 1000 >= g.b.len() {
+            shares.push_str(&format!(
+                "{}{} {:.1}%",
+                if shares.is_empty() { "" } else { ", " },
+                name[i],
+                n as f64 * 100.0 / g.b.len() as f64
+            ));
+        }
+    }
+    println!("biomes: {shares}");
 }
 
 // --- view --------------------------------------------------------------------
@@ -480,12 +524,20 @@ fn cmd_view(args: &[String]) -> ExitCode {
     let mut fov = 65.0f32;
     let mut from = None;
     let mut look = None;
+    let mut eye = None;
     let (mut flat, mut sky) = (false, false);
     let (mut haze, mut haze_at) = (0.55f32, 0.55f32);
+    let mut shape = 0u8;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--seed" => seed = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--shape" => {
+                let Some(v) = parse_shape(it.next()) else {
+                    return fail("--shape wants current, calm, middle, open or ranges");
+                };
+                shape = v;
+            }
             "--haze" => haze = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.55),
             "--haze-from" => haze_at = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.55),
             "--radius" => radius = it.next().and_then(|v| v.parse().ok()).unwrap_or(384),
@@ -518,18 +570,41 @@ fn cmd_view(args: &[String]) -> ExitCode {
                 };
                 look = Some(p);
             }
+            "--eye" => {
+                // Stand on the ground at X,Z: eye height is the column's own
+                // surface plus two blocks, so a shot sees what a player would.
+                let Some(v) = it.next() else {
+                    return fail("--eye needs X,Z");
+                };
+                let Some((x, z)) = v.split_once(',') else {
+                    return fail("--eye wants X,Z");
+                };
+                eye = Some((
+                    x.trim().parse::<i32>().unwrap_or(0),
+                    z.trim().parse::<i32>().unwrap_or(0),
+                ));
+            }
             "--flat" => flat = true,
             "--sky" => sky = true,
             other => return fail(&format!("unknown argument {other:?}")),
         }
     }
-    let (Some(from), Some(look)) = (from, look) else {
-        return fail("view needs --from and --look");
+    let Some(look) = look else {
+        return fail("view needs --look");
     };
+    if from.is_none() && eye.is_none() {
+        return fail("view needs --from or --eye");
+    }
+    let mut from = from.unwrap_or([0.0; 3]);
     w = w.clamp(64, 7680);
     hh = hh.clamp(64, 4320);
     radius = radius.clamp(16, 2048);
     set_mode(flat, sky);
+    terrain::set_shape(shape);
+    if let Some((x, z)) = eye {
+        let y = terrain::height_at(seed, x, z).max(SEA) + 2;
+        from = [x as f32, y as f32, z as f32];
+    }
 
     // Sample the square around the look target. Beyond it there is sky, which
     // is the point of the exercise: the far plane is whatever you ask for.

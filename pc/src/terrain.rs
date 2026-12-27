@@ -108,6 +108,207 @@ fn shape_from(cont: i32, ero: i32, hill: i32, mtn: i32) -> i32 {
     h.clamp(2, CH - 4)
 }
 
+// --- 1.3 shape candidates -----------------------------------------------------
+//
+// Shape 0 is the shipped 1.2 generator and must keep matching
+// `game/src/world.rs` byte for byte. Shapes 1..4 are the retune on the bench:
+// wider lattices for long slopes, a coastline spline with real inland relief,
+// warm/cold climate regions for biomes, and (for `ranges`) belts of hills that
+// climb into mountains. `voxide-terrain --shape ...` renders them side by side;
+// see `docs/1.3-ROADMAP.md`.
+//
+// The selector is a plain atomic so the renderer's threads can read it; the
+// game never sets it.
+
+use core::sync::atomic::{AtomicU8, Ordering};
+
+static SHAPE_KIND: AtomicU8 = AtomicU8::new(0);
+
+/// 0 current (1.2), 1 calm, 2 middle, 3 open, 4 ranges.
+pub fn set_shape(kind: u8) {
+    SHAPE_KIND.store(kind, Ordering::Relaxed);
+}
+
+pub fn shape_kind() -> u8 {
+    SHAPE_KIND.load(Ordering::Relaxed)
+}
+
+/// `vnoise` with a runtime lattice, for the candidate table below. The shipped
+/// path keeps the const-generic version so the compiler folds the division.
+#[inline]
+fn vnoise_s(x: i32, z: i32, seed: i32, s: i32) -> i32 {
+    let gx = floor_div(x, s);
+    let gz = floor_div(z, s);
+    let fx = smooth((x - gx * s) * 256 / s);
+    let fz = smooth((z - gz * s) * 256 / s);
+    let h00 = hash2(gx, gz, seed);
+    let h10 = hash2(gx + 1, gz, seed);
+    let h01 = hash2(gx, gz + 1, seed);
+    let h11 = hash2(gx + 1, gz + 1, seed);
+    let a = h00 + (h10 - h00) * fx / 256;
+    let b = h01 + (h11 - h01) * fx / 256;
+    a + (b - a) * fz / 256
+}
+
+/// Relief restored off the coast: the 1.2 spline flattened the whole inland
+/// world towards sea level, which is why the current map is one shallow plate.
+const CALM_SPLINE: [(i32, i32); 7] = [
+    (0, 12),
+    (42, 20),
+    (72, 28),
+    (92, 36),
+    (128, 43),
+    (190, 49),
+    (255, 57),
+];
+/// Fewer, larger basins: the continent field is twice as wide, so lakes are
+/// big and connected instead of one-chunk puddles.
+const OPEN_SPLINE: [(i32, i32); 7] = [
+    (0, 8),
+    (42, 15),
+    (72, 23),
+    (92, 31),
+    (128, 39),
+    (190, 46),
+    (255, 55),
+];
+
+/// One shape, with every knob the retune exposes. The fields are exactly the
+/// row a `Shape` table needs on PS1 once a candidate is chosen.
+struct ShapeCfg {
+    cont_s: i32,
+    ero_s: i32,
+    hill_s: i32,
+    detail_s: i32,
+    gain_div: i32,
+    detail_div: i32,
+    sea_div: i32,
+    spline: &'static [(i32, i32)],
+    /// Ridge threshold: above it the land climbs into a massif. 0 disables
+    /// mountains; `ridge_s` is the lattice they are drawn on.
+    ridge: i32,
+    ridge_div: i32,
+    ridge_s: i32,
+}
+
+const CALM: ShapeCfg = ShapeCfg {
+    cont_s: 224,
+    ero_s: 176,
+    hill_s: 96,
+    detail_s: 40,
+    gain_div: 110,
+    detail_div: 700,
+    sea_div: 2,
+    spline: &CALM_SPLINE,
+    ridge: 0,
+    ridge_div: 1,
+    ridge_s: 300,
+};
+
+/// Same frame as CALM, with more of the erosion field's range turned into
+/// relief: hills and valleys stay readable instead of settling into a plate.
+const MIDDLE: ShapeCfg = ShapeCfg {
+    gain_div: 58,
+    detail_div: 420,
+    ..CALM
+};
+
+/// Continents and lakes: a very wide continent field with the 1.2-style
+/// flattened coast, so water gathers in basins instead of scattered ponds.
+const OPEN: ShapeCfg = ShapeCfg {
+    cont_s: 384,
+    spline: &OPEN_SPLINE,
+    ..CALM
+};
+
+/// CALM's hills plus broad massifs: where a low-frequency ridge field passes
+/// its threshold the land climbs quadratically, so a mountain has foothills
+/// instead of rising out of the ground as a wall.
+const RANGES: ShapeCfg = ShapeCfg {
+    gain_div: 100,
+    ridge: 158,
+    ridge_div: 190,
+    ridge_s: 448,
+    ..CALM
+};
+
+fn shape_of(c: &ShapeCfg, s: i32, wx: i32, wz: i32) -> i32 {
+    let base = spline(vnoise_s(wx, wz, s, c.cont_s), c.spline);
+    let ero = vnoise_s(wx, wz, s + 31, c.ero_s);
+    let hill = vnoise_s(wx, wz, s + 11, c.hill_s);
+    let detail = vnoise_s(wx, wz, s + 91, c.detail_s);
+    let e = ero * ero / 255;
+    let mut amp = 3 + e * 27 / 255;
+    if base < SEA {
+        amp /= c.sea_div;
+    }
+    let mut h = base + (hill - 128) * amp / c.gain_div;
+    if c.detail_div != 0 {
+        h += (detail - 128) * amp / c.detail_div;
+    }
+    if c.ridge != 0 && base >= SEA {
+        let r = vnoise_s(wx, wz, s + 57, c.ridge_s) - c.ridge;
+        if r > 0 {
+            // Rock, not a dome: the crest height wobbles with a second field.
+            let crest = vnoise_s(wx, wz, s + 83, 64);
+            h += r * r / c.ridge_div + (crest - 128) * r / 700;
+        }
+    }
+    h.clamp(2, CH - 4)
+}
+
+#[inline]
+fn height_shape(kind: u8, s: i32, wx: i32, wz: i32) -> i32 {
+    match kind {
+        1 => shape_of(&CALM, s, wx, wz),
+        2 => shape_of(&MIDDLE, s, wx, wz),
+        3 => shape_of(&OPEN, s, wx, wz),
+        4 => shape_of(&RANGES, s, wx, wz),
+        _ => shape_from(
+            vnoise::<192>(wx, wz, s),
+            vnoise::<112>(wx, wz, s + 31),
+            vnoise::<44>(wx, wz, s + 11),
+            vnoise::<170>(wx, wz, s + 23),
+        ),
+    }
+}
+
+// --- what the top block is ---------------------------------------------------
+//
+// `gen_column` and the terrain inspector both ask this, so the map can never
+// disagree with the world. 1.2 painted a whole height band grey; the retune
+// keeps grass on ordinary hills and only goes to stone above the rock line, so
+// mountains read as rock instead of as a biome blob.
+
+/// Above this height a mountain column is bare stone. Cold biomes are white
+/// anyway; the rock line is about peaks.
+pub fn rock_line() -> i32 {
+    if shape_kind() == 0 {
+        SEA + 22
+    } else {
+        SEA + 34
+    }
+}
+
+/// The block `gen_column` places at the surface for this biome and height.
+pub fn top_block(bm: u8, h: i32) -> u8 {
+    match bm {
+        B_DESERT | B_OCEAN => SAND,
+        B_SNOW => SNOW,
+        // 1.2 capped a mountain with snow; the retune shows the rock and
+        // leaves snow to cold regions, so a massif reads as stone instead of
+        // a white dome. Shape 0 must stay byte-identical to the PS1 game.
+        B_MOUNTAIN if h > rock_line() => {
+            if shape_kind() == 0 {
+                SNOW
+            } else {
+                STONE
+            }
+        }
+        _ => GRASS,
+    }
+}
+
 #[inline]
 pub fn seedx(seed_extra: i32) -> i32 {
     SEED ^ seed_extra
@@ -145,12 +346,7 @@ pub fn height_at(seed_extra: i32, wx: i32, wz: i32) -> i32 {
         };
     }
     let s = seedx(seed_extra);
-    shape_from(
-        vnoise::<192>(wx, wz, s),
-        vnoise::<112>(wx, wz, s + 31),
-        vnoise::<44>(wx, wz, s + 11),
-        vnoise::<170>(wx, wz, s + 23),
-    )
+    height_shape(shape_kind(), s, wx, wz)
 }
 
 fn biome_from(temp: i32, h: i32) -> u8 {
@@ -179,7 +375,39 @@ pub fn biome_at(seed_extra: i32, wx: i32, wz: i32, h: i32) -> u8 {
             B_MOUNTAIN
         };
     }
-    biome_from(vnoise::<96>(wx, wz, seedx(seed_extra) + 50), h)
+    let s = seedx(seed_extra);
+    if shape_kind() == 0 {
+        return biome_from(vnoise::<96>(wx, wz, s + 50), h);
+    }
+    biome_region(s, wx, wz, h)
+}
+
+/// Climate regions for the retune.
+///
+/// Temperature and humidity are very low-frequency fields (hundreds of blocks
+/// between samples), and the lookup point is warped so borders wander. A world
+/// therefore holds a few large regions -- a cold quarter, a dry belt -- instead
+/// of the same mix of blobs every few hundred blocks. Smaller lattices turn
+/// into confetti: at 224 the desert shares the map with a dozen look-alike
+/// patches, which is exactly what 1.2 already looks like.
+fn biome_region(s: i32, wx: i32, wz: i32, h: i32) -> u8 {
+    if h < SEA - 2 {
+        return B_OCEAN;
+    }
+    let wx2 = wx + (vnoise_s(wx, wz, s + 101, 288) - 128) * 2;
+    let wz2 = wz + (vnoise_s(wx, wz, s + 202, 256) - 128) * 2;
+    let temp = vnoise_s(wx2, wz2, s + 50, 448);
+    let hum = vnoise_s(wx2, wz2, s + 67, 384);
+    if temp < 50 {
+        return B_SNOW;
+    }
+    if temp > 198 && hum < 158 {
+        return B_DESERT;
+    }
+    if h > rock_line() {
+        return B_MOUNTAIN;
+    }
+    B_PLAINS
 }
 
 /// PS1 world::pick_spawn (same search rings, same open-plains predicate).
@@ -549,12 +777,7 @@ fn gen_column(
     } else {
         DIRT
     };
-    let top = match bm {
-        B_DESERT | B_OCEAN => SAND,
-        B_SNOW => SNOW,
-        B_MOUNTAIN if h > SEA + 22 => SNOW,
-        _ => GRASS,
-    };
+    let top = top_block(bm, h);
     let base = lidx(lx, 0, lz);
     const STRIDE: usize = CWU * CWU;
     let mut put_run = |y0: i32, y1: i32, b: u8| {

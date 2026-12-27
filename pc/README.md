@@ -369,6 +369,28 @@ pc/target/release/voxide-terrain view /tmp/terrain-3d.png --seed 0 \
 felt: the mean/median/p95 height step between adjacent columns, and the share of
 8x8 footprints whose whole patch sits within three blocks of level.
 
+`--shape` selects a 1.3 shape candidate (`current` is what the game builds;
+`calm`, `middle`, `open` and `ranges` are the retune on the bench — see
+`docs/1.3-ROADMAP.md`). Same seed, same camera, five worlds to compare:
+
+```bash
+for s in current calm middle open ranges; do
+  pc/target/release/voxide-terrain map  /tmp/map-$s.png  --seed 0 --blocks 2048 --shape $s
+  pc/target/release/voxide-terrain view /tmp/view-$s.png --seed 0 --shape $s \
+      --from 560,190,560 --look 0,40,0 --radius 620 --size 1200x675
+done
+```
+
+`map` also prints the biome shares it sampled, and `view --eye X,Z` stands the
+camera on the ground at that column (surface + 2 blocks) instead of taking
+`--from`, which is the cheapest way to see what a player would see:
+
+```bash
+pc/target/release/voxide-terrain view /tmp/eye.png --seed 0 --eye 420,260 \
+    --look 420,40,-260 --radius 700 --size 1280x720 --fov 72
+```
+
+
 `view` is a software rasteriser, so it needs no window, no GPU and no driver —
 it runs over ssh, in a build log, or headless, and produces the same pixels
 every time. The far plane is whatever you ask for: `--radius 1024` samples
