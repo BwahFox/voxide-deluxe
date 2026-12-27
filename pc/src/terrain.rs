@@ -359,10 +359,178 @@ fn scatter_ores(
     }
 }
 
-fn cave_density(seed_extra: i32, x: i32, y: i32, z: i32) -> i32 {
-    let xx = x + y * 7;
-    let zz = z - y * 5 + x;
-    vnoise::<13>(xx, zz, seedx(seed_extra) + 77)
+// --- caves ---
+//
+// The PS1 game carves caves as wanders (Alpha 1.1.2_01 style), and this is the
+// same carve with the same hashes, so a seed makes the same caves on both
+// builds. A seeded mouth walks about a hundred block steps, the cross-section
+// swelling to a sine peak halfway, and the tunnel only eats stone, dirt and
+// grass: meeting water ends it, and what it carves below LAVA_Y becomes lava.
+//
+// A wander cannot leave its own chunk, so every border tunnel is seeded from
+// the *line* two chunks share, not from one chunk's edge: both sides hash the
+// same line, pick the same mouth cell and start the same tunnel there, one
+// heading each way, and the halves meet at the seam.
+const CAVE_EDGE: i32 = 2; // wanderers seeded on each edge, from the shared line
+const CAVE_INNER: i32 = 2; // wanderers wholly inside the chunk
+const CAVE_TOTAL: i32 = CAVE_EDGE * 4 + CAVE_INNER;
+/// Steps along one wander (`MIN + 0..VAR`) and the block step of the walk.
+const CAVE_STEPS_MIN: i32 = 72;
+const CAVE_STEPS_VAR: i32 = 64;
+/// Peak half-width in blocks (1..=3); the half-height is half that.
+const CAVE_PEAK: i32 = 2;
+/// y range a wander's mouth may be in.
+const CAVE_Y0: i32 = 5;
+const CAVE_Y1: i32 = 26;
+
+/// sin(pi * i / 16) * 256: one wander's swell from mouth to tip.
+const CAVE_SWELL: [i32; 17] = [
+    0, 50, 98, 142, 181, 213, 236, 251, 256, 251, 236, 213, 181, 142, 98, 50, 0,
+];
+
+/// Place wander `i`'s mouth for the chunk at (cx, cz): (lx, ly, lz, dir, len,
+/// peak).
+fn cave_mouth(seed_extra: i32, cx: i32, cz: i32, i: i32) -> (i32, i32, i32, u8, i32, i32) {
+    let seed = seedx(seed_extra) + 0xCA7E;
+    if i < CAVE_EDGE * 4 {
+        let edge = i / CAVE_EDGE;
+        let k = i % CAVE_EDGE;
+        // The line the two chunks share, not this chunk's own edge, so both
+        // sides of the seam pick the same mouth.
+        let (kx, kz, kind) = match edge {
+            0 => (cx, cz - 1, 0),
+            1 => (cx, cz, 0),
+            2 => (cx - 1, cz, 1),
+            _ => (cx, cz, 1),
+        };
+        let h = hash2(kx * 4 + kind, kz * 4 + kind * 8 + k, seed);
+        let t = h * CWU as i32 / 256;
+        let hy = hash2(kx * 4 + kind, kz * 4 + kind * 8 + k, seed + 0x51);
+        let (lx, lz, dir) = match edge {
+            0 => (t, 0, 2u8),
+            1 => (t, CWU as i32 - 1, 3),
+            2 => (0, t, 0),
+            _ => (CWU as i32 - 1, t, 1),
+        };
+        let ly = CAVE_Y0 + hy * (CAVE_Y1 - CAVE_Y0) / 256;
+        let len = CAVE_STEPS_MIN + h * CAVE_STEPS_VAR / 256;
+        (lx, ly, lz, dir, len, 1 + (h & 1))
+    } else {
+        // Inside the chunk, clear of the seams: the short branches that give a
+        // cave network its forks.
+        let j = i - CAVE_EDGE * 4;
+        let h = hash2(cx * 8 + j, cz * 8, seed + 0x77);
+        let h2 = hash2(cx * 8 + j, cz * 8, seed + 0x78);
+        let hy = hash2(cx * 8, cz * 8 + j, seed + 0x79);
+        let lx = 3 + h * 10 / 256;
+        let lz = 3 + h2 * 10 / 256;
+        let ly = CAVE_Y0 + hy * (CAVE_Y1 - CAVE_Y0) / 256;
+        (lx, ly, lz, (h2 & 3) as u8, 40 + h * 56 / 256, 1)
+    }
+}
+
+/// Carve one vertical cross-section of the tunnel: `hw` blocks either side and
+/// `vh` up and down, corners cut. Stone, dirt and grass become air (lava below
+/// LAVA_Y); water ends the wander.
+fn cave_disc(
+    blk: &mut [u8; CHUNK_VOL],
+    heights: &[i32; CHUNK_AREA],
+    lx: i32,
+    ly: i32,
+    lz: i32,
+    dir: u8,
+    hw: i32,
+    vh: i32,
+) -> bool {
+    let mut dv = -vh;
+    while dv <= vh {
+        let y = ly + dv;
+        if y > 0 && y < CH {
+            let mut dh = -hw;
+            while dh <= hw {
+                // Cut the four corners so the section reads round, without a
+                // multiply.
+                let corner = (dh == -hw || dh == hw) && (dv == -vh || dv == vh);
+                if !corner {
+                    let (x, z) = if dir < 2 { (lx, lz + dh) } else { (lx + dh, lz) };
+                    if x >= 0 && x < CWU as i32 && z >= 0 && z < CWU as i32 {
+                        // A column keeps two blocks of its own ground: a wander
+                        // may climb to y 39, and a hole into the sky is not a
+                        // cave mouth.
+                        if y < heights[z as usize * CWU + x as usize] - 2 {
+                            let i = lidx(x as usize, y as usize, z as usize);
+                            let b = blk[i];
+                            if crate::is_water(b) {
+                                return false;
+                            }
+                            if b == STONE || b == DIRT || b == GRASS {
+                                blk[i] = if y < LAVA_Y { LAVA } else { AIR };
+                            }
+                        }
+                    }
+                }
+                dh += 1;
+            }
+        }
+        dv += 1;
+    }
+    true
+}
+
+/// Carve a chunk's whole cave network, after its columns and before its ores.
+fn carve_caves(
+    blk: &mut [u8; CHUNK_VOL],
+    heights: &[i32; CHUNK_AREA],
+    seed_extra: i32,
+    cx: i32,
+    cz: i32,
+) {
+    let mut i = 0;
+    while i < CAVE_TOTAL {
+        let (mut lx, mut ly, mut lz, mut dir, len, peak) = cave_mouth(seed_extra, cx, cz, i);
+        let mut t = 0;
+        while t < len {
+            let s = CAVE_SWELL[(t * 16 / len) as usize];
+            let hw = 1 + peak * s / 256;
+            let vh = 1 + peak * s / 512;
+            if !cave_disc(blk, heights, lx, ly, lz, dir, hw, vh) {
+                break;
+            }
+            // Straight for a while, then a right-angle elbow, and now and then a
+            // step up or down.
+            let h = hash2(i * 251 + t, t * 7 - i, seedx(seed_extra) + 0xCAFE);
+            if h < 32 {
+                // Turn a right angle, keeping the y of the tunnel.
+                let east_west = dir < 2;
+                let forward = (h >> 1) & 1 == 0;
+                dir = match (east_west, forward) {
+                    (true, true) => 2,
+                    (true, false) => 3,
+                    (false, true) => 0,
+                    (false, false) => 1,
+                };
+            } else if h < 56 {
+                if h & 1 == 0 {
+                    if ly + 1 < CAVE_TOP {
+                        ly += 1;
+                    }
+                } else if ly > 2 {
+                    ly -= 1;
+                }
+            }
+            match dir {
+                0 => lx += 1,
+                1 => lx -= 1,
+                2 => lz += 1,
+                _ => lz -= 1,
+            }
+            t += 1;
+            if lx < 0 || lx >= CWU as i32 || lz < 0 || lz >= CWU as i32 {
+                break;
+            }
+        }
+        i += 1;
+    }
 }
 
 fn gen_column(
@@ -405,21 +573,8 @@ fn gen_column(
     put_run(h, h + 1, top);
     put_run(h + 1, SEA + 1, WATER);
 
-    let hi = (h - 3).min(CAVE_TOP + 1);
-    let mut y = 3;
-    let mut cave_air = false;
-    let mut i = base + 3 * STRIDE;
-    while y < hi {
-        if y & 3 == 0 {
-            let d = cave_density(seed_extra, wx, y, wz);
-            cave_air = d > 196 && d < 208;
-        }
-        if cave_air {
-            blk[i] = if y < LAVA_Y { LAVA } else { AIR };
-        }
-        i += STRIDE;
-        y += 1;
-    }
+    // Caves are carved over the finished chunk (carve_caves), not per column:
+    // a wander walks the whole scratch, so every column must be in place.
 }
 
 fn maybe_tree(
@@ -731,6 +886,7 @@ pub fn gen_chunk(
         biomes[col] = bm;
         gen_column(&mut blk, seed_extra, lx, lz, wx, wz, h, bm);
     }
+    carve_caves(&mut blk, &heights, seed_extra, cx, cz);
     scatter_ores(&mut blk, seed_extra, cx, cz, &heights);
     for col in 0..CHUNK_AREA {
         let lx = col % CWU;
@@ -766,6 +922,41 @@ mod tests {
         let h = height_at(0, bx, bz);
         assert!((30..=40).contains(&h), "spawn height {h}");
         assert_eq!(biome_at(0, bx, bz, h), B_PLAINS);
+    }
+
+    #[test]
+    fn caves_carve_the_stone_under_the_surface() {
+        let _g = LOCK.lock().unwrap();
+        crate::mode::reset();
+        let mut get = |_: i32, _: i32, _: i32| AIR;
+        let blk = gen_chunk(0, 0, 0, 0, &mut get);
+        let mut air = 0;
+        for y in 1..20 {
+            for lz in 0..CWU {
+                for lx in 0..CWU {
+                    if blk[lidx(lx, y, lz)] == AIR {
+                        air += 1;
+                    }
+                }
+            }
+        }
+        // A ten-wander network under the surface, not the old noise band's
+        // much denser volume; the band is wide enough to catch "no caves" and
+        // "caves everywhere" but not to pin the exact count.
+        assert!((100..3000).contains(&air), "{air} cave cells under y 20");
+        // A wander never takes a column's top two blocks: a hole into the sky is
+        // not a cave mouth.
+        for lz in 0..CWU {
+            for lx in 0..CWU {
+                let h = height_at(0, lx as i32, lz as i32);
+                let y = (h - 2).max(1) as usize;
+                assert_ne!(
+                    blk[lidx(lx, y, lz)],
+                    AIR,
+                    "column {lx},{lz} top {h} was opened by a cave"
+                );
+            }
+        }
     }
 
     #[test]
