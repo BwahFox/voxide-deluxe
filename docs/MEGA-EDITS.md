@@ -1,9 +1,18 @@
-# Mega-edits experiment (branch `wip/mega-edits`)
+# Mega-edits: the 1.2.0 edit store
+
+> **Status: shipped as VoXide Deluxe 1.2.0.** `CAP = 20_000`, the 2,560 home
+> chunks, the packed card section and the v2 payload codec are the 1.2 format,
+> and the PC port matches them. While this document was written the card
+> format was called **v27**; the shipped format is **VOXS v28** -- v27 is the
+> same layout without the y high bits for 128-tall chunks, never released, and
+> 1.2 refuses it (`save-convert` rewrites such a card once). Read "v27" below
+> as "the packed-edit section" unless the paragraph is explicitly about that
+> intermediate layout. The `wip/mega-edits` branch is retired.
 
 How big can the edit store get before the PS1 runs out of RAM, and what does
-each byte cost? This branch is a throwaway stress experiment: no save-format
-compatibility work, no PC-port work, and the render settings are deliberately
-sacrificed to the store.
+each byte cost? It began as a throwaway stress experiment -- no save-format
+compatibility work, no PC-port work, render settings deliberately sacrificed to
+the store -- and 1.2.0 is what it turned into.
 
 ## Result
 

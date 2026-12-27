@@ -27,6 +27,7 @@ nothing behind. Every static in the game was read; this is the list.
 | Active frozen UI layout revision (disc-loaded `LAYOUT<n>.DAT` in `JOB` scratch) | layout.rs | `layout::reset` (called by `demo_run::reset_session` before clearing the demo scratch) returns to the compiled-in current revision |
 | Menu/modal-owned action-button latch (Circle/Cross/Start/Square through release) | main.rs | seeded from closing/title/sign/jukebox-modal polls and cleared when the button is released; `quit_to_title` re-enters the title where new input seeds it |
 | Title warning notice (`TITLE_NOTICE`, `TITLE_NOTICE_T`) | main.rs | shown on the title for 180 frames after a stopped/removed-disc demo or bad card demo; the title loop counts it down |
+| Title sky clock: frames painted this visit and the hour the visit rolled (`TITLE_FRAME`, `TITLE_DAY0`) | main.rs | `main_menu` zeroes the counter and hashes the visit's splash seed (vblank timing) into a new hour on every return to the title, so each visit opens on a different time of day; screens with their own loop paint from the same pair |
 | Queued and half-done edit remeshes, their change flags | world.rs | `world::reset_session` |
 | Fire generator, rain flag, grass sweep cursor | world.rs | `world::reset_session` |
 | World timer generator (`world_rand`) | main.rs | `reset_runtime_state` (`WORLD_RAND`) |

@@ -1,7 +1,7 @@
 # Fixed limits
 
 VoXide has no allocator. Every table below is a static array, sized at build time, and every one that
-can fill up has a stated behaviour when it does. Numbers are as of 1.1.3 (2026-12-25).
+can fill up has a stated behaviour when it does. Numbers are as of 1.2.0 (2026-12-27).
 
 ## RAM
 
@@ -30,13 +30,14 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.1 (shaped-block/off-screen culling, sign modal settle, minecart coast tuning) | 6,024 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.2 (demo pacing/menu-close replay, startup jump fix, PC-port merge) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism, quick move, furnace texture/UI) | 2,760 B (`psoxide-pgo ram`; 872 B boot-overlay headroom; cache/inline gates pass) |
+| 1.2.0 (128-tall world, 20,000-record edit store, VOXS v28 + v2 payload codec, title skybox, unified screens, card titles, sign/rail/cart art, cached hotbar/bars) | 49,096 B (`psoxide-pgo ram`; 47,208 B boot-overlay headroom; cache/inline gates pass) |
 
-The `wip/mega-edits` experiment (not for release) spends draw distance and the
-world-quad/AO/UI pools on a 20,000-record edit store, restoring most of 1.1.3's
-plant density (128 plant quads vs 256; 192 per-chunk entries unchanged): `.bss`
-is 718,224 B (375,936 B below 1.1.3) with 382,648 B of boot-overlay headroom, a
-3x3 loaded chunk ring, 512 world quads and 32 AO quads. See
-`docs/MEGA-EDITS.md` for the full budget and the save-cap behaviour.
+1.2.0 spends draw distance and the world-quad/AO/UI pools on the 128-tall world
+and the 20,000-record edit store, keeping most of 1.1.3's plant density (128
+plant quads vs 256; 192 per-chunk entries unchanged): a 3x3 loaded chunk ring,
+512 world quads and 32 AO quads. The taller world costs 58,576 B of static RAM
+and the store 147,691 B; `docs/MEGA-EDITS.md` has the full budget, the trades
+that pay for it and the save-cap behaviour.
 
 The diagnostic receipts/gate disc adds state blocks and helper code on top of
 the shipping image; its build uses `GATE_PGO_VARIANT=hot=250` (less inlining
@@ -85,8 +86,7 @@ small helper over the existing 24-drop pool; no new save fields or buffers.
 ## World edits
 
 Edits are kept (edits.rs) as disjoint axis-aligned boxes of one block each in world
-coordinates: 4,096 records (`wip/mega-edits`: 20,000) across at most 256 home chunks
-(2,560), 8 B per record (x/z 15-bit offset, 7-bit extents, block u8; dimension implicit
+coordinates: 20,000 records across at most 2,560 home chunks, 8 B per record (x/z 15-bit offset, 7-bit extents, block u8; dimension implicit
 in sorted runs) plus a 7-bit kind stream that also carries the y0/y1 high bit for the
 128-tall chunks. A single cell, line, wall, floor, roof or filled cuboid of one block is
 one record, even across chunk borders, up to 128 cells (8 chunks) per horizontal axis
@@ -109,11 +109,11 @@ tool-item reserve (217..232), so no old world-cell or inventory stack id moved.
 No new pool, buffer or save section is added: rail state is the existing block
 byte in the edit store and save payload.
 
-The `wip/mega-edits` experiment raises the in-RAM store to 20,000 records
-across 2,560 chunk names and packs the shape kind to 5 bits a record. It pays
+1.2.0 raises the in-RAM store to 20,000 records across 2,560 chunk names and
+packs the shape kind to 5 bits a record. It pays
 for the extra RAM from the render side (draw distance, world quads, AO) and
 keeps 1.1.3's plant density: 128 plant-pool quads and 192 per-chunk
-plant/shape entries. VOXS v27 spends 14 of the card's 15 data blocks on a world
+plant/shape entries. VOXS v28 spends 14 of the card's 15 data blocks on a world
 and keeps one for the settings file: `CARD_MAX` 106,404 B over 1,280 five-byte
 chunk headers. That holds 35,461 single-cell edits, a full 20,000-record store
 of small world boxes, or about 15,200 extended (7 B) records; anything over the
@@ -125,9 +125,10 @@ with one block free, and again with the settings file in the last free block
 (a same-name save reuses its own chain). The card file is written through the
 game's own codec, so those 14 blocks are the ceiling, not the norm: the Sprawl
 writes back as **one** block, and the raw budget is what the preflight reserves
-for a store the encoder cannot shrink. The v2 encoder adds a 16 KiB
-`SAVE_TABLES` static (the 24 KiB `PACKED` scratch was already there), leaving
-124,104 B free RAM in the shipping variant.
+for a store the encoder cannot shrink. The v2 encoder adds a 16 KiB `SAVE_TABLES` static (the 24 KiB `PACKED` scratch
+was already there); with the 1.2 title/menu and upstream work folded in, the
+shipping variant leaves 49,096 B free RAM with 47,208 B of boot-overlay
+headroom (`psoxide-pgo ram`).
 Details and the RAM trades are in `docs/MEGA-EDITS.md`.
 
 ## Redstone

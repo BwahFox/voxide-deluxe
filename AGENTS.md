@@ -190,13 +190,12 @@ from a card save or CD demo for automation/AI experiments.
 - `world.rs` + `world/rle.rs` + `world/torchlight.rs` — streaming 16x16x128
   chunks, terrain generator, meshing/render pools, edits, fluids, fire,
   blast/TNT queues, dimension transitions, lighting hooks, chunk reset.
-- `edits.rs` — world-coordinate edit store (4,096 disjoint axis-aligned boxes,
-  straight diagonal lines and thickness-2..16 diagonal ribbons across 256 home
-  chunks, 8 B records plus a 7-bit kind stream, up to 128 cells per horizontal
+- `edits.rs` — world-coordinate edit store (20,000 disjoint axis-aligned boxes,
+  straight diagonal lines and thickness-2..16 diagonal ribbons across 2,560 home
+  chunks, 8 B records plus a 5-bit kind stream, up to 128 cells per horizontal
   axis; overwrite/split, cross-chunk clear/sync clipping and base-match sync;
-  packed card format with chunk protection bit, save v28). `wip/mega-edits`
-  raises the store to 20,000 records across 2,560 chunks and widens the packed
-  format (v28) to the 128-tall y range.
+  packed card format with chunk protection bit, save v28, y high bits for the
+  128-tall range).
 - `save.rs` — PS1 memory-card files, VOXS serialization (v28; reads v26/v25),
   exact block preflight, settings save, in-place updates.
 - `mob.rs` — passive/hostile mobs, wolves, spawning, AI, combat, drops,
