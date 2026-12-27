@@ -293,7 +293,7 @@ fn decode_to_mesh_scratch(s: usize) {
 static mut MESH_YHI: usize = CHU as usize - 1;
 
 const SEA: i32 = 28; // sea level (block y)
-const CAVE_TOP: i32 = 40; // no cave sampling above this: cost scales with the band
+const CAVE_TOP: i32 = 40; // no cave wander may climb above this
 const LAVA_Y: i32 = 9; // cave air below this fills with lava
 const SEED: i32 = 0x5D2C;
 // Extra seed entropy for "NEW WORLD" (title-screen timing); 0 = the classic
@@ -1194,7 +1194,7 @@ static mut GEN_S: usize = usize::MAX; // slot being incrementally generated (MAX
 static mut GEN_CX: i32 = 0;
 static mut GEN_CZ: i32 = 0;
 static mut GEN_COL: usize = 0; // progress cursor within the current GEN_PHASE
-static mut GEN_PHASE: u8 = 0; // 0 = columns, 1 = decorate, 2 = pack
+static mut GEN_PHASE: u8 = 0; // 0 = columns, 1 = caves, 2 = decorate, 3 = pack
 
 // Per-face camera-space view-frustum cull before the costly projection in
 // emit(). Measured worth 1.78x render throughput (A/B at the shipped config:
@@ -1321,84 +1321,238 @@ fn shape_tiles(ox: i32, oz: i32) -> ShapeTiles {
     }
 }
 
-/// Cave lattice spacing and the chunk-wide corner table's extent.
-///
-/// The cave field is pseudo-3D noise: one 2D value noise sheared by y,
-/// `vnoise::<13>(x + 7y, z - 5y + x, seed + 77)`, 0..255. gen_column samples
-/// it at y = 4, 8, .. 40 of every column, and each sample hashed its four
-/// lattice corners: about 9,000 `hash2` calls a chunk, each four multiplies. The shear keeps the whole chunk's samples
-/// inside a small lattice window: x + 7y spans at most 23 corners and
-/// z - 5y + x at most 19, so hashing that window once per chunk (480 calls)
-/// and reading it back gives the same corners.
-const CAVE_S: i32 = 13;
-const CAVE_NX: usize = 24;
-const CAVE_NZ: usize = 20;
-/// Lowest and highest y gen_column samples the cave field at.
-const CAVE_Y0: i32 = 4;
-const CAVE_Y1: i32 = CAVE_TOP;
+// --- caves ---
+//
+// Alpha 1.1.2_01 carves caves as wanders, not as a noise band. A seeded mouth
+// walks about a hundred block steps, its cross-section swelling to a sine peak
+// halfway and shrinking again, and the tunnel only eats stone, dirt and grass:
+// meeting water ends it, and what it carves below LAVA_Y becomes lava. The
+// tiled value noise this replaces was seamless and cheap, but it carved the
+// iso-shells of a sheared field -- broad, blobby and repetitive, with no dead
+// ends and no forks.
+//
+// A wander cannot leave the chunk it was seeded in (each chunk generates in its
+// own scratch, and the neighbour may not even be resident), so every border
+// tunnel is seeded from the *line* two chunks share rather than from one
+// chunk's own edge: both sides hash the same line, pick the same mouth cell and
+// start the same tunnel there, one heading each way. The halves meet at the
+// seam, so caves still run from chunk to chunk. A wander that walks into a
+// border cell the neighbour never seeded simply stops, which is what a cave
+// dead end looks like anyway.
+const CAVE_EDGE: i32 = 2; // wanderers seeded on each edge, from the shared line
+const CAVE_INNER: i32 = 2; // wanderers wholly inside the chunk
+const CAVE_TOTAL: i32 = CAVE_EDGE * 4 + CAVE_INNER;
+/// Steps along one wander (`MIN + 0..VAR`) and the block step of the walk.
+const CAVE_STEPS_MIN: i32 = 72;
+const CAVE_STEPS_VAR: i32 = 64;
+/// Peak half-width in blocks (1..=3); the half-height is half that.
+const CAVE_PEAK: i32 = 2;
+/// y range a wander's mouth may be in.
+const CAVE_Y0: i32 = 5;
+const CAVE_Y1: i32 = 26;
+/// Steps carved per gen tick, so a chunk's caves spread over frames.
+const CAVE_BATCH: i32 = 128;
 
-struct CaveTile {
-    gx0: i32,
-    gz0: i32,
-    h: [u8; CAVE_NX * CAVE_NZ],
-}
+/// sin(pi * i / 16) * 256: one wander's swell from mouth to tip.
+const CAVE_SWELL: [i32; 17] = [
+    0, 50, 98, 142, 181, 213, 236, 251, 256, 251, 236, 213, 181, 142, 98, 50, 0,
+];
 
-static mut CAVE_TILE: CaveTile = CaveTile {
-    gx0: 0,
-    gz0: 0,
-    h: [0; CAVE_NX * CAVE_NZ],
-};
-/// Chunk origin and seed CAVE_TILE was hashed for; streaming generates a chunk
-/// over many calls, so the table is built on its first.
-static mut CAVE_TILE_KEY: (i32, i32, i32) = (i32::MIN, i32::MIN, 0);
+/// The in-flight wander: which one, how far along, where it is and which way it
+/// is going. Statics so the carve can resume next frame, like the column and
+/// decorate passes.
+static mut CAVE_I: i32 = 0;
+static mut CAVE_T: i32 = -1; // -1 = start `CAVE_I` on the next step
+static mut CAVE_LX: i32 = 0;
+static mut CAVE_LY: i32 = 0;
+static mut CAVE_LZ: i32 = 0;
+static mut CAVE_DIR: u8 = 0; // 0 +x, 1 -x, 2 +z, 3 -z
+static mut CAVE_LEN: i32 = 0;
+static mut CAVE_R: i32 = 0; // the wander's peak half-width
 
-/// Hash the cave lattice window covering the chunk at block origin (ox, oz).
-fn cave_tile(ox: i32, oz: i32) -> &'static CaveTile {
-    let seed = seedx() + 77;
+/// Place wander `i`'s mouth for the chunk at (cx, cz).
+fn cave_begin(cx: i32, cz: i32, i: i32) {
+    let seed = seedx() + 0xCA7E;
+    let lx;
+    let lz;
+    let ly;
+    let dir;
+    let len;
+    let peak;
+    if i < CAVE_EDGE * 4 {
+        let edge = i / CAVE_EDGE;
+        let k = i % CAVE_EDGE;
+        // The line the two chunks share, not this chunk's own edge, so both
+        // sides of the seam pick the same mouth.
+        let (kx, kz, kind) = match edge {
+            0 => (cx, cz - 1, 0),
+            1 => (cx, cz, 0),
+            2 => (cx - 1, cz, 1),
+            _ => (cx, cz, 1),
+        };
+        let h = hash2(kx * 4 + kind, kz * 4 + kind * 8 + k, seed);
+        let t = h * CWU as i32 / 256;
+        let hy = hash2(kx * 4 + kind, kz * 4 + kind * 8 + k, seed + 0x51);
+        let (mlx, mlz, mdir) = match edge {
+            0 => (t, 0, 2),
+            1 => (t, CWU as i32 - 1, 3),
+            2 => (0, t, 0),
+            _ => (CWU as i32 - 1, t, 1),
+        };
+        lx = mlx;
+        lz = mlz;
+        dir = mdir;
+        ly = CAVE_Y0 + hy * (CAVE_Y1 - CAVE_Y0) / 256;
+        len = CAVE_STEPS_MIN + h * CAVE_STEPS_VAR / 256;
+        peak = 1 + (h & 1);
+    } else {
+        // Inside the chunk, clear of the seams: the short branches that give a
+        // cave network its forks.
+        let j = i - CAVE_EDGE * 4;
+        let h = hash2(cx * 8 + j, cz * 8, seed + 0x77);
+        let h2 = hash2(cx * 8 + j, cz * 8, seed + 0x78);
+        let hy = hash2(cx * 8, cz * 8 + j, seed + 0x79);
+        lx = 3 + h * 10 / 256;
+        lz = 3 + h2 * 10 / 256;
+        ly = CAVE_Y0 + hy * (CAVE_Y1 - CAVE_Y0) / 256;
+        dir = (h2 & 3) as u8;
+        len = 40 + h * 56 / 256;
+        peak = 1;
+    }
     unsafe {
-        if CAVE_TILE_KEY != (ox, oz, seed) {
-            let gx0 = floor_div(ox + 7 * CAVE_Y0, CAVE_S);
-            let gz0 = floor_div(oz + ox - 5 * CAVE_Y1, CAVE_S);
-            // The window must hold the last sample's +1 corners.
-            let gx1 = floor_div(ox + (CWU as i32 - 1) + 7 * CAVE_Y1, CAVE_S) + 1;
-            let gz1 = floor_div(oz + ox + 2 * (CWU as i32 - 1) - 5 * CAVE_Y0, CAVE_S) + 1;
-            assert!(gx1 - gx0 < CAVE_NX as i32 && gz1 - gz0 < CAVE_NZ as i32);
-            let t = &mut *core::ptr::addr_of_mut!(CAVE_TILE);
-            t.gx0 = gx0;
-            t.gz0 = gz0;
-            let mut j = 0;
-            while j < CAVE_NZ {
-                let mut i = 0;
-                while i < CAVE_NX {
-                    t.h[j * CAVE_NX + i] = hash2(gx0 + i as i32, gz0 + j as i32, seed) as u8;
-                    i += 1;
-                }
-                j += 1;
-            }
-            CAVE_TILE_KEY = (ox, oz, seed);
-        }
-        &*core::ptr::addr_of!(CAVE_TILE)
+        CAVE_LX = lx;
+        CAVE_LY = ly;
+        CAVE_LZ = lz;
+        CAVE_DIR = dir;
+        CAVE_LEN = len;
+        CAVE_R = peak;
+        CAVE_T = 0;
     }
 }
 
-/// The cave field at (x, y, z) from the chunk's corner table: the same
-/// arithmetic as `vnoise::<13>`, with the four hashes read instead of computed.
-#[inline(always)]
-fn cave_density_tiled(t: &CaveTile, x: i32, y: i32, z: i32) -> i32 {
-    let xx = x + y * 7;
-    let zz = z - y * 5 + x;
-    let gx = floor_div(xx, CAVE_S);
-    let gz = floor_div(zz, CAVE_S);
-    let fx = smooth((xx - gx * CAVE_S) * 256 / CAVE_S);
-    let fz = smooth((zz - gz * CAVE_S) * 256 / CAVE_S);
-    let r0 = (gz - t.gz0) as usize * CAVE_NX + (gx - t.gx0) as usize;
-    let h00 = t.h[r0] as i32;
-    let h10 = t.h[r0 + 1] as i32;
-    let h01 = t.h[r0 + CAVE_NX] as i32;
-    let h11 = t.h[r0 + CAVE_NX + 1] as i32;
-    let a = h00 + (h10 - h00) * fx / 256;
-    let b = h01 + (h11 - h01) * fx / 256;
-    a + (b - a) * fz / 256
+/// Carve one vertical cross-section of the tunnel: `hw` blocks either side and
+/// `vh` up and down, corners cut. Stone, dirt and grass become air (lava below
+/// LAVA_Y); water ends the wander. A column keeps two blocks of its own ground:
+/// a wander may climb to y 39, and a hole into the sky is not a cave mouth.
+#[inline]
+fn cave_disc(blk: &mut [u8; CHUNK_VOL], lx: i32, ly: i32, lz: i32, dir: u8, hw: i32, vh: i32) -> bool {
+    let mut dv = -vh;
+    while dv <= vh {
+        let y = ly + dv;
+        if y > 0 && y < CH {
+            let mut dh = -hw;
+            while dh <= hw {
+                // Cut the four corners so the section reads round, without a
+                // multiply.
+                let corner = (dh == -hw || dh == hw) && (dv == -vh || dv == vh);
+                if !corner {
+                    let (cx, cz) = if dir < 2 { (lx, lz + dh) } else { (lx + dh, lz) };
+                    if cx >= 0 && cx < CWU as i32 && cz >= 0 && cz < CWU as i32 {
+                        let top = unsafe { GEN_H[cz as usize * CWU + cx as usize] } as i32;
+                        if y < top - 2 {
+                            let i = lidx(cx as usize, y as usize, cz as usize);
+                            let b = unsafe { *blk.get_unchecked(i) };
+                            if is_water(b) {
+                                return false;
+                            }
+                            if b == STONE || b == DIRT || b == GRASS {
+                                unsafe {
+                                    *blk.get_unchecked_mut(i) = if y < LAVA_Y { LAVA } else { AIR };
+                                }
+                            }
+                        }
+                    }
+                }
+                dh += 1;
+            }
+        }
+        dv += 1;
+    }
+    true
+}
+
+/// Carve one block of the in-flight wander. Returns false when it has ended.
+fn cave_step(blk: &mut [u8; CHUNK_VOL]) -> bool {
+    unsafe {
+        if CAVE_T >= CAVE_LEN {
+            return false;
+        }
+        let s = CAVE_SWELL[(CAVE_T * 16 / CAVE_LEN) as usize];
+        let hw = 1 + CAVE_R * s / 256;
+        let vh = 1 + CAVE_R * s / 512;
+        if !cave_disc(blk, CAVE_LX, CAVE_LY, CAVE_LZ, CAVE_DIR, hw, vh) {
+            return false;
+        }
+        // Straight for a while, then a right-angle elbow, and now and then a
+        // step up or down: Alpha swings its heading a little every step, and at
+        // block resolution the same look comes from runs of eight or so blocks
+        // and the odd turn.
+        let h = hash2(CAVE_I * 251 + CAVE_T, CAVE_T * 7 - CAVE_I, seedx() + 0xCAFE);
+        let mut dir = CAVE_DIR;
+        if h < 32 {
+            // Turn a right angle, keeping the y of the tunnel.
+            let east_west = dir < 2;
+            let forward = (h >> 1) & 1 == 0;
+            dir = match (east_west, forward) {
+                (true, true) => 2,
+                (true, false) => 3,
+                (false, true) => 0,
+                (false, false) => 1,
+            };
+        } else if h < 56 {
+            if h & 1 == 0 {
+                if CAVE_LY + 1 < CAVE_TOP {
+                    CAVE_LY += 1;
+                }
+            } else if CAVE_LY > 2 {
+                CAVE_LY -= 1;
+            }
+        }
+        CAVE_DIR = dir;
+        match dir {
+            0 => CAVE_LX += 1,
+            1 => CAVE_LX -= 1,
+            2 => CAVE_LZ += 1,
+            _ => CAVE_LZ -= 1,
+        }
+        CAVE_T += 1;
+        CAVE_LX >= 0 && CAVE_LX < CWU as i32 && CAVE_LZ >= 0 && CAVE_LZ < CWU as i32
+    }
+}
+
+/// Carve up to `budget` steps of the in-flight chunk's cave network. Returns
+/// true when every wanderer has finished.
+fn cave_tick(cx: i32, cz: i32, budget: i32) -> bool {
+    let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
+    let mut n = budget;
+    loop {
+        unsafe {
+            if CAVE_I >= CAVE_TOTAL {
+                return true;
+            }
+            if CAVE_T < 0 {
+                cave_begin(cx, cz, CAVE_I);
+            }
+            if !cave_step(blk) {
+                CAVE_I += 1;
+                CAVE_T = -1;
+                continue; // a dead wander costs no budget
+            }
+        }
+        n -= 1;
+        if n <= 0 {
+            return false;
+        }
+    }
+}
+
+/// Carve a chunk's whole cave network now (boot and teleport paths).
+fn carve_caves(cx: i32, cz: i32) {
+    unsafe {
+        CAVE_I = 0;
+        CAVE_T = -1;
+    }
+    cave_tick(cx, cz, i32::MAX);
 }
 
 // --- terrain shape ---
@@ -1815,15 +1969,7 @@ fn scatter_ores(blk: &mut [u8; CHUNK_VOL], cx: i32, cz: i32) {
     }
 }
 
-fn gen_column(
-    blk: &mut [u8; CHUNK_VOL],
-    t: &ShapeTiles,
-    caves: &CaveTile,
-    lx: usize,
-    lz: usize,
-    wx: i32,
-    wz: i32,
-) {
+fn gen_column(blk: &mut [u8; CHUNK_VOL], t: &ShapeTiles, lx: usize, lz: usize, wx: i32, wz: i32) {
     let h = height_at_tiled(t, wx, wz);
     let bm = biome_at_tiled(t, wx, wz, h);
     // Cache height+biome for finish_chunk's decoration pass (see GEN_H/GEN_BM).
@@ -1870,33 +2016,8 @@ fn gen_column(
     put_run(h + 1, SEA + 1, WATER); // oceans and lakes
                                     // The air above is already there: gen_columns clears the scratch to AIR
                                     // once per chunk (one memset beats 256 strided store loops).
-
-    // Carve caves through the stone band. Deep cave air becomes lava. Caves are
-    // 42% of the generator, so the band is sampled every 4 blocks and stops at
-    // CAVE_TOP: surface-level caves cost the most samples on tall terrain and
-    // are the least interesting, real systems live well below. 4-block-tall
-    // caves are more walkable than the old 2 anyway.
-    {
-        let hi = if h - 3 < CAVE_TOP + 1 {
-            h - 3
-        } else {
-            CAVE_TOP + 1
-        };
-        let mut y = 3;
-        let mut cave_air = false;
-        let mut i = base + 3 * STRIDE;
-        while y < hi {
-            if y & 3 == 0 {
-                let d = cave_density_tiled(caves, wx, y, wz);
-                cave_air = d > 196 && d < 208;
-            }
-            if cave_air {
-                unsafe { *blk.get_unchecked_mut(i) = if y < LAVA_Y { LAVA } else { AIR } };
-            }
-            i += STRIDE;
-            y += 1;
-        }
-    }
+    // Caves are carved over the finished chunk (cave_tick), not per column:
+    // a wander walks the scratch, so it needs every column in place first.
 }
 
 fn maybe_tree(blk: &mut [u8; CHUNK_VOL], lx: usize, lz: usize, wx: i32, wz: i32, h: i32, bm: u8) {
@@ -2275,7 +2396,6 @@ fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
         return col;
     }
     let t = shape_tiles(ox, oz);
-    let caves = cave_tile(ox, oz);
     if from == 0 {
         blk.fill(AIR);
     }
@@ -2283,7 +2403,7 @@ fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
     while col < end {
         let lx = col % CWU;
         let lz = col / CWU;
-        gen_column(blk, &t, caves, lx, lz, ox + lx as i32, oz + lz as i32);
+        gen_column(blk, &t, lx, lz, ox + lx as i32, oz + lz as i32);
         col += 1;
     }
     col
@@ -2428,6 +2548,7 @@ fn replay_edits(s: usize, cx: i32, cz: i32) {
 fn finish_chunk(s: usize, cx: i32, cz: i32) {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     if unsafe { DIM } == DIM_OVERWORLD && !crate::mode::flat() {
+        carve_caves(cx, cz);
         scatter_ores(blk, cx, cz); // no overworld ores down there
         decorate_columns(cx, cz, 0, CHUNK_AREA);
     }
@@ -6054,14 +6175,25 @@ pub fn gen_tick() {
                 let (ox, oz, from) = (GEN_CX * CW, GEN_CZ * CW, GEN_COL);
                 GEN_COL = StreamStack::run(|| gen_columns(ox, oz, from, GEN_BATCH));
                 if GEN_COL >= CHUNK_AREA {
-                    if DIM == DIM_OVERWORLD && !crate::mode::flat() {
-                        scatter_ores(&mut GEN_SCRATCH, GEN_CX, GEN_CZ);
-                    }
-                    GEN_PHASE = 1;
+                    // Caves need every column in place, and ores come after them
+                    // so a vein can show in a cave wall (as in Alpha).
+                    GEN_PHASE = if DIM == DIM_OVERWORLD && !crate::mode::flat() {
+                        CAVE_I = 0;
+                        CAVE_T = -1;
+                        1
+                    } else {
+                        2
+                    };
                     GEN_COL = 0;
                 }
             }
             1 => {
+                if cave_tick(GEN_CX, GEN_CZ, CAVE_BATCH) {
+                    scatter_ores(&mut GEN_SCRATCH, GEN_CX, GEN_CZ);
+                    GEN_PHASE = 2;
+                }
+            }
+            2 => {
                 let (cx, cz, from) = (GEN_CX, GEN_CZ, GEN_COL);
                 if crate::mode::flat() && DIM == DIM_OVERWORLD {
                     GEN_COL = CHUNK_AREA;
@@ -6069,7 +6201,7 @@ pub fn gen_tick() {
                     GEN_COL = StreamStack::run(|| decorate_columns(cx, cz, from, DECORATE_BATCH));
                 }
                 if GEN_COL >= CHUNK_AREA {
-                    GEN_PHASE = 2;
+                    GEN_PHASE = 3;
                     GEN_COL = 0;
                 }
             }
