@@ -1,6 +1,9 @@
 //! What LZSS does to the world payload of a card, file by file.
 //!
-//! Usage: `compress-report <card.mcd>...`
+//! Usage: `compress-report <card.mcd>... [--dump DIR]`
+//!
+//! `--dump` writes the chain finder's output to `DIR/<card file>.lzss`, so a
+//! second tool can ask what an entropy stage on top of it would buy.
 //!
 //! Reads each world file through `psx_mc` (so an already-compressed file comes
 //! back as its original bytes), compresses it with the game's hash-chain finder
@@ -12,9 +15,24 @@ use voxide_tools::demo::blocks_for_len;
 mod fastlz;
 
 fn main() {
-    let paths: Vec<String> = std::env::args().skip(1).collect();
+    let mut paths = Vec::new();
+    let mut dump: Option<String> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--dump" {
+            match args.next() {
+                Some(dir) => dump = Some(dir),
+                None => {
+                    eprintln!("--dump needs a directory");
+                    std::process::exit(2);
+                }
+            }
+        } else {
+            paths.push(arg);
+        }
+    }
     if paths.is_empty() {
-        eprintln!("usage: compress-report <card.mcd>...");
+        eprintln!("usage: compress-report <card.mcd>... [--dump DIR]");
         std::process::exit(2);
     }
     println!(
@@ -48,6 +66,12 @@ fn main() {
             } else {
                 (payload.len(), 1.0)
             };
+            if let Some(dir) = &dump {
+                let out = std::path::Path::new(dir).join(format!("{name}.lzss"));
+                if let Err(e) = std::fs::write(&out, &dst[..clen]) {
+                    eprintln!("{}: {e}", out.display());
+                }
+            }
             println!(
                 "{:<10} {:<10} {:>9} {:>7} {:>9} {:>7} {:>7.1}% {:>7.2}ms",
                 name,
