@@ -72,6 +72,13 @@ cmp-lab = []
 # 32 KiB in the same buffers, so the two discs' stalls are one comparison.
 # Never ship.
 cmp-lab-chain = []
+# cmp-lab through src/fastlz_v2.rs: long matches, lazy search and split Huffman,
+# and it decodes its own output before returning so a wrong stream shows in the
+# route log. Never ship.
+cmp-lab-v2 = []
+# cmp-lab-v2 plus a 20 M-iteration volatile spin, to prove the lab is reached
+# and to calibrate the route log against a known workload. Never ship.
+cmp-lab-spin = ["cmp-lab-v2"]
 # save-lab plus a pulled card: the first save stops after its third card
 # frame as if the card were removed there. Never ship.
 save-pull = ["save-lab"]

@@ -85,8 +85,17 @@ mod sfxdata;
 mod shape;
 mod slack;
 mod sign;
-#[cfg(any(feature = "cmp-lab", feature = "cmp-lab-chain"))]
+#[cfg(any(
+    feature = "cmp-lab",
+    feature = "cmp-lab-chain",
+    feature = "cmp-lab-v2"
+))]
 mod fastlz;
+
+/// The v2 codec: long matches, lazy search and split entropy coding. Lab only
+/// until a format is chosen; `cmp-lab-v2` measures it on the console.
+#[cfg(feature = "cmp-lab-v2")]
+mod fastlz_v2;
 mod sleep;
 mod telemetry;
 mod tex;
@@ -5219,15 +5228,31 @@ fn menu_world_pump() -> u32 {
 /// `cmp-lab-chain` runs the same bytes through `fastlz` instead, with the same
 /// buffers and its own 16 KB of tables, so the two discs differ only in the
 /// match finder.
-#[cfg(any(feature = "cmp-lab", feature = "cmp-lab-chain"))]
+#[cfg(any(
+    feature = "cmp-lab",
+    feature = "cmp-lab-chain",
+    feature = "cmp-lab-v2"
+))]
 #[no_mangle]
 static mut VOXIDE_LAB_CMP_LEN: u32 = 0;
 
-#[cfg(any(feature = "cmp-lab", feature = "cmp-lab-chain"))]
+#[cfg(any(
+    feature = "cmp-lab",
+    feature = "cmp-lab-chain",
+    feature = "cmp-lab-v2"
+))]
 #[inline(never)]
 fn cmp_lab() {
-    const N: usize = 32 * 1024;
+    // 24 KiB: the v2 variant needs five buffers of this size (source, token
+    // scratch, output, decode-back and the SDK's one), and 32 KiB overflowed
+    // the lab image's .bss by 1,896 B. Worst-case time scales with this, so the
+    // documented console figure is for 24 KiB of incompressible input.
+    const N: usize = 24 * 1024;
     const DST: usize = N + N / 8 + 64;
+    #[cfg(feature = "cmp-lab-v2")]
+    const TOK_N: usize = N + N / 8 + 64;
+    #[cfg(feature = "cmp-lab-v2")]
+    const V2_DST: usize = fastlz_v2::v2_bound(N);
     static mut SRC: [u8; N] = [0; N];
     static mut OUT: [u8; DST] = [0; DST];
     // The chain finder's tables are static too, so the variant pays its RAM.
@@ -5244,17 +5269,68 @@ fn cmp_lab() {
             i += 4;
         }
         let out = &mut *core::ptr::addr_of_mut!(OUT);
-        #[cfg(feature = "cmp-lab-chain")]
+        #[cfg(feature = "cmp-lab-v2")]
+        let stored = {
+            // v2 needs a token scratch and a larger destination, and decodes
+            // back so a wrong stream shows up as a length mismatch, not a
+            // plausible-looking timing.
+            static mut TOK: [u8; TOK_N] = [0; TOK_N];
+            static mut V2OUT: [u8; V2_DST] = [0; V2_DST];
+            static mut BACK: [u8; N] = [0; N];
+            let n = fastlz_v2::compress_v2_cfg(
+                src,
+                &mut *core::ptr::addr_of_mut!(V2OUT),
+                &mut *core::ptr::addr_of_mut!(TABLES),
+                &mut *core::ptr::addr_of_mut!(TOK),
+                fastlz::SEARCH_LIMIT,
+            );
+            let back = &mut *core::ptr::addr_of_mut!(BACK);
+            let ok = match n {
+                Some(n) => {
+                    let v2 = &*core::ptr::addr_of!(V2OUT);
+                    let got = fastlz_v2::decompress_v2(&v2[..n], back);
+                    (got == Some(N)) && *back == *src
+                }
+                None => false,
+            };
+            // Bit 31 records the round trip: a wrong stream is visible in the
+            // route log as a different number, not a silent pass.
+            n.map(|n| n as u32 | if ok { 0x8000_0000 } else { 0 })
+        };
+        #[cfg(all(not(feature = "cmp-lab-v2"), feature = "cmp-lab-chain"))]
         let stored = fastlz::compress(src, out, &mut *core::ptr::addr_of_mut!(TABLES));
-        #[cfg(not(feature = "cmp-lab-chain"))]
+        #[cfg(all(
+            not(feature = "cmp-lab-v2"),
+            not(feature = "cmp-lab-chain")
+        ))]
         let stored = psx_mc::compress::compress(src, out);
-        // Kept observable: a length nobody reads is a call nobody keeps.
-        VOXIDE_LAB_CMP_LEN = stored.unwrap_or(0) as u32;
+        // Volatile: a plain store to a static nobody reads is dead code, and
+        // the first attempt at this measurement timed an optimised-away lab.
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(VOXIDE_LAB_CMP_LEN),
+            stored.unwrap_or(0) as u32,
+        );
+        #[cfg(feature = "cmp-lab-spin")]
+        {
+            // A known-duration marker: if the route log does not grow by this
+            // loop's cost, the lab is not being called at all.
+            static mut SPIN: u32 = 0;
+            let mut k = 0u32;
+            while k < 20_000_000 {
+                let v = core::ptr::read_volatile(core::ptr::addr_of!(SPIN));
+                core::ptr::write_volatile(core::ptr::addr_of_mut!(SPIN), v.wrapping_add(1));
+                k += 1;
+            }
+        }
     }
 }
 
 /// Nothing when the lab is off; the call site stays one line.
-#[cfg(not(any(feature = "cmp-lab", feature = "cmp-lab-chain")))]
+#[cfg(not(any(
+    feature = "cmp-lab",
+    feature = "cmp-lab-chain",
+    feature = "cmp-lab-v2"
+)))]
 #[inline(always)]
 fn cmp_lab() {}
 
