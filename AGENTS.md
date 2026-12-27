@@ -20,9 +20,13 @@ changes, then read the document that owns the area you are changing.
 - **`AUDIT.md`** — Java-parity tuning rules and deliberate PS1 deviations.
 - **`docs/1.0-ROADMAP.md`** — 1.0 scope, Alpha 1.1.2_01 target, polish and
   release checklist.
-- **`docs/1.2-ROADMAP.md`** — open 1.2 wishlist (128-tall world, VOXS v28,
-  title skybox at a random time of day, menu consistency). 1.2 is not released
-  until that list is done or dropped.
+- **`docs/1.2-ROADMAP.md`** — the released 1.2 scope (128-tall world, VOXS v28,
+  title skybox at a random time of day, menu consistency) and what the hardware
+  pass proved.
+- **`docs/1.3-ROADMAP.md`** — open 1.3 wishlist: sprint/analogue feel, the
+  intro's audio start, the Alpha-flavoured terrain retune with its measured
+  flatness targets, biome regions, VOXS v29 generator identity and 1.18-style
+  cave chambers.
 - **`docs/SLOT-INVENTORY.md`** — proposed Minecraft-style slot inventory and
   VOXS v25 migration plan.
 - **`docs/PC-PARITY.md`** — true-port architecture and PC/PS1 parity matrix.
@@ -54,9 +58,12 @@ changes, then read the document that owns the area you are changing.
    - Shared changes go on `main` first, then `main` is merged into `pc-port`.
      PC-only changes (`pc/...`) are committed on `pc-port` only. Never merge
      PC-only code into `main`.
-   - Remotes: `origin` = `BwahFox/voxide-deluxe`, `server` =
-     `user@192.168.2.36:/home/user/git/voxide.git`, `upstream` =
-     `EBonura/voxide` (read-only sync source; do not push there).
+   - Remotes: `origin` = `BwahFox/voxide-deluxe` (GitHub; the release workflow
+     runs there on `v*` tags), `server` =
+     `user@10.67.67.4:/home/user/git/voxide.git` behind the `lsdomain.org` jump
+     host (this clone sets `core.sshCommand` to `ssh -J root@lsdomain.org`; it
+     is a plain mirror with no CI, so tags pushed there do not build anything),
+     `upstream` = `EBonura/voxide` (read-only sync source; do not push there).
    - When on `main`, the working tree can show `?? pc/`; leave it alone and do
      not add it.
 
