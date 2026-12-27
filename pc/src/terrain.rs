@@ -1,7 +1,7 @@
 //! Terrain generator, ported 1:1 from game/src/world.rs so a seed and the set
 //! of block edits produce the same world on PC and PlayStation 1.
 //!
-//! Chunks are 16x16x64, indexed `lidx(lx, ly, lz) = (ly * 16 + lz) * 16 + lx`.
+//! Chunks are 16x16x128, indexed `lidx(lx, ly, lz) = (ly * 16 + lz) * 16 + lx`.
 //! Only pure generation lives here; chunk streaming and edits belong to world.rs.
 
 use crate::{
@@ -12,9 +12,10 @@ use crate::{
 use psx_math::int32::isqrt_i32;
 
 pub const CW: i32 = 16;
-pub const CH: i32 = 64;
+/// Chunk height in blocks: the PS1 1.2 world is 128 tall.
+pub const CH: i32 = 128;
 pub const CWU: usize = 16;
-pub const CHU: usize = 64;
+pub const CHU: usize = 128;
 pub const CHUNK_VOL: usize = CWU * CWU * CHU;
 pub const CHUNK_AREA: usize = CWU * CWU;
 
@@ -806,7 +807,7 @@ mod tests {
         for col in 0..CHUNK_AREA {
             let x = col % CWU;
             let z = col / CWU;
-            if (0..64).any(|y| blk[lidx(x, y, z)] == STONE) {
+            if (0..CHU).any(|y| blk[lidx(x, y, z)] == STONE) {
                 stone += 1;
             }
         }
@@ -854,6 +855,32 @@ mod tests {
             "sky ores coal={coal} iron={iron} gold={gold} diamond={diamond}");
         assert!(coal > diamond, "coal should be the most common sky ore");
         crate::mode::reset();
+    }
+
+    #[test]
+    fn tall_chunks_use_the_128_block_height() {
+        let _g = LOCK.lock().unwrap();
+        crate::mode::reset();
+        let mut get = |_: i32, _: i32, _: i32| AIR;
+        assert_eq!(CH, 128);
+        assert_eq!(CHU, 128);
+        assert_eq!(CHUNK_VOL, 16 * 16 * 128);
+        // Overworld columns stop at the CH - 4 shape clamp, so the top of the
+        // chunk is open sky (the extra height is headroom, not terrain).
+        let blk = gen_chunk(0, 0, 3, -2, &mut get);
+        assert_eq!(blk[lidx(8, 127, 8)], AIR);
+        assert_eq!(blk[lidx(8, 64, 8)], AIR);
+        // The Inferno is built against the full height: bedrock roof on top,
+        // cinderstone under it, cave air between it and the lava sea.
+        let nether = gen_chunk(0, 1, 0, 0, &mut get);
+        assert_eq!(nether[lidx(0, 127, 0)], STONE);
+        assert_eq!(nether[lidx(0, 126, 0)], CINDERSTONE);
+        assert_eq!(nether[lidx(0, 125, 0)], CINDERSTONE);
+        assert_eq!(nether[lidx(0, 80, 0)], AIR);
+        // The Void deck stays where 1.1 put it, with empty sky above.
+        let end = gen_chunk(0, 2, 0, 0, &mut get);
+        assert_eq!(end[lidx(0, 32, 0)], VOID_STONE);
+        assert_eq!(end[lidx(0, 127, 0)], AIR);
     }
 
     #[test]
