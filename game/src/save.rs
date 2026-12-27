@@ -1479,9 +1479,10 @@ fn listed_region(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, file: us
     listed_blocks(list, n, REGION_NAMES[file][s]) != 0
 }
 
-/// Keep the previous save until the alternate copy is complete. The SDK
-/// needs fresh blocks even for same-name replacement. Report NoSpace
-/// without retrying or freeing the player's only copy.
+/// Keep the previous save until the new one is complete. A same-name
+/// replacement reuses the file's own block chain first, so only blocks beyond
+/// what the file already owns are new. Report NoSpace without retrying or
+/// freeing the player's only copy.
 #[inline(never)]
 #[optimize(size)]
 fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {

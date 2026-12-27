@@ -1,4 +1,4 @@
-# Mega-edits branch: the RAM edit store is CAP=65535 records (~578 KB), and
+# Mega-edits branch: the RAM edit store is CAP=20000 records (~160 KB), and
 # tests build several on the stack with `Box::new(Edits::new())`. The default
 # 2 MiB test-thread stack overflows. PS1 never does this (statics only); this is
 # host scaffolding for the enlarged table.

@@ -118,7 +118,10 @@ chunk headers. That holds 35,461 single-cell edits, a full 20,000-record store
 of small world boxes, or about 15,200 extended (7 B) records; anything over the
 budget gets an explicit `WORLD EDIT LIMIT - NOT SAVED`. The wider `BUF`/`JOB`
 costs about 163 KB of `.bss`, paid from the banked render trades. A coalescing
-pass runs before the check, so fragmented pieces are repacked first.
+pass runs before the check, so fragmented pieces are repacked first. Proven on
+the PS1 build: a full 20,000-record world loads and re-saves in its 14 blocks
+with one block free, and again with the settings file in the last free block
+(a same-name save reuses its own chain).
 Details and the RAM trades are in `docs/MEGA-EDITS.md`.
 
 ## Redstone

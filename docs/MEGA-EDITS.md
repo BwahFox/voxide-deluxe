@@ -137,6 +137,27 @@ first card block holds less than the rest) and reserves one block for the
 settings file when the card has none, so a 14-block world cannot leave the
 profile homeless.
 
+### Card capacity, proven on the PS1 build
+
+A card holding the worst realistic case — `CAP = 20,000` small world boxes
+(40,000 cells) in one dimension — was written on the host and loaded and
+re-saved by the PS1 build in the PSoXide frontend:
+
+* file `BESLES-00000VOXIDE01`: `VOXS v27`, 20,000 records, 1,250/2,560 headers,
+  106,254 B of edits, **14 blocks**, 106,753 B;
+* the card is left with **1 of 15 blocks free** for `BESLES-00000VOXSET1`;
+* with that settings file in the last block (0 blocks free) the world still
+  loads and **re-saves in place**: a same-name replacement reuses its own
+  block chain, so `plan` needs only the blocks beyond what the file owns and
+  the save succeeds with no free block at all.
+
+`present_saving` shows the amber "Large world: saving may take a minute or
+more." line (and moves the bar down to make room) once the staged payload is
+`SLOW_SAVE_BYTES = 60,000` or more. The first saving frame is drawn before
+`save::begin` packs the payload, so the flag is refreshed every frame rather
+than latched with the screen.
+
+
 ## Height (deferred, with the numbers)
 
 The world is 64 blocks tall (`CHU`); raising it does **not** raise terrain, so

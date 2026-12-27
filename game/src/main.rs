@@ -6341,9 +6341,12 @@ pub(crate) fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
     if !unsafe { SAVING_SCREEN } {
         settle_gpu();
         loading::set_kind(loading::Kind::Save);
-        loading::set_slow_save(save::slow_save());
         unsafe { SAVING_SCREEN = true };
     }
+    // The first saving frame is drawn before `save::begin` packs the payload, so
+    // the payload size (and with it the "large world" warning) is only known
+    // from the next frame on: keep the flag in step with the job.
+    loading::set_slow_save(save::slow_save());
     loading::draw(
         font,
         unsafe { &BLOCK_TEX },
