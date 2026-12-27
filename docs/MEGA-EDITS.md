@@ -315,6 +315,65 @@ length before the first frame is staged. The clean fix is a staging sink: the
 job builds files as frames through `Card<Staged>`, so an encoder that emits into
 the stage instead of a scratch array needs no payload-sized buffer at all.
 
+### Compression switched on and measured
+
+Built with the codec in a shipping build (`game/Cargo.toml` enables
+`psx-mc/compress`, `save::start` calls `Card::write_compressed` for the world
+file with a 24 KiB static scratch, and the icon is patched back afterwards).
+`tools/host-tests/examples/pack_card.rs` builds the same card on the host.
+
+Image, `hot=500`, shipping:
+
+| | before | after | |
+| --- | ---: | ---: | ---: |
+| `.text` | 804,440 | 810,724 | **+6,284** |
+| `.data` | 93,752 | 93,864 | +112 |
+| `.bss` | 883,152 | 907,728 | +24,576 |
+
+The 24 KiB is `PACK_SCRATCH`, the encoder's output buffer. It is a threshold,
+not a promise: a payload whose compressed form fits is stored compressed,
+anything else is stored verbatim by `write_compressed`, so no world can be lost
+to a codec surprise. (Going to a staged encoder would remove both this buffer
+and most of `JOB`; see above.)
+
+Card, the Great Sprawl, written and read back through the card container:
+
+| | blocks |
+| --- | ---: |
+| plain | 13 |
+| LZSS | **2** |
+
+`Card::read` returns the 99,843 B payload **byte-identical** from the 2-block
+file, and the in-game WORLDS list simply shows `1: SPRAWL  2 BLOCKS`.
+
+Load, same route and card, on the frontend: the world is up at tick ~3725
+against ~4100 for the 13-block file, so ~6 s shorter. The codec costs no extra
+freeze of its own — `Card::read` pulls compressed bytes one at a time from the
+paced frames and feeds them straight to the decoder, so decompression is spread
+across the same bar the read draws. The still stretch that is left after the bar
+fills is the post-parse store walk described above, unchanged.
+
+Two things this does **not** do yet:
+
+* **It does not buy records.** `save::start` preflights
+  `blocks_for_len(payload)` on the *uncompressed* payload and reserves blocks
+  for the settings file, so the card budget is still spent as if nothing
+  compressed. Compression today buys time and headroom (a sprawling world that
+  used 13 blocks now leaves 13 free), not a bigger `CAP`. Turning the win into
+  capacity means encoding before the preflight — which is the staged encoder
+  again, not a new format.
+* **It is not in-place.** `write_compressed` goes through `write_inner`, which
+  keeps the old file allocated until the new one is complete, unlike the
+  `write_in_place` the save path used. A compressed replacement is 2–3 blocks so
+  this fits in practice, but on a card with no free block at all the re-save is
+  refused. The fix is a `write_compressed_in_place` in the SDK next to
+  `write_in_place` (`write_in_place_inner` is private today).
+
+The gate needs `psx-gate.toml` to hold one `psx-mc/compress` exception
+(`kind = "feature"`, rule 2). That file is the SDK's sanctioned per-program
+escape and keeps `make psoxide` valid; editing `.psoxide/sdk/profile.toml`
+directly makes the next hydration refuse the tree.
+
 ## Height (deferred, with the numbers)
 
 The world is 64 blocks tall (`CHU`); raising it does **not** raise terrain, so

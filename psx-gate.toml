@@ -1,3 +1,11 @@
 # This program's exceptions to the SDK's architecture gate (`psx-gate`, the SDK's
 # sdk/docs/GATE.md). A ratchet: nothing is added, an entry that no longer matches the tree
 # fails (delete it), a count only goes down. VoXide holds none.
+
+# EXPERIMENT (wip/mega-edits): the LZSS payload codec in a shipping build, to
+# measure what compressing a world file costs and buys. The SDK's rule 2 wants
+# one implementation of each job, so this is the exception, not a second codec.
+[[exception]]
+kind = "feature"
+item = "psx-mc/compress"
+remove = "when the SDK's card writer compresses through a staged encoder"

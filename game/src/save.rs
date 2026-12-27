@@ -1214,6 +1214,14 @@ pub(crate) fn card_buf() -> &'static mut [u8] {
 // spun) between them. The memory-card saving screen (the loading cube and
 // warning box) draws and animates its progress bar throughout.
 
+/// Scratch for the compressed form of a world file. A world that packs into
+/// the card compresses to about a sixth of its payload (see
+/// `docs/MEGA-EDITS.md`); anything that does not shrink into this is stored
+/// verbatim by `Card::write_compressed`, so no world can be lost to a codec
+/// surprise and the fallback needs no extra RAM.
+const PACK_SCRATCH: usize = 24 * 1024;
+static mut PACKED: [u8; PACK_SCRATCH] = [0; PACK_SCRATCH];
+
 /// A format leaves no old entries to delete. On an already formatted
 /// card the same allowance covers every old directory entry, even if
 /// a previous interruption left both names present.
@@ -1788,7 +1796,12 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
             &icon,
         )?;
     }
-    crate::card_icon::write_in_place_with_icon(card, target_name, FILE_TITLE, main, &icon)?;
+    // EXPERIMENT: store the world file LZSS-compressed when it shrinks. The
+    // container flag is what `Card::read` already looks at, so loading needs no
+    // change; the icon is patched back on after the write.
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(PACKED) };
+    card.write_compressed(target_name, FILE_TITLE, main, scratch)?;
+    crate::card_icon::patch_icon(card, target_name.as_bytes(), &icon)?;
     unsafe { TARGET = target };
     Ok(())
 }
