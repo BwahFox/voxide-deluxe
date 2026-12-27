@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 | unreleased
+
+- **A new default world, and 1.2 kept as Classic.** The overworld generator is retuned: longer-wavelength landforms, a detail and a fine octave, broad massifs with a wobbling crest, and flat-topped stone buttes. `CREATE NEW WORLD` offers `ALPHA / CLASSIC / FLAT / SKY ISLANDS` with Alpha first, and the choice is recorded with the world as one mode-flag bit -- every card written before 1.3 has it clear, so old worlds load as Classic and keep generating exactly the terrain they were saved with. Classic is the same code path with the retune's knobs zeroed, not a second generator: no extra code and no disc overlay.
+- **Terrain tops out at 100 blocks.** Classic keeps 1.2's 124. The Alpha massifs that used to run higher now end in table-top summits, which is as much as a 20-block draw distance can present; snow on Alpha comes from the cold regions instead of from altitude, because every Alpha butte tops out at the ceiling and a white butte is a lie.
+- **Grass runs up the hills.** Rock starts at `SEA + 46` (was `SEA + 34`): at 34 whole 70-block hillsides came out bare stone, which read as rubble rather than as a mountain. Stone is for the tops and the butte faces now.
+- **No more one-column fins along the coast.** The ridge and butte terms fade in over ten blocks of coastline spline instead of switching on at `base >= SEA`. A per-column gate on a smooth field gave the column inside the line the whole ridge (up to 90 blocks) and its neighbour none.
+- **Caves can reach inside mountains.** A wander is seeded through the column it is born in: the mouth's own surface less six blocks sets where the mouth sits and how high that wander may climb. A plain keeps caves at 5..27; a 90-block mountain gets them through its own stone. The carve still keeps three blocks of cover, so a cave never opens a hole to the sky.
+- **Broader landforms.** The hill octave moves to a 128-block lattice and the butte field to 160 with a higher threshold: fewer, longer buttes instead of dozens of small round warts. Measured on seed 0 over 2048x2048 blocks: mean adjacent step 0.29 -> 0.22, 3+-block steps 1.1% -> 0.3%, 8x8 flat footprints 71% -> 79%, rock 8.5% -> 5.1% of the map.
+
 ## 1.2.0 | 2026-12-27
 
 - **The world is 128 blocks tall.** Chunks are 16x16x128 everywhere -- the generator, mesher, light, RLE store, edit store and save -- so there is room to build high and twice the depth below sea level. The terrain keeps its old surface profile; the extra height is below it. Height costs 58,576 B of static RAM, which the render and UI trades in `docs/MEGA-EDITS.md` pay for.
