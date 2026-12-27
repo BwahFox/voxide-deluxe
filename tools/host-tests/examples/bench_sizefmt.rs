@@ -24,8 +24,40 @@ fn section_of(bytes: &[u8]) -> Option<&[u8]> {
     best
 }
 
+/// Encoder worst case: bytes with no redundancy at all. Every position scans
+/// the full 4 KB window and finds nothing, so this is the slowest the codec can
+/// be for a given length (the reverse of the showcase, where long matches skip
+/// most positions).
+fn random_bytes(n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(n);
+    let mut x: u32 = 0x1234_5678;
+    while out.len() < n {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out.truncate(n);
+    out
+}
+
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: bench_size <save.voxs>");
+    let path = std::env::args().nth(1).expect("usage: bench_size <save.voxs> | --random [bytes]");
+    if path == "--random" {
+        let n: usize = std::env::args()
+            .nth(2)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(100 * 1024);
+        let src = random_bytes(n);
+        let mut out = vec![0u8; src.len() * 2 + 4096];
+        let t = std::time::Instant::now();
+        let got = psx_mc::compress::compress(&src, &mut out).expect("compress");
+        let enc = t.elapsed();
+        println!("incompressible {n} B -> {got} B ({:.1}%)", 100.0 * got as f64 / n as f64);
+        println!("encode time (host release): {enc:?}");
+        println!("host MB/s: {:.1}", n as f64 / 1e6 / enc.as_secs_f64());
+        return;
+    }
     let bytes = std::fs::read(&path).expect("read save");
     let section = section_of(&bytes).expect("no packed edit section");
     let at = section.as_ptr() as usize - bytes.as_ptr() as usize;
