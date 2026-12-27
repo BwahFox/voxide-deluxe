@@ -80,7 +80,9 @@ fn main() {
     let bytes = std::fs::read(&path).expect("read save");
     let section = section_of(&bytes);
     let mut e = Edits::new();
+    let t = Instant::now();
     let n = e.read_packed_direct(section, |v| v).expect("read packed");
+    println!("decode {:7.3} ms", t.elapsed().as_secs_f64() * 1e3);
     assert_eq!(n, section.len());
     println!(
         "section {} B, {} records, {} chunks",
