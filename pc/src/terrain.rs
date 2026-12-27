@@ -320,7 +320,7 @@ const CRAGS: ShapeCfg = ShapeCfg {
     detail_s: 40,
     detail_div: 500,
     fine_div: 1600,
-    terrace: 5,
+    terrace: 0,
     rock: 176,
     rock_div: 52,
     ..WILD
