@@ -9088,6 +9088,20 @@ pub(crate) fn hand_dx() -> i16 {
     screen_w() - SCREEN_W as i16
 }
 
+/// UVs for a held icon: the far edges stop one texel short of the tile
+/// boundary.
+///
+/// A textured quad whose uv lands exactly on 16 samples texel 16, and the GPU's
+/// texture window (E2) masks that back onto the tile's own first row/column. A
+/// tool icon's first row is the blade's lit top edge, so the quad painted a
+/// bright sliver dangling past the icon -- the "white line under the shovel"
+/// that every tool showed, since every tool tile is lit along row 0. Sprites
+/// are immune (a 0x64 sprite samples texel centres, never the boundary); this
+/// icon is a polygon, so it is not. Sampling 0..15 keeps all sixteen texels
+/// (the last one only along its left half) and squeezes the icon by 1/16,
+/// instead of sampling across the wrap.
+const ICON_UVS: [(u8, u8); 4] = [(15, 0), (0, 0), (15, 15), (0, 15)];
+
 fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     let bob = (sincos::sin_q12(((tick * 18) & 0x0FFF) as u16) >> 9) as i16; // ~-8..8, 1.9 s cycle
     let dip = (swing * 3) as i16; // dips down + nudges right on a swing
@@ -9204,7 +9218,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
                     (wx - 44, wy - 4),
                     (wx + 22, wy + 10),
                 ],
-                [(16, 0), (0, 0), (16, 16), (0, 16)],
+                ICON_UVS,
                 mat,
             );
         }
@@ -9235,7 +9249,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
                 (wx - 44, wy - 4),
                 (wx + 22, wy + 10),
             ],
-            [(16, 0), (0, 0), (16, 16), (0, 16)],
+            ICON_UVS,
             mat,
         );
         return;
@@ -9259,7 +9273,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
                 (wx - 44, wy - 4),
                 (wx + 22, wy + 10),
             ],
-            [(16, 0), (0, 0), (16, 16), (0, 16)],
+            ICON_UVS,
             mat,
         );
         return;
