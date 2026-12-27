@@ -527,17 +527,26 @@ pub fn demos() -> Demos {
                     sim_ticks: 0,
                     valid: false,
                 };
-                let buf = unsafe { &mut BUF[..] };
-                if let Ok(len) = c.read(list[i].name(), buf) {
-                    let len = len.min(buf.len());
-                    if let Some(h) = crate::demo::parse_file(&buf[..len]) {
+                // Read through BUF directly and let the borrow end before the
+                // loader's reader takes it again: both reach the same static,
+                // so the two borrows must not overlap.
+                let read = {
+                    let buf = unsafe { &mut BUF[..] };
+                    c.read(list[i].name(), buf).map(|n| n.min(buf.len()))
+                };
+                // Sharing the loader's reader means a compressed demo is
+                // decompressed and validated here too, so the list can only
+                // mark valid what playback can actually start.
+                if let Ok(len) = read {
+                    if let Some((h, logical)) = crate::demo_run::read_demo_header(len) {
+                        let buf = unsafe { &BUF[..] };
                         let at = crate::demo::HEADER_LEN
                             + h.input_len as usize
                             + h.sim_len as usize
                             + h.audio_len as usize;
                         let snap_end = at + h.snapshot_len as usize;
                         if h.slot == slot
-                            && snap_end <= len
+                            && snap_end == logical
                             && payload_valid(&buf[at..snap_end])
                         {
                             entry.name = h.world_name;
@@ -571,6 +580,48 @@ pub fn delete_demo(slot: u8) -> bool {
     }
     let name = demo_name(slot);
     c.delete(demo_name_str(&name)).is_ok()
+}
+
+/// Rename one demo on the card: patch the header's display name, reseal the
+/// checksum and rewrite the file in place. The length never changes, so this
+/// cannot need a block or lose one.
+#[inline(never)]
+#[optimize(size)]
+pub fn rename_demo(slot: u8, name: &[u8; crate::demo::NAME_BYTES]) -> bool {
+    if crate::demo_run::playing() || slot as usize >= MAX_DEMO_SLOTS {
+        return false;
+    }
+    let mut c = card();
+    match c.is_formatted() {
+        Ok(true) => {}
+        _ => return false,
+    }
+    let file = demo_name(slot);
+    let buf = unsafe { &mut BUF[..] };
+    let len = match c.read(demo_name_str(&file), buf) {
+        Ok(len) if len <= MAX_PAYLOAD => len,
+        _ => return false,
+    };
+    // Only rename a demo this build reads, and only if it really is this slot:
+    // a wrong file here would rewrite something the user did not pick. The
+    // stored form is enough -- a compressed body needs no decoding to patch a
+    // header field, and its checksum is over the bytes as stored.
+    match crate::demo::parse_stored(&buf[..len]) {
+        Some(h) if h.slot == slot => {}
+        _ => return false,
+    }
+    if !crate::demo::patch_name(&mut buf[..len], name) {
+        return false;
+    }
+    let icon = crate::card_icon::grass_block();
+    crate::card_icon::write_in_place_with_icon(
+        &mut c,
+        demo_name_str(&file),
+        DEMO_TITLE,
+        &buf[..len],
+        &icon,
+    )
+    .is_ok()
 }
 
 /// Delete one saved world from the card.
@@ -1222,6 +1273,11 @@ pub(crate) fn card_buf() -> &'static mut [u8] {
 const PACK_SCRATCH: usize = 24 * 1024;
 static mut PACKED: [u8; PACK_SCRATCH] = [0; PACK_SCRATCH];
 
+/// The v2 encoder's hash-chain tables (16 KiB), only touched while a world is
+/// being packed for a save. The card job is idle at that point, so this is the
+/// one new buffer the compressed world path needs.
+static mut SAVE_TABLES: crate::fastlz::Tables = crate::fastlz::Tables::new();
+
 /// A format leaves no old entries to delete. On an already formatted
 /// card the same allowance covers every old directory entry, even if
 /// a previous interruption left both names present.
@@ -1241,8 +1297,10 @@ const SLOW_SAVE_BYTES: usize = 60_000;
 
 /// While the payload is being packed there are no card frames yet, so the
 /// store size is the only estimate of the warning: past this many records a
-/// pack is expected to pass `SLOW_SAVE_BYTES` and the warning shows from the
-/// first frame instead of appearing after the pack.
+/// pack is expected to take a noticeable stretch of CPU and the warning shows
+/// from the first frame instead of appearing after the pack. The card write
+/// itself is judged later, in `plan`, on the **stored** bytes: a large world
+/// that packs small writes in a block and must not claim it takes a minute.
 const PREP_SLOW_EDITS: usize = 12_000;
 
 /// Before the card job can start, the store is compacted and packed into BUF.
@@ -1471,7 +1529,6 @@ fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, us
         let mut pack_tick = |_: usize| prep.step();
         PAYLOAD = serialize(p, day, false, &mut pack_tick);
         PREP = false;
-        SLOW_SAVE = PAYLOAD >= SLOW_SAVE_BYTES;
         NEXT = TABLE;
         REGION_LEN = 0;
         if REGIONS > 1 && with_region {
@@ -1766,11 +1823,16 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     };
     let target_name = world_name(target);
     let target_name = world_name_str(&target_name);
+    // Pack before the preflight so the block count is exact: the compressed
+    // form decides how many blocks this save needs, and a card that only fits
+    // the packed world must still take it.
+    let packed_len = pack_world(main);
+    let stored_len = packed_len.unwrap_or(main.len());
     // Exact block count: the first block of a file holds less than the rest.
     let blocks = crate::demo::blocks_for_len;
     // Check before staging anything: replacing a world reuses its old chain,
     // so only the blocks beyond what each file already owns are new.
-    let mut need = blocks(main.len()).saturating_sub(listed_blocks(&list, n, target_name));
+    let mut need = blocks(stored_len).saturating_sub(listed_blocks(&list, n, target_name));
     if !part.is_empty() {
         let s = next[region] as usize - 1;
         need += blocks(part.len()).saturating_sub(listed_blocks(&list, n, REGION_NAMES[region][s]));
@@ -1796,14 +1858,43 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
             &icon,
         )?;
     }
-    // EXPERIMENT: store the world file LZSS-compressed when it shrinks. The
-    // container flag is what `Card::read` already looks at, so loading needs no
-    // change; the icon is patched back on after the write.
-    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(PACKED) };
-    card.write_compressed(target_name, FILE_TITLE, main, scratch)?;
-    crate::card_icon::patch_icon(card, target_name.as_bytes(), &icon)?;
+    // Store the world file compressed when the v2 stream shrinks it. The
+    // container flag says which codec wrote it, so loading needs no change;
+    // the icon is patched back on after the write.
+    let stored: &[u8] = match packed_len {
+        Some(n) => unsafe { &PACKED[..n] },
+        None => &[],
+    };
+    // The write is the stored size, not the payload: a world that packs into a
+    // block no longer takes a minute to write, so drop the warning.
+    unsafe { SLOW_SAVE = stored_len >= SLOW_SAVE_BYTES };
+    crate::card_icon::write_packed_with_icon(
+        card,
+        target_name,
+        FILE_TITLE,
+        main,
+        stored,
+        psx_mc::Codec::V2,
+        &icon,
+    )?;
     unsafe { TARGET = target };
     Ok(())
+}
+
+/// Compress a world payload into `PACKED`; the stored length when the stream
+/// is strictly smaller, otherwise `None` (the caller stores it verbatim).
+#[inline(never)]
+#[optimize(size)]
+fn pack_world(src: &[u8]) -> Option<usize> {
+    if src.is_empty() {
+        return None;
+    }
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(SAVE_TABLES) };
+    let dst = unsafe { &mut *core::ptr::addr_of_mut!(PACKED) };
+    match crate::fastlz_v2::compress_v2_stream(src, dst, tables) {
+        Some(n) if n < src.len() => Some(n),
+        _ => None,
+    }
 }
 
 /// Demo write plan: first free demo slot, exact block preflight, one file,

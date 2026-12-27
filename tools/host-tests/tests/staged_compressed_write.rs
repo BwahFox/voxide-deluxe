@@ -8,7 +8,12 @@
 //! form can. A payload that does *not* compress must be refused cleanly rather
 //! than staged over the queue.
 
-use psx_mc::{Card, CardJob, Entry, RamCard, Step, DATA_BLOCKS, MAX_NAME_LEN};
+use psx_mc::{Card, CardJob, Codec, Entry, RamCard, Step, DATA_BLOCKS, MAX_NAME_LEN};
+
+#[path = "../../../game/src/fastlz.rs"]
+mod fastlz;
+#[path = "../../../game/src/fastlz_v2.rs"]
+mod fastlz_v2;
 
 const NAME: &str = "BESLES-00000VOXIDE01";
 const TITLE: &str = "VOXIDE DELUXE";
@@ -115,6 +120,55 @@ fn run_job(payload: &[u8], image: Vec<u8>) -> (Option<Card<RamCard>>, Vec<u8>) {
     }
 }
 
+/// The stream the game's world save writes: the v2 encoder, two-pass, no token
+/// scratch.
+fn v2(src: &[u8]) -> Vec<u8> {
+    let mut tables = fastlz::Tables::new();
+    let mut dst = vec![0u8; fastlz_v2::v2_bound(src.len())];
+    let n = fastlz_v2::compress_v2_stream(src, &mut dst, &mut tables).expect("v2 compress");
+    dst.truncate(n);
+    dst
+}
+
+/// Drive the same staged job with a payload the caller already packed.
+fn run_packed_job(
+    payload: &[u8],
+    stored: &[u8],
+    codec: Codec,
+    image: Vec<u8>,
+) -> (Option<Card<RamCard>>, Vec<u8>) {
+    let mut dev = RamCard::from_image(&image).expect("a 128 KiB card");
+    let mut job = CardJob::<QUEUE>::new();
+    job.begin();
+    let mut now = 0u32;
+    let mut outcome = Ok(());
+    for _ in 0..200_000 {
+        match job.step(&mut dev, now) {
+            Ok(Step::NeedsPlan) => {
+                match job.plan(|card| card.write_packed_in_place(NAME, TITLE, payload, stored, codec))
+                {
+                    Ok(()) => {}
+                    Err(e) => {
+                        outcome = Err(e);
+                        break;
+                    }
+                }
+            }
+            Ok(Step::Done) => break,
+            Ok(_) => {}
+            Err(e) => {
+                outcome = Err(e);
+                break;
+            }
+        }
+        now = now.wrapping_add(8);
+    }
+    match outcome {
+        Ok(()) => (Some(Card::new(dev)), Vec::new()),
+        Err(_) => (None, dev.image().to_vec()),
+    }
+}
+
 fn formatted() -> Vec<u8> {
     let mut card = Card::new(RamCard::new());
     card.format().expect("format");
@@ -166,4 +220,48 @@ fn an_incompressible_world_is_refused_without_touching_the_card() {
     let (card, after) = run_job(&payload, before.clone());
     assert!(card.is_none(), "an unstageable payload must be refused");
     assert_eq!(after, before, "the card image changed on a refused write");
+}
+
+#[test]
+fn a_v2_packed_world_round_trips_through_the_staging_queue() {
+    // Same 64 KiB payload, packed by the game's encoder rather than the SDK's.
+    let payload = record_like(64 * 1024);
+    let stored = v2(&payload);
+    assert!(
+        psx_mc::queue_frames(stored.len()) <= QUEUE,
+        "{} B stored needs {} frames, more than the {QUEUE}-frame queue",
+        stored.len(),
+        psx_mc::queue_frames(stored.len())
+    );
+    assert!(
+        psx_mc::queue_frames(payload.len()) > QUEUE,
+        "the payload must not fit verbatim, or this proves nothing"
+    );
+
+    let (card, _) = run_packed_job(&payload, &stored, Codec::V2, formatted());
+    let mut card = card.expect("the packed write fits the stage");
+
+    let mut back = vec![0u8; payload.len()];
+    let n = card.read(NAME, &mut back).expect("read back");
+    assert_eq!(n, payload.len(), "payload length");
+    assert_eq!(back, payload, "payload bytes");
+
+    let blocks = blocks_of(&mut card, NAME);
+    assert!(blocks > 0, "the file is on the card");
+    assert!(
+        blocks < verbatim_blocks(payload.len()),
+        "{blocks} blocks: a 64 KiB payload was not stored packed"
+    );
+}
+
+#[test]
+fn an_empty_packed_stream_is_stored_verbatim() {
+    // A payload that does not compress is written as-is, never through a
+    // stream that could mis-decode it.
+    let payload = record_like(2_048);
+    let (card, _) = run_packed_job(&payload, &[], Codec::V2, formatted());
+    let mut card = card.expect("a small verbatim payload fits");
+    let mut back = vec![0u8; payload.len()];
+    let n = card.read(NAME, &mut back).expect("read back");
+    assert_eq!(&back[..n], &payload[..]);
 }

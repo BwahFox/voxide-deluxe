@@ -359,22 +359,19 @@ a card read per world. On the frontend that is a 4.3 s no-poll stall for the
 13-block Sprawl and under a second for the 2-block one — the list gets faster
 in proportion to the file, not just the save.
 
-What is still open, in the order it matters:
+What the v1 stage left open (all three are closed by the v2 world path below):
 
-* **It does not buy records.** `save::start` preflights
-  `blocks_for_len(payload)` on the *uncompressed* payload and reserves blocks
-  for the settings file, so the card budget is still spent as if nothing
-  compressed. Compression today buys time and headroom (a sprawling world that
-  used 13 blocks now leaves 11 free), not a bigger `CAP`. Turning the win into
-  capacity means encoding once into `PACKED` *before* the preflight and staging
-  those bytes — the staged encoder shape, not a new format. That is the one
-  change that would let `CAP` spend the ~160 KB of free RAM it currently cannot
-  use for anything storable.
-* **`SLOW_SAVE` keys on the wrong number.** It warns whenever the *uncompressed*
-  payload passes 60,000 B, so a compressed save that takes 0.7 s still tells the
-  player it may be slow. It should key on the stored bytes (or on records).
-* **The shipping build needs the fork.** Until `psx-mc` carries the patch, this
-  branch's own save path is the copy-first `write_compressed`, which a full card
+* **It did not buy records.** `save::plan` preflighted
+  `blocks_for_len(payload)` on the *uncompressed* payload, so the card budget
+  was spent as if nothing compressed. Compression bought time and headroom (a
+  sprawling world that used 13 blocks left 11 free), not a bigger `CAP`. The
+  fix is to encode once into `PACKED` *before* the preflight and stage those
+  bytes, which is what the v2 world path does; `CAP` stays 20,000 by choice.
+* **`SLOW_SAVE` keyed on the wrong number.** It warned whenever the
+  *uncompressed* payload passed 60,000 B, so a compressed save that took 0.7 s
+  still told the player it might take a minute. It now keys on the stored bytes.
+* **The shipping build needed the fork.** Until `psx-mc` carried the patch, this
+  branch's save path was the copy-first `write_compressed`, which a full card
   refuses. See "Both changes belong in the fork" below.
 
 ### What it does to the shipped example worlds
@@ -628,6 +625,275 @@ The gate needs `psx-gate.toml` to hold one `psx-mc/compress` exception
 (`kind = "feature"`, rule 2). That file is the SDK's sanctioned per-program
 escape and keeps `make psoxide` valid; editing `.psoxide/sdk/profile.toml`
 directly makes the next hydration refuse the tree.
+
+## The v2 codec: entropy coding on top of the matches
+
+The chain finder made compression affordable; it did not make it small. Three
+things still wasted bytes, and all three are measurable on the shipped worlds:
+
+1. **A match is capped at 18 bytes.** The token's length field is four bits
+   (`len - 3`), so a 273-byte run of identical cells costs fifteen tokens.
+2. **Literals and token bytes share one raw 8-bit space.** On the Sprawl a
+   literal is worth 6.05 bits and a distance 9.39, but both cost 8 and 12.
+3. **A match is taken greedily**, even when the next position starts a longer
+   one.
+
+`game/src/fastlz_v2.rs` fixes all three and keeps the same 4 KiB window:
+
+* lengths 3..=18 are direct symbols; 19..=274 are seven graded classes with
+  2..7 extra bits (a flat 8-bit escape cost 1.4 KB on the Sprawl, because 1,461
+  of its matches are long);
+* literal bytes and length symbols share one canonical Huffman tree of 279
+  symbols, which also removes the flag byte entirely;
+* distances are one of twelve geometric buckets plus raw low bits (a six-byte
+  header gets within 3% of the distance entropy; a full 4,096-symbol distance
+  table would need a 2 KB header);
+* one-step lazy matching: a literal now is worth it if the next byte starts a
+  strictly longer match.
+
+Code lengths are packed two to a byte and capped at 15 bits with zlib's
+Kraft-repair, falling back to nothing (the caller stores the payload verbatim)
+only if a tree cannot be built at all.
+
+### Each lever, measured on the Sprawl
+
+Every step is a real store measured by `tools/voxide-tools/examples/codec_sweep.rs`
+and `codec_v2.rs`, each decoded back to the original bytes before its size
+counts:
+
+| build | stored | blocks | what it added |
+| --- | ---: | ---: | --- |
+| SDK as shipped | 16,209 | 3 | — |
+| chain finder | 16,166 | 3 | hash-chain search, same bitstream |
+| + long matches | 9,554 | 2 | length escape (up to 274 B) |
+| + lazy matching | 9,157 | 2 | one-step lookahead |
+| + one Huffman tree over the stream | 8,864 | 2 | byte entropy only |
+| + split tables | 8,243 | 2 | literals, lengths and distances coded separately |
+| + graded length classes | **7,603** | **1** | seven classes instead of a flat escape |
+
+The single-tree result is why the split matters: one shared tree cannot see
+whether a byte is a literal or half a token, so it leaves 700 B on the table
+that three tables collect.
+
+### Every world, measured
+
+`codec_v2` on all ten shipped examples plus the two early worlds from the
+maintainer's card (`i7:0w201` and the 2,809-byte `WORLD1`):
+
+| world | payload | v1 stored | blocks | **v2 stored** | blocks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| i7:0w201 | 677 | 310 | 1 | 352 | 1 |
+| greenvale-farm | 2,182 | 1,698 | 1 | 1,468 | 1 |
+| dwarven-deep-mine | 2,586 | 1,672 | 1 | 1,420 | 1 |
+| sky-citadel | 2,680 | 2,182 | 1 | 1,858 | 1 |
+| WORLD1 (card) | 2,809 | 2,368 | 1 | 2,021 | 1 |
+| grand-cathedral | 3,114 | 2,435 | 1 | 2,106 | 1 |
+| harbor-lighthouse | 3,333 | 2,313 | 1 | 1,991 | 1 |
+| sun-pyramid | 5,385 | 2,883 | 1 | 2,408 | 1 |
+| metropolis | 12,291 | 5,666 | 1 | 5,060 | 1 |
+| the-hallway | 16,518 | 2,484 | 1 | 2,195 | 1 |
+| castle-town | 22,788 | 17,586 | 3 | **14,968** | **2** |
+| great-sprawl | 99,843 | 9,157 | 2 | **7,603** | **1** |
+
+Two results matter:
+
+* **CASTLETN now fits two blocks** (14,968 of 16,112 B, 1,144 B spare). Without
+  entropy coding it needed three no matter what the finder did.
+* **The Sprawl fits one block** (7,603 of 7,920 B, 317 B spare). One block is
+  the floor: the card's table of contents is block-granular, so a 100 KB world
+  and a 7 KB world cost the same on the card.
+
+Small worlds are a wash or slightly worse: `i7:0w201` grows 42 B because two
+trees plus a 151-byte header cannot pay for themselves on 677 bytes of scattered
+single-cell edits. That is the expected shape — entropy coding needs something
+to be skewed — and it is why the save path keeps whichever of "v2" and "verbatim"
+is smaller rather than assuming compression always wins.
+
+### What it costs
+
+* **RAM.** The encoder's two Huffman tables are built on the stack
+  (`[u32; 558]` weights, `[i16; 558]` parents, plus 279-entry length/code
+  arrays) and the decoder needs `279 + 12` code lengths and a canonical order
+  array per tree. Under 4 KB, against a 162 KB budget. A shipping
+  implementation would make them statics and shrink the depth-first decode with
+  a 9-bit lookup table (512 entries, 1.5 KB), which is the difference between
+  roughly 15 branches and one table read per symbol. The save path's one new
+  static is the encoder's hash-chain `Tables` (16 KiB); the world payload and
+  its stored form already fit `BUF` and `PACKED`.
+* **Encoder time.** Host: 2.1 ms for the 100 KB Sprawl, 1.8 ms for Castle Town.
+  The chain finder alone was 0.55 ms, so entropy coding and the second pass over
+  the tokens cost about 3x the search. The console figure is the one that
+  matters and is measured below.
+* **A format decision.** v2 is a new bitstream. Old v1-compressed saves would
+  stop decoding, so a shipping version must carry a format byte (v2 writes `2`
+  at offset 4 already) and keep the v1 reader for one release, or compress
+  nothing that is already stored.
+
+### Status
+
+Shipping for demos and for worlds. `game/src/fastlz_v2.rs` is the encoder and
+ships in every build; the decoder lives in the card crate (`psx_mc::v2`), so a
+world read and a demo read decode through one implementation. `save::plan`
+packs the payload into `PACKED` before the block preflight, uses the stored
+length for the exact block count, and writes the bytes through
+`Card::write_packed_in_place` with `Codec::V2`; a payload the encoder cannot
+shrink (or that would not fit `PACKED`) is written verbatim, exactly as before.
+
+### Worlds on v2
+
+The save path encodes *before* it plans (`save::plan`), so the block count is
+the number the packed bytes actually take:
+
+* `plan` packs the serialized payload into `PACKED` with `compress_v2_stream`
+  (16 KiB `SAVE_TABLES` static, only touched while saving), preflights
+  `blocks_for_len(stored)` instead of the raw payload, and stages
+  `write_packed_in_place(main, stored, Codec::V2)`.
+* The container carries `FLAG_COMPRESSED | FLAG_CODEC_V2`, and the game keeps no
+  decoder of its own: loading goes through `psx_mc::v2`, the same module the
+  demos decode with.
+* Nothing new can be lost. An empty or non-shrinking stream falls back to the
+  verbatim write, and so does a stream that would overflow `PACKED` (24 KiB);
+  the only refusal is still the raw-budget one (`WORLD EDIT LIMIT`). A save can
+  use fewer blocks than before, never more.
+* `SLOW_SAVE` now comes from the stored bytes, so a world that packs into a
+  block keeps the plain saving screen. The record-count estimate still shows the
+  warning while a 12k+ record store is being packed.
+* Link cost: `SAVE_TABLES` +16,384 B `.bss` (`PACKED` was already there, 24 KiB).
+  The shipping variant leaves **124,104 B** free RAM and passes both gates.
+
+Host, on real payloads (`codec-v2`): the Sprawl 99,843 -> **7,603 B** (7,920 B
+is one block, so 317 B spare) and the synthetic 20,000-record world
+106,753 -> **4,421 B**, both one block.
+
+### End to end: the console wrote the Sprawl at one block
+
+A card holding the Sprawl **verbatim at 13 blocks** was booted on the branch
+disc and driven by pad pulses (PLAY GAME, one DOWN, OPEN, START, 4x DOWN, SAVE
+WORLD):
+
+| | before | after |
+| --- | ---: | ---: |
+| blocks on the card | 13 | **1** |
+| payload | 99,721 B | 99,721 B |
+| records | 19,657 | 19,657 |
+| cells | 595,853 | 595,853 |
+
+`save-inspect` reads the new file back through the SDK decoder - 1 block, VOXS
+v27, a valid header and edit section - and `save-diff` reports **0 missing, 0
+added, 0 changed** across all 595,853 cells, so this time nothing was dropped
+either: the world had already been loaded and synced once, and the repack has
+nothing left to remove.
+
+The save's synchronous part is two no-poll spans in the route log, **0.85 s**
+(encode) and **1.90 s** (the rest of the plan), and the SAVED toast follows
+about 13 s after the press: one block is ~62 frames at eight vblanks a frame,
+and the frames, not the codec, are the wait. The saving screen shows no
+"may take a minute" warning, which is the stored-size rule working.
+
+Booting that card back on the final disc: the list shows `01 SPRAWL 1 BLOCK`,
+the load's no-poll span is **6.25 s** where the 13-block file took **13.53 s**,
+and the world is up at tick ~7900 with the same terrain (screenshots at
+7200-8800). The read, not the decoder, is again the wait: the card pulls 62
+frames instead of 779.
+
+Saving again from that one-block card exercises the in-place re-save: the file
+stays **1 block / 99,721 B / 19,657 records**, the same two no-poll spans
+(0.85 s + 1.90 s) appear, and `save-diff` between the two cards again reports
+**0 missing, 0 added, 0 changed**. `card-cmp` (new, next to `save-diff`) reads
+both payloads back and finds **7 differing bytes**: the world clock (offset
+360), the rain/thunder state and timers (432-441) and the save sequence number
+(448). Player, chests, furnaces and the whole edit section are byte-identical;
+everything that differs is live state that moved between the two runs.
+
+## Demos: the same codec inside the file (v3)
+
+A demo is a 44-byte header plus a body: the event stream, the sim-tick RLE, the
+jukebox table and the world snapshot. Nothing about the container needs to
+change to compress it, because the card stores a demo as one opaque file — the
+SDK never looks inside. So demos ship v3 today, without waiting for `psx-mc`:
+
+* **v3** adds a codec byte at offset 43 (v2 left it zero, which is exactly
+  `CODEC_NONE`, so v2 files keep reading unchanged). `CODEC_V2` means the body is
+  one `fastlz_v2` stream.
+* The header's `input_len` / `sim_len` / `audio_len` / `snapshot_len` keep
+  describing the **logical** body, so every consumer works on it after
+  decompression exactly as before, and the card block count changes only because
+  the stored file is shorter.
+* The checksum covers the bytes **as stored**, which is what `parse_stored`
+  verifies. The streams are validated separately on the logical body
+  (`validate_body`), so a damaged stream is caught after the checksum already
+  proved the bytes are the ones written.
+
+The encoder writes into `BUF`'s own tail (a demo starts at byte 44 and the
+largest is 32 KiB of a 112 KiB buffer), decodes that stream back into the idle
+`JOB` scratch, and only patches the codec byte and reseals when the decoded
+bytes are identical. Any failure — bigger than verbatim, encoder refused,
+round trip differed — leaves the verbatim file, so a demo can never be lost to
+the codec. Two passes over the tokenizer replace the 32 KiB token scratch, and
+`tests/codec_v2.rs` proves the streaming encoder is byte-identical to the
+buffered one.
+
+Playback and the demo list share one reader (`demo_run::read_demo_header`):
+it moves the stored body to the end of `BUF`, decompresses it to offset 44, and
+validates the streams. Renaming reads only the stored form, so it patches a
+compressed demo without decoding it. `make-demo` and `demo-convert` emit v3
+through `voxide_tools::demo_pack`, and `tools/voxide-tools/tests/demos.rs`
+re-packs every committed demo and compares the body byte for byte.
+
+### What it does to the eight CD demos
+
+| demo | verbatim | blocks | **v3** | blocks |
+| --- | ---: | ---: | ---: | ---: |
+| DEMO1 | 14,547 | 2 | 8,442 | 2 |
+| DEMO2 | 17,997 | 3 | **9,837** | **2** |
+| DEMO3 | 17,617 | 3 | **12,942** | **2** |
+| DEMO4 | 15,804 | 2 | 10,854 | 2 |
+| DEMO5 | 20,943 | 3 | **14,125** | **2** |
+| DEMO6 | 18,038 | 3 | **13,790** | **2** |
+| DEMO7 | 25,654 | 4 | **16,686** | **3** |
+| DEMO8 | 10,139 | 2 | **6,597** | **1** |
+| **total** | **140,739** | **22** | **93,273** | **16** |
+
+66 % of the original, and six of the eight drop a block. Where the bytes are
+matters: measured per section (`tools/voxide-tools/examples/demo_report.rs`),
+the event stream is already a delta codec and only loses 13 % (DEMO7 15,144 ->
+13,149), the world snapshot loses a third (DEMO7 2,176 -> 1,467), and the
+sim-tick RLE, which is long runs, loses the most (DEMO7 8,290 -> 1,637).
+
+A recorded demo on the card uses the same codec, so a card holds noticeably
+more of them: the eight CD demos together went from 22 blocks to 16, and seven
+of the eight now fit in the 14 data blocks a card has left after its settings
+file (every seven-demo set except the one that leaves DEMO8 out, which keeps
+all six two-block demos plus the three-block DEMO7 and needs 15). Before, only
+five fit.
+
+### Proved on the console
+
+A card was built with the four converted demos (8 blocks) and booted on the
+branch disc in the PSoXide frontend:
+
+* the title opened WORLDS on Cross; Triangle ran the card demo list, and the
+  four reads took **244 ticks** (about 4 s, dominated by the card protocol, not
+  the decompressor);
+* Triangle on the selected row opened the rename keyboard, Square deleted a
+  letter and Cross typed `q`; Start committed `CASTLETq`. The commit rewrites
+  the file in place, so the editing screen holds still for the write, then the
+  list re-reads the card and shows `1 CASTLETq 1128 2B`;
+* `demo-card --list` on the card image afterwards reports slot 1 `CASTLETq`,
+  codec 1, 8,442 B, 2 blocks, with all four demos still valid — the rename
+  changed the name field and the checksum over the **stored** bytes, nothing
+  else, and the stored length (and so the block chain) is unchanged;
+* with no further pad input, Cross on that row played the renamed demo: the
+  screenshots show Castle Town with the `DEMO` HUD, so a compressed file that
+  was renamed on the console still lists, validates and plays;
+* a card whose file names and header slots disagree lists all four as
+  `BAD DEMO` and refuses to rename them, which is the guard working;
+* the title attract started and played a **compressed CD demo** on its own
+  (route tick ~32000), so the CD path decodes v3 with no card involved.
+
+Loading a card demo costs a **250-tick** read plus a **107-tick** disc layout
+read; the attract CD demo costs **243 + 157**. The card read, not the decoder,
+is the wait: decompression is noise next to the PS1 card protocol.
 
 ## Height (deferred, with the numbers)
 

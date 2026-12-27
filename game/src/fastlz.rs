@@ -297,6 +297,59 @@ pub fn compress_long(src: &[u8], dst: &mut [u8], t: &mut Tables) -> Option<usize
     compress_long_cfg(src, dst, t, SEARCH_LIMIT, false)
 }
 
+/// One token of the long-match stream: a literal byte, or a match of `len`
+/// at `dist` back. The v1 writer stores these raw; v2 entropy-codes them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Ev {
+    Literal(u8),
+    Match { len: usize, dist: usize },
+}
+
+/// Walk `src` with the chain finder and hand every token to `f`. Returns false
+/// if `f` asked to stop.
+///
+/// This is the single tokenizer: the v1 writer, the entropy coder and its
+/// two-pass variant all walk the same stream, so a size comparison between
+/// them is a comparison of the coding, not of the matches. It resets `t` on
+/// entry, so calling it twice on the same input yields the same tokens.
+pub fn tokenize_long_cfg<F: FnMut(Ev) -> bool>(
+    src: &[u8],
+    t: &mut Tables,
+    limit: usize,
+    lazy: bool,
+    mut f: F,
+) -> bool {
+    t.reset();
+    let mut i = 0usize;
+    while i < src.len() {
+        let (mut dist, mut len) = longest_match_cfg(t, src, i, MAX_LONG, limit);
+        if lazy && len >= MIN_MATCH && i + 1 < src.len() {
+            // One-step lazy: a literal now is worth it if the byte after it
+            // starts a strictly longer match.
+            let (_, next) = longest_match_cfg(t, src, i + 1, MAX_LONG, limit);
+            if next > len {
+                dist = 0;
+                len = 0;
+            }
+        }
+        let ok = if len >= MIN_MATCH {
+            for k in 0..len {
+                insert(t, src, i + k);
+            }
+            i += len;
+            f(Ev::Match { len, dist })
+        } else {
+            insert(t, src, i);
+            i += 1;
+            f(Ev::Literal(src[i - 1]))
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 /// `compress_long` with the two encoder knobs the lab measures: how far down
 /// the hash chain to look, and whether to refuse a match that the next position
 /// improves on (lazy matching).
@@ -307,63 +360,79 @@ pub fn compress_long_cfg(
     limit: usize,
     lazy: bool,
 ) -> Option<usize> {
-    t.reset();
-    let mut pos = 0usize;
-    let mut i = 0usize;
-    while i < src.len() {
-        let flag_pos = pos;
-        if pos == dst.len() {
-            return None;
-        }
-        pos += 1;
-        let mut flag = 0u8;
-        let mut bit = 0;
-        while bit < 8 && i < src.len() {
-            let (mut dist, mut len) = longest_match_cfg(t, src, i, MAX_LONG, limit);
-            if lazy && len >= MIN_MATCH && i + 1 < src.len() {
-                // One-step lazy: a literal now is worth it if the byte after it
-                // starts a strictly longer match.
-                let (_, next) = longest_match_cfg(t, src, i + 1, MAX_LONG, limit);
-                if next > len {
-                    dist = 0;
-                    len = 0;
-                }
+    let mut sink = LongSink {
+        dst,
+        pos: 0,
+        flag_pos: 0,
+        flag: 0,
+        bit: 0,
+    };
+    if !tokenize_long_cfg(src, t, limit, lazy, |ev| sink.put(ev)) {
+        return None;
+    }
+    sink.finish()
+}
+
+/// The v1 writer: a flag byte per group of up to eight tokens, then the tokens.
+struct LongSink<'a> {
+    dst: &'a mut [u8],
+    pos: usize,
+    flag_pos: usize,
+    flag: u8,
+    bit: u32,
+}
+
+impl LongSink<'_> {
+    fn put(&mut self, ev: Ev) -> bool {
+        if self.bit == 0 {
+            if self.pos == self.dst.len() {
+                return false;
             }
-            if len >= MIN_MATCH {
+            self.flag_pos = self.pos;
+            self.flag = 0;
+            self.pos += 1;
+        }
+        match ev {
+            Ev::Literal(b) => {
+                if self.pos == self.dst.len() {
+                    return false;
+                }
+                self.dst[self.pos] = b;
+                self.pos += 1;
+                self.flag |= 1 << self.bit;
+            }
+            Ev::Match { len, dist } => {
                 let token = (((dist - 1) as u16) << 4)
                     | if len >= 18 { 15 } else { (len - MIN_MATCH) as u16 };
-                if pos + 2 > dst.len() {
-                    return None;
+                if self.pos + 2 > self.dst.len() {
+                    return false;
                 }
-                dst[pos] = (token >> 8) as u8;
-                dst[pos + 1] = token as u8;
-                pos += 2;
+                self.dst[self.pos] = (token >> 8) as u8;
+                self.dst[self.pos + 1] = token as u8;
+                self.pos += 2;
                 if len >= 18 {
-                    if pos == dst.len() {
-                        return None;
+                    if self.pos == self.dst.len() {
+                        return false;
                     }
-                    dst[pos] = (len - 18) as u8;
-                    pos += 1;
+                    self.dst[self.pos] = (len - 18) as u8;
+                    self.pos += 1;
                 }
-                for k in 0..len {
-                    insert(t, src, i + k);
-                }
-                i += len;
-            } else {
-                if pos == dst.len() {
-                    return None;
-                }
-                dst[pos] = src[i];
-                pos += 1;
-                insert(t, src, i);
-                i += 1;
-                flag |= 1 << bit;
             }
-            bit += 1;
         }
-        dst[flag_pos] = flag;
+        self.bit += 1;
+        if self.bit == 8 {
+            self.dst[self.flag_pos] = self.flag;
+            self.bit = 0;
+        }
+        true
     }
-    Some(pos)
+
+    fn finish(self) -> Option<usize> {
+        if self.bit != 0 {
+            self.dst[self.flag_pos] = self.flag;
+        }
+        Some(self.pos)
+    }
 }
 
 /// Decoder for `compress_long`.

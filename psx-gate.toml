@@ -2,10 +2,12 @@
 # sdk/docs/GATE.md). A ratchet: nothing is added, an entry that no longer matches the tree
 # fails (delete it), a count only goes down. VoXide holds none.
 
-# EXPERIMENT (wip/mega-edits): the LZSS payload codec in a shipping build, to
-# measure what compressing a world file costs and buys. The SDK's rule 2 wants
-# one implementation of each job, so this is the exception, not a second codec.
+# EXPERIMENT (wip/mega-edits): compressed saves. The v2 reader and the
+# caller-compressed write entry live behind the SDK's `compress` feature
+# (`psx_mc::v2`, `Card::write_packed_in_place`), so a shipping build enables it
+# to load a world file this game packed with its own encoder. The SDK's v1
+# encoder is not used here.
 [[exception]]
 kind = "feature"
 item = "psx-mc/compress"
-remove = "when the SDK's card writer compresses through a staged encoder"
+remove = "when the card container reads a packed payload without a feature gate"

@@ -81,3 +81,20 @@ pub fn write_in_place_with_icon<B: Block>(
     card.write_in_place(name, title, data)?;
     patch_icon(card, name.as_bytes(), icon)
 }
+
+/// In-place write of a payload the caller compressed itself, with the file's
+/// icon frames. An empty or non-smaller `stored` is written verbatim, so a
+/// codec surprise can never cost the payload.
+#[optimize(size)]
+pub fn write_packed_with_icon<B: Block>(
+    card: &mut Card<B>,
+    name: &str,
+    title: &str,
+    data: &[u8],
+    stored: &[u8],
+    codec: psx_mc::Codec,
+    icon: &SaveIcon,
+) -> psx_mc::Result<()> {
+    card.write_packed_in_place(name, title, data, stored, codec)?;
+    patch_icon(card, name.as_bytes(), icon)
+}

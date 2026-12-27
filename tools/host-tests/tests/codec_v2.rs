@@ -52,7 +52,7 @@ fn round_trip(src: &[u8]) -> usize {
     let stored = v2(src);
     let mut back = vec![0u8; src.len()];
     assert_eq!(
-        fastlz_v2::decompress_v2(&stored, &mut back),
+        psx_mc::v2::decompress(&stored, &mut back),
         Some(src.len()),
         "v2 decoded length"
     );
@@ -95,18 +95,18 @@ fn v2_survives_a_truncated_or_corrupt_stream() {
     let mut back = vec![0u8; src.len()];
     // Truncation must be refused, never panic.
     for cut in [0, 1, 5, 100, stored.len() / 2] {
-        assert!(fastlz_v2::decompress_v2(&stored[..cut], &mut back).is_none());
+        assert!(psx_mc::v2::decompress(&stored[..cut], &mut back).is_none());
     }
     // A flipped byte may decode to something else, but must not run away.
     let mut bad = stored.clone();
     let mid = bad.len() / 2;
     bad[mid] ^= 0xFF;
     let mut out = vec![0u8; src.len()];
-    let _ = fastlz_v2::decompress_v2(&bad, &mut out);
+    let _ = psx_mc::v2::decompress(&bad, &mut out);
     // A wrong header version is refused outright.
     let mut wrong = stored.clone();
     wrong[4] = 9;
-    assert!(fastlz_v2::decompress_v2(&wrong, &mut back).is_none());
+    assert!(psx_mc::v2::decompress(&wrong, &mut back).is_none());
 }
 
 #[test]
@@ -120,5 +120,42 @@ fn a_destination_that_is_too_small_is_refused() {
             fastlz_v2::compress_v2(&src, &mut dst, &mut t, &mut scratch).is_none(),
             "cap {cap}"
         );
+    }
+}
+
+/// The console encoder runs the tokenizer twice instead of buffering its
+/// tokens, because 32 KiB of scratch is a sixth of the free RAM. That is only
+/// safe if the second walk sees exactly the same tokens: the output must be
+/// byte-identical to the buffered encoder on every shape of input.
+#[test]
+fn the_two_pass_encoder_is_byte_identical_to_the_buffered_one() {
+    for (name, src) in [
+        ("records", record_like(96 * 1024)),
+        ("noise", noise(32 * 1024)),
+        ("long run", vec![7u8; 20_000]),
+        ("text", b"the quick brown fox jumps over the lazy dog. ".repeat(900)),
+        ("empty", Vec::new()),
+        ("one byte", vec![42]),
+        ("two bytes", vec![42, 42]),
+        ("three equal", vec![9, 9, 9]),
+    ] {
+        let buffered = v2(&src);
+        let mut t = fastlz::Tables::new();
+        let mut dst = vec![0u8; fastlz_v2::v2_bound(src.len())];
+        let n = fastlz_v2::compress_v2_stream(&src, &mut dst, &mut t)
+            .unwrap_or_else(|| panic!("{name}: two-pass compress"));
+        assert_eq!(
+            &dst[..n],
+            &buffered[..],
+            "{name}: two-pass output differs from the buffered encoder"
+        );
+        // And it decodes back, so the equality is not two identical mistakes.
+        let mut back = vec![0u8; src.len()];
+        assert_eq!(
+            psx_mc::v2::decompress(&dst[..n], &mut back),
+            Some(src.len()),
+            "{name}: decoded length"
+        );
+        assert_eq!(back, src, "{name}: decoded bytes");
     }
 }

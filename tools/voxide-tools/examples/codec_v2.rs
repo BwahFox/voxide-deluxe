@@ -70,7 +70,7 @@ fn main() {
 
         let clock = std::time::Instant::now();
         let mut back = vec![0u8; payload.len()];
-        let got = fastlz_v2::decompress_v2(&dst[..v2n], &mut back).expect("v2 decode");
+        let got = psx_mc::v2::decompress(&dst[..v2n], &mut back).expect("v2 decode");
         let dec = clock.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(got, payload.len(), "{name}: length");
         assert_eq!(&back, payload, "{name}: bytes");

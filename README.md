@@ -27,8 +27,11 @@ space. Plants are back to 128 quad slots (from 256) and 192 per-chunk entries
 v27 squeezes the card so a world takes 14 of the 15 data blocks and the
 settings file keeps the last: 35,461 single-cell edits, a full 20,000-record
 store of small world boxes, or about 15,200 long lines/ribbons fit, and anything
-past that refuses to save with `WORLD EDIT LIMIT - NOT SAVED`. Large saves take
-a minute or more, and the saving screen now says so. See `docs/MEGA-EDITS.md`.
+past that refuses to save with `WORLD EDIT LIMIT - NOT SAVED`. World files are
+stored through the game's own codec, which folds the repetitive edit records
+into a fraction of their size: the 600,000-cell Great Sprawl writes back as a
+single block instead of thirteen, so the card budget is no longer what limits a
+save - the 20,000-record store is. See `docs/MEGA-EDITS.md`.
 
 ## Technical details
 
@@ -126,8 +129,11 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
   could not finish (including `MEMORY CARD FULL` before any write). Split-region
   experimental worlds cannot be copied because their region files share names.
 - **DEMOS** are hidden from WORLDS; press **Triangle** on the worlds list to
-  list them, play one with Cross or delete it with Square. Recorded demos use
-  one hidden card file each (`BESLES-00000VXDEMO01..99`, title `VOXIDE DEMO`).
+  list them, play one with Cross, rename it with Triangle or delete it with
+  Square. Recorded demos use one hidden card file each
+  (`BESLES-00000VXDEMO01..99`, title `VOXIDE DEMO`), stored with the game's
+  body codec where that is smaller, so a card holds about half as many demo
+  minutes again.
 
 ## Build
 
@@ -358,7 +364,9 @@ discarded. The jukebox only offers built-in soundtrack pieces during recording
 and replays the chosen play/stop actions; audio CDs are blocked.
 
 Triangles on the WORLDS screen opens the hidden DEMOS list: Cross plays a
-demo, Square deletes it after confirmation, Circle backs out. The title
+demo, Square deletes it after confirmation, Triangle renames it on the on-screen
+keyboard (the 8-character name shown in the list, stored in the demo header),
+Circle backs out. The title
 screen's `ATTRACT MODE` button starts continuous attract playback: when one
 demo ends naturally the game loads the next demo directly (never returning to
 the title between demos) until any real controller input returns to the title.

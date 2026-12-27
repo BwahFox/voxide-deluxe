@@ -85,16 +85,14 @@ mod sfxdata;
 mod shape;
 mod slack;
 mod sign;
-#[cfg(any(
-    feature = "cmp-lab",
-    feature = "cmp-lab-chain",
-    feature = "cmp-lab-v2"
-))]
+/// The v1 long-match finder (its tokenizer is the v2 encoder's) and the v2
+/// entropy coder, shared by the demo encoder and the world save. The decoder
+/// lives in the card crate (`psx_mc::v2`), so playback, the demo list and a
+/// world load all decode through one implementation; the unused halves here
+/// are dead-stripped.
+#[allow(dead_code)]
 mod fastlz;
-
-/// The v2 codec: long matches, lazy search and split entropy coding. Lab only
-/// until a format is chosen; `cmp-lab-v2` measures it on the console.
-#[cfg(feature = "cmp-lab-v2")]
+#[allow(dead_code)]
 mod fastlz_v2;
 mod sleep;
 mod telemetry;
@@ -5288,7 +5286,7 @@ fn cmp_lab() {
             let ok = match n {
                 Some(n) => {
                     let v2 = &*core::ptr::addr_of!(V2OUT);
-                    let got = fastlz_v2::decompress_v2(&v2[..n], back);
+                    let got = psx_mc::v2::decompress(&v2[..n], back);
                     (got == Some(N)) && *back == *src
                 }
                 None => false,
@@ -9526,6 +9524,10 @@ const fn uv4(u0: u8, v0: u8, u1: u8, v1: u8) -> u32 {
 
 /// Head box with the textured face on an arbitrary side. `dir` is a face index
 /// (0 +X, 1 -X, 4 +Z, 5 -Z); the remaining five sides draw flat.
+///
+/// The sticker and the box are two frames rather than one: the boxes are drawn
+/// on the 1 KB scratchpad stack, and building the textured packet in this frame
+/// put the mob path 44 bytes over its budget.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 #[optimize(size)]
@@ -9543,6 +9545,30 @@ fn emit_head_box_dir(
     uv: u32,
     count: &mut usize,
 ) {
+    emit_head_face(cam, x0, y0, z0, x1, y1, z1, tile, dir, uv);
+    // Every side but the one wearing the face.
+    let mask = 0x3F & !(1 << dir);
+    emit_box_masked(cam, x0, y0, z0, x1, y1, z1, base, count, mask as u8);
+}
+
+/// The textured face of a head box, as one packet on the face plane. Separate
+/// from [`emit_head_box_dir`] so the packet build is not on the same stack
+/// frame as the masked box.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_head_face(
+    cam: &Camera,
+    x0: i32,
+    y0: i32,
+    z0: i32,
+    x1: i32,
+    y1: i32,
+    z1: i32,
+    tile: u8,
+    dir: usize,
+    uv: u32,
+) {
     let (u0, v0) = (uv as u8, (uv >> 8) as u8);
     let (u1, v1) = ((uv >> 16) as u8, (uv >> 24) as u8);
     // Only bother with the sticker when that side actually faces the camera.
@@ -9552,49 +9578,49 @@ fn emit_head_box_dir(
         4 => cam.z > z1 - 8,
         _ => cam.z < z0 + 8,
     };
-    if facing && unsafe { HEAD_N } < 16 {
-        let verts = match dir {
-            0 => [(x1, y1, z0), (x1, y1, z1), (x1, y0, z0), (x1, y0, z1)],
-            1 => [(x0, y1, z1), (x0, y1, z0), (x0, y0, z1), (x0, y0, z0)],
-            4 => [(x1, y1, z1), (x0, y1, z1), (x1, y0, z1), (x0, y0, z1)],
-            _ => [(x0, y1, z0), (x1, y1, z0), (x0, y0, z0), (x1, y0, z0)],
-        };
-        if let Some(p) = project_quad_gte(cam, &verts) {
-            let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
-            if depth < FAR_Z && !quad_exploded(&p) {
-                let slot = depth_slot(depth);
-                let tint = face_tint(dir);
-                let bt = unsafe { &BLOCK_TEX };
-                let (tux, tuy) = tex::tile_uv(tile);
-                let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
-                let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint)
-                    .with_texture_window(win);
-                let packet = QuadTexturedMaterial::with_material(
-                    [
-                        (p[0].x, p[0].y),
-                        (p[1].x, p[1].y),
-                        (p[2].x, p[2].y),
-                        (p[3].x, p[3].y),
-                    ],
-                    [(u0, v0), (u1, v0), (u0, v1), (u1, v1)],
-                    mat,
-                );
-                unsafe {
-                    let n = HEAD_N;
-                    HEAD_QUADS[RENDER_ARENA][n] = packet;
-                    OT[RENDER_ARENA].insert(
-                        slot,
-                        &mut HEAD_QUADS[RENDER_ARENA][n] as *mut QuadTexturedMaterial as *mut u32,
-                        QuadTexturedMaterial::WORDS,
-                    );
-                    HEAD_N = n + 1;
-                }
-            }
-        }
+    if !facing || unsafe { HEAD_N } >= 16 {
+        return;
     }
-    // Every side but the one wearing the face.
-    let mask = 0x3F & !(1 << dir);
-    emit_box_masked(cam, x0, y0, z0, x1, y1, z1, base, count, mask as u8);
+    let verts = match dir {
+        0 => [(x1, y1, z0), (x1, y1, z1), (x1, y0, z0), (x1, y0, z1)],
+        1 => [(x0, y1, z1), (x0, y1, z0), (x0, y0, z1), (x0, y0, z0)],
+        4 => [(x1, y1, z1), (x0, y1, z1), (x1, y0, z1), (x0, y0, z1)],
+        _ => [(x0, y1, z0), (x1, y1, z0), (x0, y0, z0), (x1, y0, z0)],
+    };
+    let Some(p) = project_quad_gte(cam, &verts) else {
+        return;
+    };
+    let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
+    if depth >= FAR_Z || quad_exploded(&p) {
+        return;
+    }
+    let slot = depth_slot(depth);
+    let tint = face_tint(dir);
+    let bt = unsafe { &BLOCK_TEX };
+    let (tux, tuy) = tex::tile_uv(tile);
+    let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
+    let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint)
+        .with_texture_window(win);
+    let packet = QuadTexturedMaterial::with_material(
+        [
+            (p[0].x, p[0].y),
+            (p[1].x, p[1].y),
+            (p[2].x, p[2].y),
+            (p[3].x, p[3].y),
+        ],
+        [(u0, v0), (u1, v0), (u0, v1), (u1, v1)],
+        mat,
+    );
+    unsafe {
+        let n = HEAD_N;
+        HEAD_QUADS[RENDER_ARENA][n] = packet;
+        OT[RENDER_ARENA].insert(
+            slot,
+            &mut HEAD_QUADS[RENDER_ARENA][n] as *mut QuadTexturedMaterial as *mut u32,
+            QuadTexturedMaterial::WORDS,
+        );
+        HEAD_N = n + 1;
+    }
 }
 
 /// Where a mob's face sits, and which way its long axis runs, from the 2-bit

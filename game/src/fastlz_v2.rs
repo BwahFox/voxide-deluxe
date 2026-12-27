@@ -20,9 +20,12 @@
 //! * the encoder looks two symbols ahead (one-step lazy matching).
 //!
 //! Everything here is proven by round trip on the real payloads in
-//! `tools/voxide-tools/examples/codec_lab.rs` before its size is quoted.
+//! `tools/voxide-tools/examples/codec_lab.rs` before its size is quoted. This
+//! module is the encoder; the decoder ships in the card crate
+//! (`psx_mc::v2`), so the reader a save loads through is the same one the
+//! demos decode with.
 
-use super::fastlz::{compress_long_cfg, Tables, SEARCH_LIMIT};
+use super::fastlz::{compress_long_cfg, tokenize_long_cfg, Ev, Tables, SEARCH_LIMIT};
 
 /// Literal bytes: symbols 0..=255.
 pub const V2_LIT: usize = 256;
@@ -89,12 +92,6 @@ fn v2_slot(d: usize) -> usize {
         k -= 1;
     }
     k
-}
-
-/// One symbol of the token stream v2 entropy-codes.
-enum Ev {
-    Literal(u8),
-    Match { len: usize, dist: usize },
 }
 
 /// Walk the v1 long-match stream and hand every symbol to `f`. Returns false if
@@ -358,36 +355,6 @@ impl<'a> BitW<'a> {
     }
 }
 
-/// Symmetric reader.
-struct BitR<'a> {
-    d: &'a [u8],
-    pos: usize,
-    bit: u32,
-}
-
-impl<'a> BitR<'a> {
-    fn bit(&mut self) -> Option<u32> {
-        if self.pos >= self.d.len() {
-            return None;
-        }
-        let b = (self.d[self.pos] >> self.bit) & 1;
-        self.bit += 1;
-        if self.bit == 8 {
-            self.bit = 0;
-            self.pos += 1;
-        }
-        Some(b as u32)
-    }
-
-    fn bits(&mut self, n: u32) -> Option<u32> {
-        let mut v = 0u32;
-        for _ in 0..n {
-            v = (v << 1) | self.bit()?;
-        }
-        Some(v)
-    }
-}
-
 /// Pack `lens[0..n]` two to a byte.
 fn pack_nibbles(lens: &[u8], n: usize, out: &mut [u8]) -> bool {
     let bytes = (n + 1) / 2;
@@ -405,11 +372,61 @@ fn pack_nibbles(lens: &[u8], n: usize, out: &mut [u8]) -> bool {
     true
 }
 
-fn unpack_nibbles(src: &[u8], n: usize, out: &mut [u8]) {
-    for k in 0..n {
-        let byte = src[k / 2];
-        out[k] = if k % 2 == 0 { byte & 15 } else { byte >> 4 };
+/// Encode `src` in the v2 format, walking the tokenizer twice instead of
+/// buffering its output. The two passes see the same tokens (the finder is
+/// deterministic and resets itself on entry), so this produces a byte-identical
+/// stream to [`compress_v2`] with no token scratch -- which is what the console
+/// needs, where 32 KiB of scratch is a sixth of the free RAM.
+pub fn compress_v2_stream(src: &[u8], dst: &mut [u8], t: &mut Tables) -> Option<usize> {
+    compress_v2_stream_cfg(src, dst, t, SEARCH_LIMIT, true)
+}
+
+/// [`compress_v2_stream`] with the search depth and lazy matching as knobs.
+pub fn compress_v2_stream_cfg(
+    src: &[u8],
+    dst: &mut [u8],
+    t: &mut Tables,
+    limit: usize,
+    lazy: bool,
+) -> Option<usize> {
+    // Pass one: frequencies, straight off the tokenizer.
+    let mut freq = [0u32; V2_SYMS];
+    let mut dfreq = [0u32; V2_DIST];
+    if !tokenize_long_cfg(src, t, limit, lazy, |ev| {
+        match ev {
+            Ev::Literal(b) => freq[b as usize] += 1,
+            Ev::Match { len, dist } => {
+                freq[v2_len_sym(len)] += 1;
+                dfreq[v2_slot(dist)] += 1;
+            }
+        }
+        true
+    }) {
+        return None;
     }
+    let (lens, codes, dlens, dcodes, data_at) = v2_build(src, dst, &freq, &dfreq)?;
+
+    // Pass two: the same walk, emitting bits.
+    let mut w = BitW {
+        d: dst,
+        pos: data_at,
+        acc: 0,
+        n: 0,
+    };
+    let mut ok = true;
+    if !tokenize_long_cfg(src, t, limit, lazy, |ev| {
+        ok = match ev {
+            Ev::Literal(b) => w.put(codes[b as usize], lens[b as usize] as u32),
+            Ev::Match { len, dist } => v2_put_match(&mut w, &lens, &codes, &dlens, &dcodes, len, dist),
+        };
+        ok
+    }) {
+        return None;
+    }
+    if !ok || !w.flush() {
+        return None;
+    }
+    Some(w.pos)
 }
 
 /// Encode `src` in the v2 format. Uses `t` for the match finder and `scratch`
@@ -456,22 +473,54 @@ pub fn compress_v2_cfg(
         return None;
     }
 
+    let (lens, codes, dlens, dcodes, data_at) = v2_build(src, dst, &freq, &dfreq)?;
+
+    // Pass two: emit.
+    let mut w = BitW {
+        d: dst,
+        pos: data_at,
+        acc: 0,
+        n: 0,
+    };
+    let mut ok = true;
+    v2_scan(tokens, |ev| {
+        ok = match ev {
+            Ev::Literal(b) => w.put(codes[b as usize], lens[b as usize] as u32),
+            Ev::Match { len, dist } => v2_put_match(&mut w, &lens, &codes, &dlens, &dcodes, len, dist),
+        };
+        ok
+    });
+    if !ok || !w.flush() {
+        return None;
+    }
+    Some(w.pos)
+}
+
+/// Build both canonical trees from the frequency tables and write the stream
+/// header. Returns the code lengths and codes plus the offset the bitstream
+/// starts at.
+#[allow(clippy::type_complexity)]
+fn v2_build(
+    src: &[u8],
+    dst: &mut [u8],
+    freq: &[u32; V2_SYMS],
+    dfreq: &[u32; V2_DIST],
+) -> Option<([u8; V2_SYMS], [u32; V2_SYMS], [u8; V2_DIST], [u32; V2_DIST], usize)> {
     let mut lens = [0u8; V2_SYMS];
     let mut codes = [0u32; V2_SYMS];
     let mut dlens = [0u8; V2_DIST];
     let mut dcodes = [0u32; V2_DIST];
-    if !v2_lengths(&freq, V2_SYMS, &mut lens)
+    if !v2_lengths(freq, V2_SYMS, &mut lens)
         || !v2_codes(&lens, V2_SYMS, &mut codes)
-        || !v2_lengths(&dfreq, V2_DIST, &mut dlens)
+        || !v2_lengths(dfreq, V2_DIST, &mut dlens)
         || !v2_codes(&dlens, V2_DIST, &mut dcodes)
     {
         return None;
     }
-
-    // Header.
     let lit_at = 4 + 1;
     let dist_at = lit_at + (V2_SYMS + 1) / 2;
-    if dst.len() < dist_at + (V2_DIST + 1) / 2 {
+    let data_at = dist_at + (V2_DIST + 1) / 2;
+    if dst.len() < data_at {
         return None;
     }
     dst[..4].copy_from_slice(&(src.len() as u32).to_le_bytes());
@@ -481,155 +530,31 @@ pub fn compress_v2_cfg(
     {
         return None;
     }
-
-    // Pass two: emit.
-    let mut w = BitW {
-        d: dst,
-        pos: dist_at + (V2_DIST + 1) / 2,
-        acc: 0,
-        n: 0,
-    };
-    let mut ok = true;
-    v2_scan(tokens, |ev| {
-        match ev {
-            Ev::Literal(b) => {
-                ok = w.put(codes[b as usize], lens[b as usize] as u32);
-            }
-            Ev::Match { len, dist } => {
-                let sym = v2_len_sym(len);
-                ok = w.put(codes[sym], lens[sym] as u32);
-                let extra = v2_len_bits(sym);
-                if ok && extra != 0 {
-                    ok = w.put((len - LEN_CLASS_BASE[sym - 256 - 16] as usize) as u32, extra);
-                }
-                if ok {
-                    let k = v2_slot(dist);
-                    ok = w.put(dcodes[k], dlens[k] as u32)
-                        && w.put((dist - DIST_BASE[k] as usize) as u32, DIST_BITS[k]);
-                }
-            }
-        }
-        ok
-    });
-    if !ok || !w.flush() {
-        return None;
-    }
-    Some(w.pos)
+    Some((lens, codes, dlens, dcodes, data_at))
 }
 
-/// A canonical Huffman decoder built from code lengths.
-struct Huff {
-    count: [u32; V2_MAX_BITS + 1],
-    /// Symbols ordered by (length, symbol): the canonical ordering.
-    order: [u16; V2_SYMS],
-    total: usize,
-}
-
-impl Huff {
-    fn build(lens: &[u8], n: usize) -> Option<Huff> {
-        let mut h = Huff {
-            count: [0; V2_MAX_BITS + 1],
-            order: [0; V2_SYMS],
-            total: 0,
-        };
-        for &l in lens[..n].iter() {
-            if l != 0 {
-                if l as usize > V2_MAX_BITS {
-                    return None;
-                }
-                h.count[l as usize] += 1;
-            }
-        }
-        for bits in 1..=V2_MAX_BITS {
-            for s in 0..n {
-                if lens[s] as usize == bits {
-                    if h.total == V2_SYMS {
-                        return None;
-                    }
-                    h.order[h.total] = s as u16;
-                    h.total += 1;
-                }
-            }
-        }
-        Some(h)
+/// Emit one match: its length symbol (plus the class' extra bits), then the
+/// distance bucket and its low bits.
+#[inline]
+fn v2_put_match(
+    w: &mut BitW<'_>,
+    lens: &[u8; V2_SYMS],
+    codes: &[u32; V2_SYMS],
+    dlens: &[u8; V2_DIST],
+    dcodes: &[u32; V2_DIST],
+    len: usize,
+    dist: usize,
+) -> bool {
+    let sym = v2_len_sym(len);
+    let mut ok = w.put(codes[sym], lens[sym] as u32);
+    let extra = v2_len_bits(sym);
+    if ok && extra != 0 {
+        ok = w.put((len - LEN_CLASS_BASE[sym - 256 - 16] as usize) as u32, extra);
     }
-
-    fn symbol(&self, r: &mut BitR<'_>) -> Option<u16> {
-        let mut code = 0u32;
-        let mut first = 0u32;
-        let mut index = 0usize;
-        for depth in 1..=V2_MAX_BITS {
-            code = (code << 1) | r.bit()?;
-            let c = self.count[depth];
-            if code.wrapping_sub(first) < c {
-                let pick = index + (code - first) as usize;
-                if pick >= self.total {
-                    return None;
-                }
-                return Some(self.order[pick]);
-            }
-            index += c as usize;
-            first = (first + c) << 1;
-        }
-        None
+    if ok {
+        let k = v2_slot(dist);
+        ok = w.put(dcodes[k], dlens[k] as u32)
+            && w.put((dist - DIST_BASE[k] as usize) as u32, DIST_BITS[k]);
     }
-}
-
-/// Decode a v2 stream into `dst`; returns the number of bytes written.
-pub fn decompress_v2(src: &[u8], dst: &mut [u8]) -> Option<usize> {
-    if src.len() < V2_HEADER {
-        return None;
-    }
-    let want = u32::from_le_bytes([src[0], src[1], src[2], src[3]]) as usize;
-    if src[4] != 2 || want > dst.len() {
-        return None;
-    }
-    let lit_at = 5;
-    let dist_at = lit_at + (V2_SYMS + 1) / 2;
-    if src.len() < dist_at + (V2_DIST + 1) / 2 {
-        return None;
-    }
-    let mut lens = [0u8; V2_SYMS];
-    let mut dlens = [0u8; V2_DIST];
-    unpack_nibbles(&src[lit_at..], V2_SYMS, &mut lens);
-    unpack_nibbles(&src[dist_at..], V2_DIST, &mut dlens);
-    let lit = Huff::build(&lens, V2_SYMS)?;
-    let dist = Huff::build(&dlens, V2_DIST)?;
-
-    let mut r = BitR {
-        d: src,
-        pos: dist_at + (V2_DIST + 1) / 2,
-        bit: 0,
-    };
-    let mut op = 0usize;
-    while op < want {
-        let sym = lit.symbol(&mut r)? as usize;
-        if sym < V2_LIT {
-            dst[op] = sym as u8;
-            op += 1;
-            continue;
-        }
-        let len = if sym < 256 + 16 {
-            sym - 256 + 3
-        } else {
-            let k = sym - 256 - 16;
-            if k >= LEN_CLASS_BASE.len() {
-                return None;
-            }
-            LEN_CLASS_BASE[k] as usize + r.bits(LEN_CLASS_BITS[k])? as usize
-        };
-        let k = dist.symbol(&mut r)? as usize;
-        if k >= V2_DIST {
-            return None;
-        }
-        let d = DIST_BASE[k] as usize + r.bits(DIST_BITS[k])? as usize;
-        if d == 0 || d > op || op + len > want {
-            return None;
-        }
-        for _ in 0..len {
-            dst[op] = dst[op - d];
-            op += 1;
-        }
-    }
-    Some(op)
+    ok
 }

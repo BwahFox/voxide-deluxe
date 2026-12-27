@@ -230,6 +230,10 @@ fn main() {
     if demo::parse_file(&file).is_none() {
         fail("generated demo failed validation");
     }
+    // v3: store the body compressed when that is smaller. `pack` proves the
+    // stream decodes back byte-identical and leaves the file verbatim if not.
+    let verbatim = file.len();
+    let stored = voxide_tools::demo_pack::pack(&mut file);
     std::fs::write(&out, &file).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
     if let Some(path) = card_out {
         let mut card = Card::new(RamCard::new());
@@ -243,13 +247,16 @@ fn main() {
             .unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
     }
     println!(
-        "{}: {} frames, {} event + {} sim bytes, {} snapshot bytes, {} bytes, {} card blocks",
+        "{}: {} frames, {} event + {} sim bytes, {} snapshot bytes, {} bytes \
+         ({} verbatim, {} blocks), {} card blocks",
         out.display(),
         samples.len(),
         events.len(),
         sim_stream.len(),
         snapshot.len(),
-        total,
-        blocks_for_len(total)
+        stored,
+        verbatim,
+        blocks_for_len(verbatim),
+        blocks_for_len(stored)
     );
 }

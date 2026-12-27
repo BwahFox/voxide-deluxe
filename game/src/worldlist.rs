@@ -784,7 +784,10 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     let mut right = [0u8; 16];
                     let mut rn = 0;
                     put_dec(&mut right, &mut rn, e.blocks as usize);
-                    put_bytes(&mut right, &mut rn, b" BLOCKS");
+                    // Most worlds are one block now that saves are packed, so
+                    // "1 BLOCKS" would be the common case on the card list.
+                    let unit: &[u8] = if e.blocks == 1 { b" BLOCK" } else { b" BLOCKS" };
+                    put_bytes(&mut right, &mut rn, unit);
                     let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
                     crate::text_now(font, 278 - rn as i16 * 8, y, right, color);
                 }
@@ -927,6 +930,49 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
                 confirm = true;
                 failed = false;
                 sfx::blip();
+            } else if pad.pressed_since(prev, button::TRIANGLE) {
+                // TRIANGLE renames: the display name lives in the demo header, so
+                // two recordings from the same world are otherwise impossible to
+                // tell apart in this list.
+                sfx::blip();
+                failed = false;
+                let slot = list.entries[sel].slot;
+                let mut initial = [0u8; crate::demo::NAME_BYTES];
+                let mut n = 0;
+                if list.entries[sel].valid {
+                    // Trim only the right padding: a name may contain spaces,
+                    // and dropping them on entry would rewrite it by surprise.
+                    let mut end = crate::demo::NAME_BYTES;
+                    while end > 0 && list.entries[sel].name[end - 1] == b' ' {
+                        end -= 1;
+                    }
+                    let mut i = 0;
+                    while i < end {
+                        let c = list.entries[sel].name[i];
+                        initial[i] = if allowed_name(c) { c } else { b' ' };
+                        i += 1;
+                    }
+                    n = end;
+                }
+                if let Some((buf, len)) = edit_field(
+                    font,
+                    fb,
+                    "DEMO NAME",
+                    &initial[..n],
+                    crate::demo::NAME_BYTES,
+                    allowed_name,
+                ) {
+                    let name = crate::demo::name_field(&buf[..len]);
+                    if save::rename_demo(slot, &name) {
+                        show_card_reading(font, fb);
+                        list = save::demos();
+                        if sel >= list.count && sel != 0 {
+                            sel = list.count - 1;
+                        }
+                    } else {
+                        failed = true;
+                    }
+                }
             }
         }
         prev = pad;
@@ -987,7 +1033,12 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
                     r += 1;
                 }
             }
-            text(font, 224, "X: PLAY  []: DELETE  O: BACK", white);
+            text(font, 224, "X: PLAY  []: DEL  /\\: NAME  O: BACK", white);
+            if failed {
+                // A rename the card refused must say so: the entry looks
+                // unchanged and the player would otherwise have no idea why.
+                text(font, 210, "COULD NOT RENAME.", amber);
+            }
         }
         draw_brightness_now();
         gpu::draw_sync();

@@ -121,7 +121,12 @@ costs about 163 KB of `.bss`, paid from the banked render trades. A coalescing
 pass runs before the check, so fragmented pieces are repacked first. Proven on
 the PS1 build: a full 20,000-record world loads and re-saves in its 14 blocks
 with one block free, and again with the settings file in the last free block
-(a same-name save reuses its own chain).
+(a same-name save reuses its own chain). The card file is written through the
+game's own codec, so those 14 blocks are the ceiling, not the norm: the Sprawl
+writes back as **one** block, and the raw budget is what the preflight reserves
+for a store the encoder cannot shrink. The v2 encoder adds a 16 KiB
+`SAVE_TABLES` static (the 24 KiB `PACKED` scratch was already there), leaving
+124,104 B free RAM in the shipping variant.
 Details and the RAM trades are in `docs/MEGA-EDITS.md`.
 
 ## Redstone

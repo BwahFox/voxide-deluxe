@@ -33,6 +33,10 @@ static mut LAST_DIM: u8 = 0xFF;
 static mut LAST_CX: i32 = i32::MAX;
 static mut LAST_CZ: i32 = i32::MAX;
 
+/// The demo encoder's match-finder tables (16 KiB, `.bss`). Only the recording
+/// path uses them: playback decodes from BUF with no tables at all.
+static mut DEMO_TABLES: fastlz::Tables = fastlz::Tables::new();
+
 static mut DEC: Decoder = Decoder::new(0, 0);
 static mut PLAY_INPUT_LEN: usize = 0;
 static mut PLAY_SIM_OFF: usize = 0;
@@ -449,6 +453,65 @@ pub(crate) fn cancel_recording() {
     reset_session();
 }
 
+/// Move a v3 compressed body's stored bytes to the end of `BUF`, decompress the
+/// logical body to `HEADER_LEN`, and return the logical file length.
+///
+/// BUF is 112 KiB and the largest demo is 32 KiB, so the two forms never meet:
+/// `HEADER_LEN + body_len` must end below where the stored bytes now start. The
+/// decoder reads its source and writes its destination as disjoint slices, so
+/// one buffer is enough and no new static is needed.
+#[inline(never)]
+#[optimize(size)]
+fn unpack_demo_body(stored_len: usize, h: &Header) -> Option<usize> {
+    let body = demo::body_len(h)?;
+    let total = HEADER_LEN.checked_add(body)?;
+    let src_len = stored_len.checked_sub(HEADER_LEN)?;
+    if src_len == 0 {
+        return None;
+    }
+    let buf = save::card_buf();
+    let tail = buf.len().checked_sub(src_len)?;
+    if total > tail {
+        // Would overlap the source: refuse rather than decode over itself.
+        return None;
+    }
+    buf.copy_within(HEADER_LEN..stored_len, tail);
+    let (head, rest) = buf.split_at_mut(tail);
+    let got = psx_mc::v2::decompress(&rest[..src_len], &mut head[HEADER_LEN..total])?;
+    if got != body {
+        return None;
+    }
+    Some(total)
+}
+
+/// Parse the demo stored in `BUF[..len]`, decompressing a v3 body in place, and
+/// validate its streams. Returns the header and the logical file length, so the
+/// demo list and playback share one definition of "this file is good".
+pub(crate) fn read_demo_header(len: usize) -> Option<(Header, usize)> {
+    // Each borrow of BUF ends before the next one starts: decompression takes
+    // it again, and two overlapping `&mut` views of the same static would be a
+    // lie the compiler cannot check.
+    let codec;
+    let h = {
+        let buf = save::card_buf();
+        if len > buf.len() {
+            return None;
+        }
+        codec = demo::body_codec(&buf[..len]);
+        demo::parse_stored(&buf[..len])?
+    };
+    let logical = match codec {
+        demo::CODEC_NONE => len,
+        demo::CODEC_V2 => unpack_demo_body(len, &h)?,
+        _ => return None,
+    };
+    let buf = save::card_buf();
+    if !demo::validate_body(&h, &buf[HEADER_LEN..logical]) {
+        return None;
+    }
+    Some((h, logical))
+}
+
 /// Prune the JOB snapshot to visited chunks, assemble one contiguous demo
 /// file in BUF and seal its header/checksum. Recording ends on success.
 #[inline(never)]
@@ -541,6 +604,11 @@ pub(crate) fn assemble_recording() -> Option<usize> {
     if !demo::seal(buf, total) {
         return None;
     }
+    // Then try the compressed body. It is written into BUF's own tail (the
+    // file starts at 44 bytes and the largest demo is 32 KiB of a 112 KiB
+    // buffer) and proved by decoding into the idle JOB scratch, so a demo that
+    // saves card blocks can never be one that cannot replay.
+    let stored = pack_demo_body(total).unwrap_or(total);
     unsafe {
         STATE = IDLE;
         INPUT_CAP = 0;
@@ -552,7 +620,53 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         SIM_LEN = 0;
     }
     save::reset_demo_scratch();
-    Some(total)
+    Some(stored)
+}
+
+/// Compress the sealed file in `BUF[..total]` as a v3 body. Returns the stored
+/// length when that is strictly smaller and decodes back byte-identical;
+/// otherwise the caller keeps the verbatim file.
+#[inline(never)]
+#[optimize(size)]
+fn pack_demo_body(total: usize) -> Option<usize> {
+    let body = total.checked_sub(HEADER_LEN)?;
+    if body == 0 {
+        return None;
+    }
+    let buf = save::card_buf();
+    let cap = buf.len().checked_sub(total)?;
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(DEMO_TABLES) };
+    let (src_part, dst_part) = buf.split_at_mut(total);
+    let n = fastlz_v2::compress_v2_stream(
+        &src_part[HEADER_LEN..total],
+        &mut dst_part[..cap],
+        tables,
+    )?;
+    if n >= body {
+        return None;
+    }
+    // Prove the stream before trusting it. JOB is idle here (the snapshot was
+    // copied into BUF above and is only cleared at the end of this function),
+    // and it is larger than any demo body.
+    let scratch = save::demo_snapshot_scratch();
+    if scratch.len() < body {
+        return None;
+    }
+    let buf = save::card_buf();
+    let got = psx_mc::v2::decompress(&buf[total..total + n], &mut scratch[..body])?;
+    if got != body || scratch[..body] != buf[HEADER_LEN..total] {
+        return None;
+    }
+    buf.copy_within(total..total + n, HEADER_LEN);
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr.copy_from_slice(&buf[..HEADER_LEN]);
+    demo::set_body_codec(&mut hdr, demo::CODEC_V2);
+    buf[..HEADER_LEN].copy_from_slice(&hdr);
+    let stored = HEADER_LEN + n;
+    if !demo::seal(buf, stored) {
+        return None;
+    }
+    Some(stored)
 }
 
 // ---- Playback --------------------------------------------------------------
@@ -1213,8 +1327,7 @@ fn finish_demo_load(
     fb: &mut screen::Screen,
     font: &FontAtlas,
 ) -> Result<(), LoadFailure> {
-    let buf = save::card_buf();
-    let Some(h) = demo::parse_file(&buf[..len]) else {
+    let Some((h, len)) = read_demo_header(len) else {
         return Err(LoadFailure::BadDemo);
     };
     if let Some(slot) = expected_slot {
@@ -1222,6 +1335,7 @@ fn finish_demo_load(
             return Err(LoadFailure::BadDemo);
         }
     }
+    let buf = save::card_buf();
     let snap_at = HEADER_LEN + h.input_len as usize + h.sim_len as usize + h.audio_len as usize;
     let snap_end = snap_at + h.snapshot_len as usize;
     if snap_end != len || !save::payload_valid(&buf[snap_at..snap_end]) {
