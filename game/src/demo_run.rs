@@ -634,7 +634,7 @@ pub(crate) fn apply_audio_at(frame: u32) {
         }
         match e.cmd {
             demo::AUDIO_STOP => music::jukebox_stop(),
-            demo::AUDIO_PLAY => music::jukebox_play(music::SRC_GAME, e.a, e.b),
+            demo::AUDIO_PLAY => music::jukebox_play(e.a, e.b),
             _ => {}
         }
         pos += AUDIO_REC;

@@ -1,6 +1,5 @@
-//! Jukebox picker: choose one of the in-game soundtrack pieces or a track
-//! from an inserted audio CD, with ONCE / LOOP / ALL modes. Playback itself
-//! lives in music.rs so the drive's XA and CD-DA paths stay behind one owner.
+//! Jukebox picker: choose one of the in-game soundtrack pieces with ONCE /
+//! LOOP / ALL modes. Playback itself lives in music.rs.
 
 use crate::musicdata::TRACKS;
 use crate::*;
@@ -33,27 +32,16 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen, frame: u32) {
         }
         // A recording cannot resume without the game disc; close the picker so
         // the main loop opens the recording pause with its warning.
-        if recording
-            && (matches!(disc, music::DiscState::Missing | music::DiscState::Audio(_, _))
-                || music::disc_missing())
-        {
+        if recording && (matches!(disc, music::DiscState::Missing) || music::disc_missing()) {
             sfx::blip();
             break;
         }
         let pad = poll_pad().buttons;
-        let (game_count, cd) = match disc {
-            music::DiscState::Game => (TRACKS.len(), None),
-            // Audio CDs are blocked while a demo is recording: only built-in
-            // game music can be recorded in the demo side-table.
-            music::DiscState::Audio(_, _) if recording => (0, None),
-            music::DiscState::Audio(first, last) => (0, Some((first, last))),
-            music::DiscState::Missing => (0, None),
+        let game_count = match disc {
+            music::DiscState::Game => TRACKS.len(),
+            music::DiscState::Missing => 0,
         };
-        let cd_count = match cd {
-            Some((first, last)) if last >= first => (last - first + 1) as usize,
-            _ => 0,
-        };
-        let total = game_count + cd_count;
+        let total = game_count;
         if total == 0 {
             sel = 0;
         } else if sel >= total {
@@ -93,12 +81,7 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen, frame: u32) {
                         mode,
                     );
                 }
-                music::jukebox_play(music::SRC_GAME, sel as u8, mode);
-            } else if let Some((first, last)) = cd {
-                let track = first + (sel - game_count) as u8;
-                if track <= last {
-                    music::jukebox_play(music::SRC_CD, track, mode);
-                }
+                music::jukebox_play(sel as u8, mode);
             }
             sfx::confirm();
         }
@@ -124,10 +107,6 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen, frame: u32) {
             if idx < game_count {
                 push_bytes(&mut buf, &mut ln, b"SOUNDTRACK  ");
                 push_bytes(&mut buf, &mut ln, TRACKS[idx].name.as_bytes());
-            } else if let Some((first, _last)) = cd {
-                let track = first + (idx - game_count) as u8;
-                push_bytes(&mut buf, &mut ln, b"AUDIO CD  TRACK ");
-                push_i32(&mut buf, &mut ln, track as i32);
             }
             if ln > 0 {
                 let row = unsafe {
@@ -144,13 +123,8 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen, frame: u32) {
             music::draw_disc_notice(font, 188);
         } else if music::jukebox_playing().is_some() {
             text_now(font, 20, 188, "NOW PLAYING", amber);
-        } else if cd.is_none() {
-            let msg = if matches!(disc, music::DiscState::Missing) {
-                "INSERT DISC"
-            } else {
-                "AUDIO CD: INSERT DISC"
-            };
-            text_now(font, 20, 188, msg, grey);
+        } else if matches!(disc, music::DiscState::Missing) {
+            text_now(font, 20, 188, "INSERT GAME DISC", grey);
         }
         text_now(font, 4, 204, "X: PLAY  []: MODE  T: STOP  O: BACK", white);
         draw_brightness_now();
