@@ -71,6 +71,14 @@ pub mod bow {
     include!(concat!(env!("OUT_DIR"), "/bow.rs"));
 }
 pub mod card;
+/// LZSS match finder shared with the PS1 save writer.
+pub mod fastlz {
+    include!(concat!(env!("OUT_DIR"), "/fastlz.rs"));
+}
+/// The v2 save codec shared with the PS1 save writer (`psx_mc::v2` reads it).
+pub mod fastlz_v2 {
+    include!(concat!(env!("OUT_DIR"), "/fastlz_v2.rs"));
+}
 pub mod flame {
     include!(concat!(env!("OUT_DIR"), "/flame.rs"));
 }

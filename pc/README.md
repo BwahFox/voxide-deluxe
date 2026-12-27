@@ -54,11 +54,16 @@ byte-compatible with the console:
 
 - Card image: raw 128 KiB `.mcd`/`.mcr` with the standard PS1 BIOS filesystem
   and PMC1 file headers.
-- World files: `BESLES-00000VOXIDE01` .. `BESLES-00000VOXIDE99`, title
-  `VOXIDE DELUXE`.
-- Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`.
-- Payload: `VOXS` version 26, read window v24/v25/v26 identical to PS1; older
-  saves convert through `docs/SAVE-CONVERSION.md`.
+- World files: `BESLES-00000VOXIDE01` .. `BESLES-00000VOXIDE99`, title = the
+  world's own name plus its two-digit file number (`MYWORLD1 01`), exactly as
+  the console's BIOS manager lists them.
+- Settings file: `BESLES-00000VOXSET1`, title `VoXide Settings`.
+- Payload: `VOXS` version 28 (128-tall chunks and the v28 packed edit
+  section), read window v25/v26/v28 identical to PS1 (unreleased v27 is
+  refused); older saves convert through `docs/SAVE-CONVERSION.md`.
+- Worlds are stored with the PS1 v2 codec (`psx_mc::Codec::V2`) when it shrinks
+  the payload, verbatim otherwise, so a full edit store still fits one card
+  file and loads on the console unchanged.
 
 Default card path, in order:
 
@@ -251,7 +256,8 @@ world streaming/generation (Normal/Flat/Sky, Overworld/Inferno/Void),
 block breaking/placing and shaped blocks, crafting/furnaces/chests/signs/
 jukebox, mobs and combat/bows/fishing/sleeping, fluids/fire/TNT/blasts,
 redstone/pistons, weather/lightning, crops/saplings, boats/minecarts/rails,
-slot inventory/armor/off-hand, VOXS v26 saves, VXDM demo recording/playback,
+slot inventory/armor/off-hand, VOXS v28 saves (128-tall world), VXDM demo
+recording/playback,
 DEMOS list, CD `DEMO*.VXD` demos, title-song-end attract, ATTRACT MODE,
 the Purring Cat Studios intro and the frozen `LAYOUT<n>.DAT` layout
 revisions. The map editor and card/save CLI remain PC extras.
@@ -305,7 +311,7 @@ The PS1-only hooks in `game/src/main.rs` are compiled out on MIPS: host
 
 The crate also builds a native GUI map editor, `voxide-map-editor`, for making
 VoXide maps without playing. It remains a separate host tool with its own
-top-down preview and writes the same VOXS v26 edit list, so saved maps load
+top-down preview and writes the same VOXS v28 edit list, so saved maps load
 directly on PS1 or in the true PC port:
 
 ```bash
@@ -314,7 +320,7 @@ pc/target/release/voxide-map-editor --card map.mcd --seed 0
 ```
 
 The editor shows the world top-down using the game's block textures and edits
-the same VOXS v26 edit list as the game. Save to a PS1 memory-card image with
+the same VOXS v28 edit list as the game. Save to a PS1 memory-card image with
 `Ctrl+S`; changes are stored as seed + edits, exactly like a normal save.
 
 Editor controls:

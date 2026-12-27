@@ -1,10 +1,11 @@
 //! Memory-card world save, byte-for-byte compatible with game/src/save.rs.
 //!
-//! Payload: `VOXS` + u16 version 26, then the player, 36 slot stacks + armor
+//! Payload: `VOXS` + u16 version 28, then the player, 36 slot stacks + armor
 //! + off-hand, containers, packed world-box/line/ribbon edits, signs and the
-//! optional vehicle tail. Versions 24..=26 are read (the rolling window matches
-//! PS1); v24 migrates the old count-per-kind inventory and chest tables into
-//! slots exactly like the PS1 build.
+//! optional vehicle tail. The reader keeps the rolling window the PS1 build
+//! keeps: v28 plus the previous two released formats (v26 and v25). v27 was
+//! never released and rewrote the packed edit section, so it is refused rather
+//! than half-read; older saves go through docs/SAVE-CONVERSION.md.
 
 use crate::card::CardFile;
 use crate::inventory::{self, CHEST_SLOTS_BYTES, PLAYER_SLOTS_BYTES};
@@ -12,12 +13,17 @@ use crate::signs::Signs;
 use crate::{bstate, edits::Edits, mode, AIR, BLOCK_KINDS, MAX_CHESTS, MAX_FURNACES, TAMED_CAP};
 
 pub const MAGIC: [u8; 4] = *b"VOXS";
-pub const VERSION: u16 = 26;
+pub const VERSION: u16 = 28;
 pub const NAME_BYTES: usize = 8;
 pub const MAX_WORLD_SLOTS: usize = 99;
-pub const FILE_TITLE: &str = "VOXIDE DELUXE";
 pub const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
-pub const SETTINGS_TITLE: &str = "Voxide Deluxe";
+pub const SETTINGS_TITLE: &str = "VoXide Settings";
+
+/// Can this build read a payload written as `ver`? The rolling window is the
+/// two released formats below v28 (v26, v25), matching game/src/save.rs.
+pub const fn readable(ver: u16) -> bool {
+    matches!(ver, 25 | 26 | VERSION)
+}
 
 pub fn world_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
     let mut out = *b"BESLES-00000VOXIDE00";
@@ -71,6 +77,38 @@ pub fn clean_name(mut name: [u8; NAME_BYTES]) -> [u8; NAME_BYTES] {
 pub fn clean_name_str(name: &[u8; NAME_BYTES]) -> String {
     let n = clean_name(*name);
     String::from_utf8_lossy(&n).trim_end().to_string()
+}
+
+/// The label the console's memory-card manager lists a world file under: the
+/// world's own eight-character name, trailing spaces trimmed, and the file's
+/// two-digit number (GTA2 titles each save with the player's name and a
+/// number). Byte-identical to `save::world_title` in game/src/save.rs.
+pub fn world_title(name: &[u8; NAME_BYTES], slot: u8) -> String {
+    let n = clean_name(*name);
+    let mut len = NAME_BYTES;
+    while len > 0 && n[len - 1] == b' ' {
+        len -= 1;
+    }
+    let mut out = if len == 0 {
+        b"WORLD".to_vec()
+    } else {
+        n[..len].to_vec()
+    };
+    let num = slot as u16 + 1;
+    out.push(b' ');
+    out.push(b'0' + (num / 10) as u8);
+    out.push(b'0' + (num % 10) as u8);
+    // clean_name keeps every byte printable ASCII, and the number is two digits.
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The eight-byte world name stored in a payload (spaces for pre-v17 saves).
+pub fn payload_name(buf: &[u8]) -> [u8; NAME_BYTES] {
+    let mut n = [b' '; NAME_BYTES];
+    if buf.len() >= OFF_NAME + NAME_BYTES {
+        n.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
+    }
+    clean_name(n)
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -462,7 +500,23 @@ const FILES: usize = 6;
 const REGIONS_MAX: usize = 4;
 const FLAT_MAX_EDITS: usize = 1024;
 const EDIT_STRIDE: usize = 8;
-const MAX_PAYLOAD: usize = 32768;
+// Same budget as game/src/save.rs: the largest store the packed card layout
+// can represent (24 slot chests or 16 legacy packed ones, whichever is bigger,
+// every furnace, CARD_MAX of edits, every sign) plus the fixed header. It fits
+// one 14-block card file on both builds.
+const LEGACY_MAX_CHESTS: usize = 16;
+const SLOT_CHEST_BYTES: usize = MAX_CHESTS * (CUR.pos + CHEST_SLOTS_BYTES);
+const LEGACY_CHEST_BYTES: usize = LEGACY_MAX_CHESTS * (CUR.pos + BLOCK_KINDS * 2 + CHEST_BITS);
+const SIGN_SAVE_MAX: usize = 1 + crate::signs::MAX_SIGNS * (2 + crate::signs::MAX_TEXT);
+const MAX_PAYLOAD: usize = CUR.hdr
+    + if SLOT_CHEST_BYTES > LEGACY_CHEST_BYTES {
+        SLOT_CHEST_BYTES
+    } else {
+        LEGACY_CHEST_BYTES
+    }
+    + MAX_FURNACES * furn_rec(CUR)
+    + crate::edits::CARD_MAX
+    + SIGN_SAVE_MAX;
 
 #[derive(Copy, Clone)]
 struct Layout {
@@ -631,7 +685,8 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
     true
 }
 
-/// Encode a save payload in the current format (version 26), max capacity 32 KiB.
+/// Encode a save payload in the current format (version 28), max capacity
+/// `MAX_PAYLOAD` (the same budget as game/src/save.rs).
 pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     let p = &ws.player;
     let mut buf = vec![0u8; MAX_PAYLOAD];
@@ -758,7 +813,7 @@ pub fn readable_seq(buf: &[u8]) -> Option<u32> {
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(24..=VERSION).contains(&ver) {
+    if !readable(ver) {
         return None;
     }
     let l = layout(ver);
@@ -1020,6 +1075,7 @@ pub enum Outcome {
     CardChanged,
     NoCard,
     Full,
+    TooManyEdits,
     Failed,
 }
 
@@ -1118,6 +1174,24 @@ pub fn worlds(card: &mut CardFile) -> Vec<WorldEntry> {
     out
 }
 
+/// Compress a world payload into the v2 stream the console writes (the same
+/// `fastlz_v2::compress_v2_stream` and `psx_mc::Codec::V2`), or None when it
+/// would not be strictly smaller and the payload should go verbatim.
+pub fn pack_payload(src: &[u8]) -> Option<Vec<u8>> {
+    if src.is_empty() {
+        return None;
+    }
+    let mut tables = crate::fastlz::Tables::new();
+    let mut dst = vec![0u8; src.len()];
+    match crate::fastlz_v2::compress_v2_stream(src, &mut dst, &mut tables) {
+        Some(n) if n < src.len() => {
+            dst.truncate(n);
+            Some(dst)
+        }
+        _ => None,
+    }
+}
+
 /// Save a world, following the PS1 two-step blank-card confirmation:
 /// `format_ok` must be false on the first press (returns NeedFormat on a blank
 /// card and touches nothing), true on the confirmed second press.
@@ -1159,10 +1233,23 @@ pub fn save_world(
         }
     };
     ws.edits.compact_blocks();
+    // A store the packed card layout cannot represent is refused before
+    // touching the card, exactly as the console does.
+    if !ws.edits.card_representable() {
+        return Outcome::TooManyEdits;
+    }
     let payload = serialize(ws);
     let name_bytes = world_name(target);
     let name = std::str::from_utf8(&name_bytes).unwrap();
-    match card.write(name, FILE_TITLE, &payload) {
+    let title = world_title(&ws.name, target);
+    let stored = pack_payload(&payload);
+    match card.write_packed(
+        name,
+        &title,
+        &payload,
+        stored.as_deref().unwrap_or(&[]),
+        psx_mc::Codec::V2,
+    ) {
         Ok(()) => {
             ws.save_seq = ws.save_seq.wrapping_add(1);
             ws.regions = ws.regions.min(1);
@@ -1211,7 +1298,16 @@ pub fn copy_world(card: &mut CardFile, slot: u8) -> Result<u8, &'static str> {
         .ok_or("MEMORY CARD FULL")?;
     let name_bytes = world_name(target);
     let name = std::str::from_utf8(&name_bytes).map_err(|_| "COPY FAILED")?;
-    card.write(name, FILE_TITLE, &payload).map_err(|e| match e {
+    let title = world_title(&parsed.name, target);
+    let stored = pack_payload(&payload);
+    card.write_packed(
+        name,
+        &title,
+        &payload,
+        stored.as_deref().unwrap_or(&[]),
+        psx_mc::Codec::V2,
+    )
+    .map_err(|e| match e {
         psx_mc::Error::NoSpace => "MEMORY CARD FULL",
         _ => "COPY FAILED",
     })?;
@@ -1423,7 +1519,7 @@ pub fn payload_valid(buf: &[u8]) -> bool {
         return false;
     }
     let ver = get_u16(buf, 4);
-    if !(24..=VERSION).contains(&ver) {
+    if !readable(ver) {
         return false;
     }
     let l = layout(ver);
@@ -1443,7 +1539,7 @@ pub fn prune_payload_in_place(
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(24..=VERSION).contains(&ver) {
+    if !readable(ver) {
         return None;
     }
     let l = layout(ver);
@@ -1837,85 +1933,132 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
-    fn reads_a_version_24_count_save_and_migrates_slots() {
-        let l24 = layout(24);
-        let mut b = vec![0u8; l24.hdr + 3];
-        b[..4].copy_from_slice(b"VOXS");
-        put_u16(&mut b, 4, 24);
-        put_i32(&mut b, 8, 64);
-        put_i32(&mut b, 12, 128);
-        put_i32(&mut b, 16, 192);
-        put_u16(&mut b, 20, 512);
-        b[22] = 2; // pick
-        b[23] = crate::TORCH;
-        put_i32(&mut b, 24, 20);
-        put_i32(&mut b, 28, 18);
-        put_i32(&mut b, 34, 5);
-        b[38] = 1; // axe
-        b[39] = 3; // shovel
-        b[40] = 4; // sword
-        b[OFF_HOTBAR_SEL] = 2;
-        b[OFF_HOTBAR] = crate::STONE;
-        b[OFF_HOTBAR + 2] = crate::TORCH;
-        b[OFF_EXTRA + 16] = 100; // pick durability
-        b[OFF_EQUIP] = crate::armor_item(0, 0);
-        b[OFF_EQUIP + 4] = crate::DIRT; // offhand
-        b[OFF_EQUIP + 5] = crate::TOOL_SWORD; // weapon
-        put_u16(&mut b, OFF_EXTRA + 24, 160); // helmet wear
-        b[OFF_FLAGS] = crate::mode::FLAG_CREATIVE | crate::mode::FLAG_CREATIVE_INV;
-        b[OFF_NAME..OFF_NAME + 8].copy_from_slice(b"WORLD 01");
-        let held = l24.hdr;
-        b[l24.counts] = 0;
-        b[l24.counts + 1] = 0;
-        put_u16(&mut b, l24.counts + 2, 0);
-        // Empty v24 packed edit section (u16 chunk count 0) + empty signs.
-        b[held] = 0;
-        b[held + 1] = 0;
-        b[held + 2] = 0;
-        // Old count-per-kind inventory.
-        let inv_off = OFF_INV;
-        b[inv_off + crate::STONE as usize * 2..inv_off + crate::STONE as usize * 2 + 2]
-            .copy_from_slice(&130u16.to_le_bytes());
-        b[inv_off + crate::TORCH as usize * 2..inv_off + crate::TORCH as usize * 2 + 2]
-            .copy_from_slice(&65u16.to_le_bytes());
-        b[inv_off + crate::DIRT as usize * 2..inv_off + crate::DIRT as usize * 2 + 2]
-            .copy_from_slice(&3u16.to_le_bytes());
-        let d = deserialize(&b).expect("v24 save decodes");
-        assert_eq!(d.player.x, 64);
-        assert_eq!(d.player.yaw, 512);
-        assert_eq!(d.player.health, 20);
-        assert_eq!(d.player.food, 18);
-        assert_eq!(d.player.inv_count(crate::STONE), 130);
-        assert_eq!(d.player.inv_count(crate::TORCH), 65);
-        assert_eq!(d.player.inv_count(crate::STONE), 130);
-        assert_eq!(d.player.stock.offhand.item, crate::DIRT);
-        assert_eq!(d.player.stock.offhand.count, 3);
-        assert_eq!(d.player.stock.selected, 2);
-        assert_eq!(d.player.stock.slots[0].item, crate::STONE);
-        assert_eq!(d.player.stock.slots[2].item, crate::TORCH);
-        assert_eq!(d.player.selected, crate::TORCH);
-        for (k, (class, tier)) in [
-            (crate::TOOL_PICK, 2u8),
-            (crate::TOOL_AXE, 1),
-            (crate::TOOL_SHOVEL, 3),
-            (crate::TOOL_SWORD, 4),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let want = inventory::tool_item(class, tier);
-            let st = d.player.stock.slots.iter().find(|s| s.item == want).copied();
-            assert!(st.is_some(), "migrated tool {class}/{tier} missing");
-            if k == 0 {
-                assert_eq!(st.unwrap().durability, 100);
-            }
+    fn reads_v25_and_v26_legacy_packed_saves() {
+        for ver in [25u16, 26] {
+            let b = legacy_packed_fixture(ver);
+            assert_eq!(readable_seq(&b), Some(42), "v{ver}");
+            let d = deserialize(&b).expect("old save decodes");
+            assert_eq!(d.player.x, 5 * 64 + 32, "v{ver}");
+            assert_eq!(d.player.stock.slots[0].item, crate::DIRT, "v{ver}");
+            assert_eq!(d.player.stock.slots[0].count, 12, "v{ver}");
+            assert_eq!(d.player.stock.selected, 3, "v{ver}");
+            assert_eq!(d.chests.len(), 1, "v{ver}");
+            assert_eq!(d.chests[0].slots[1].item, crate::SIGN, "v{ver}");
+            assert_eq!(d.furnaces.len(), 1, "v{ver}");
+            assert_eq!(d.furnaces[0].input, crate::IRON_ORE, "v{ver}");
+            assert_eq!(d.edits.len(), 0, "v{ver}");
+            assert_eq!(d.name, *b"MYWORLD1", "v{ver}");
+            assert_eq!(d.flags, 3, "v{ver}");
+            // Re-saving an old payload writes the current format.
+            assert_eq!(get_u16(&serialize(&d), 4), VERSION, "v{ver}");
         }
-        assert_eq!(d.player.stock.armor[0].item, crate::armor_item(0, 0));
-        assert_eq!(d.player.stock.armor[0].durability, 160);
-        assert_eq!(d.flags, crate::mode::FLAG_CREATIVE);
-        assert_eq!(d.dim, 0);
-        assert_eq!(d.seed, 0);
-        assert_eq!(d.name, *b"WORLD 01");
+    }
+
+    /// A v25/v26 payload built from the current serializer: the layout is the
+    /// same, but the packed edit section starts with the legacy two-byte
+    /// home-chunk count instead of the v28 marker. Empty edits and signs keep
+    /// the fixture a valid old save.
+    fn legacy_packed_fixture(ver: u16) -> Vec<u8> {
+        let mut ws = sample();
+        ws.edits = Box::new(Edits::new());
+        ws.signs = Signs::new();
+        ws.vehicles.clear();
+        let mut b = serialize(&ws);
+        let l = layout(ver);
+        assert_eq!(l.hdr, CUR.hdr);
+        let mut at = l.hdr;
+        at += b[l.counts] as usize * (l.pos + CHEST_SLOTS_BYTES);
+        at += b[l.counts + 1] as usize * furn_rec(l);
+        assert_eq!(&b[at..at + 2], &[0xFE, 0xFF], "v{ver}: V28_MARK");
+        b.drain(at..at + 2); // drop the marker, keeping the zero chunk count
+        put_u16(&mut b, 4, ver);
+        b
+    }
+
+    #[test]
+    fn refuses_v27_and_versions_outside_the_window() {
+        let b = serialize(&sample());
+        for ver in [24u16, 27, 29] {
+            let mut bad = b.clone();
+            put_u16(&mut bad, 4, ver);
+            assert!(readable_seq(&bad).is_none(), "v{ver} must be refused");
+            assert!(deserialize(&bad).is_none(), "v{ver} must be refused");
+            assert!(!payload_valid(&bad), "v{ver} must be refused");
+        }
+        assert!(readable_seq(&b).is_some());
+    }
+
+    #[test]
+    fn world_titles_are_the_world_name_and_file_number() {
+        assert_eq!(world_title(b"MYWORLD1", 0), "MYWORLD1 01");
+        assert_eq!(world_title(b"GREENVAL", 41), "GREENVAL 42");
+        assert_eq!(world_title(b"WORLD 09", 98), "WORLD 09 99");
+        // Trailing spaces are trimmed, a blank name falls back to WORLD.
+        assert_eq!(world_title(b"PCWORLD ", 4), "PCWORLD 05");
+        assert_eq!(world_title(b"        ", 4), "WORLD 05");
+        // And the payload reader finds the name the title was built from.
+        let b = serialize(&sample());
+        assert_eq!(world_title(&payload_name(&b), 6), "MYWORLD1 07");
+    }
+
+    #[test]
+    fn twenty_thousand_edits_round_trip_through_a_card_file() {
+        let dir = std::env::temp_dir().join(format!("voxide-pc-edits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("card.mcd");
+        let mut card = CardFile::open(&path).unwrap();
+        let mut ws = sample();
+        ws.edits = Box::new(Edits::new());
+        // 15-16 single-cell edits in each of the 1,280 card chunks: the whole
+        // 20,000-record store, with cells above y=63 so the v28 high-y form is
+        // what the test writes.
+        for i in 0..20_000usize {
+            let cx = (i % 40) as i32;
+            let cz = ((i / 40) % 32) as i32;
+            let k = (i / 1280) as i32;
+            let x = cx * 16 + (k % 4);
+            let z = cz * 16 + (k / 4);
+            let y = 30 + 3 * k;
+            assert!(ws.edits.record(0, x, y, z, crate::STONE));
+        }
+        assert_eq!(ws.edits.len(), 20_000);
+        assert!(ws.edits.card_representable());
+        let payload = serialize(&ws);
+        assert!(payload.len() <= MAX_PAYLOAD);
+        // The same budget the console budgets: the largest representable store
+        // still fits one 14-block card file (and leaves the settings file room).
+        assert_eq!(crate::demo::blocks_for_len(MAX_PAYLOAD), 14);
+        assert!(payload.len() <= crate::demo::payload_capacity(14));
+        // The packed edit section is the v28 form.
+        let mut at = CUR.hdr;
+        at += payload[CUR.counts] as usize * (CUR.pos + CHEST_SLOTS_BYTES);
+        at += payload[CUR.counts + 1] as usize * furn_rec(CUR);
+        assert_eq!(&payload[at..at + 2], &[0xFE, 0xFF], "v28 edit marker");
+        // And it compresses: the console writes the same v2 stream, and the
+        // card reader must decode it back byte for byte.
+        let stored = pack_payload(&payload).expect("20,000 edits compress");
+        assert!(stored.len() < payload.len());
+        let mut out = vec![0u8; payload.len()];
+        let n = psx_mc::v2::decompress(&stored, &mut out).expect("v2 stream decodes");
+        assert_eq!(&out[..n], &payload[..]);
+
+        assert_eq!(save_world(&mut card, &mut ws, None, true), Outcome::Saved);
+        let entries = worlds(&mut card);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].blocks as usize,
+            crate::demo::blocks_for_len(stored.len()),
+            "the card stores the compressed stream, not the payload"
+        );
+        assert!(entries[0].blocks as usize <= 14);
+        let back = load_world(&mut card, 0).unwrap();
+        assert_eq!(back.edits.len(), ws.edits.len());
+        // Low and high (y >= 64) cells survive the packed high-bit forms.
+        assert_eq!(back.edits.get(0, 0, 30, 0), Some(crate::STONE));
+        assert_eq!(back.edits.get(0, 3, 75, 3), Some(crate::STONE));
+        card.validate().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

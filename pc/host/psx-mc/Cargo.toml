@@ -17,6 +17,6 @@ psx-io = { path = "../psx-io", optional = true }
 psx-hw = { path = "../../../.psoxide/crates/psx-hw", optional = true }
 
 [features]
-default = ["hw"]
+default = ["hw", "compress"]
 hw = ["dep:psx-io", "dep:psx-hw"]
 compress = []

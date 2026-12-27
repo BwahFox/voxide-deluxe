@@ -993,12 +993,12 @@ mod tests {
     }
 
     #[test]
-    fn vehicle_tail_round_trips_through_v26_save() {
+    fn vehicle_tail_round_trips_through_the_current_save() {
         let (_, mut save) = test_world();
         save.vehicles.push(Vehicle::new(0, KIND_BOAT, 10, 20, 30, 1024));
         save.vehicles.push(Vehicle::new(2, KIND_CART, -70, 80 * BLOCK, 90, 2048));
         let b = crate::save::serialize(&save);
-        assert_eq!(u16::from_le_bytes([b[4], b[5]]), 26);
+        assert_eq!(u16::from_le_bytes([b[4], b[5]]), crate::save::VERSION);
         let back = crate::save::deserialize(&b).unwrap();
         assert_eq!(back.vehicles.len(), 2);
         assert_eq!(back.vehicles[0].kind, KIND_BOAT);

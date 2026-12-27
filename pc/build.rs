@@ -63,6 +63,8 @@ fn main() {
         "music_plan.rs",
         "musicdata.rs",
         "card_icon.rs",
+        "fastlz.rs",
+        "fastlz_v2.rs",
         "demo.rs",
         "blast.rs",
         "flame.rs",

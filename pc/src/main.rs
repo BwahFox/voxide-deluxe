@@ -159,11 +159,13 @@ fn cmd_save(args: &[String]) {
     match args[0].as_str() {
         "info" => {
             println!("VoXide save format: VOXS version {} (game/src/save.rs)", save::VERSION);
-            println!("Card files: BESLES-00000VOXIDE01..99, title '{}'", save::FILE_TITLE);
+            println!(
+                "Card files: BESLES-00000VOXIDE01..99, title '<world name> <two-digit number>'"
+            );
             println!("Settings file: {}, title '{}'", save::SETTINGS_FILE, save::SETTINGS_TITLE);
             println!("Memory-card image: 131072 bytes (128 KiB), standard PS1 filesystem + PMC1 container");
-            println!("Rolling window: reads VOXS v24..=v26 (older saves use docs/SAVE-CONVERSION.md); new saves write v26.");
-            println!("PS1 memory-card file layout is implemented by psx-mc (same crate as the PS1 build).");
+            println!("Rolling window: reads VOXS v25, v26 and v28 (refuses unreleased v27; older saves use docs/SAVE-CONVERSION.md); new saves write v28.");
+            println!("Worlds are stored with the PS1 v2 codec when it shrinks the payload (psx-mc, same crate as the PS1 build).");
         }
         "inspect" => {
             let Some(file) = args.get(1) else {
@@ -252,10 +254,14 @@ fn cmd_save(args: &[String]) {
             }
             let name_b = save::world_name(slot);
             let name = std::str::from_utf8(&name_b).unwrap();
-            c.write(name, save::FILE_TITLE, &data)
+            let title = save::world_title(&save::payload_name(&data), slot);
+            // Store the payload the way the game does: the v2 stream when it
+            // shrinks the file, verbatim otherwise.
+            let stored = save::pack_payload(&data).unwrap_or_default();
+            c.write_packed(name, &title, &data, &stored, psx_mc::Codec::V2)
                 .unwrap_or_else(|e| fail(&format!("{e:?}")));
             c.save().unwrap_or_else(|e| fail(&e.to_string()));
-            println!("wrote {} ({} bytes) as {}", file, data.len(), name);
+            println!("wrote {} ({} bytes) as {} [{}]", file, data.len(), name, title);
         }
         _ => usage(),
     }

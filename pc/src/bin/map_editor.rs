@@ -644,6 +644,7 @@ impl Editor {
             Outcome::CardChanged => self.set_msg("CARD CHANGED - NOT SAVED"),
             Outcome::NoCard => self.set_msg("NO MEMORY CARD IN SLOT 1"),
             Outcome::Full => self.set_msg("MEMORY CARD FULL"),
+            Outcome::TooManyEdits => self.set_msg("WORLD EDIT LIMIT - NOT SAVED"),
             Outcome::Failed => self.set_msg("SAVE FAILED"),
         }
     }

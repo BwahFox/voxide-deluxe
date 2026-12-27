@@ -207,7 +207,7 @@ fn map_editor_paints_saves_and_loads_a_card_world() {
     let mut pws = voxide_pc::save::load_payload_file(&payload).unwrap();
     assert_eq!(pws.edits.len(), 2);
     assert_eq!(pws.dragon_slain, false);
-    // The save is a normal VOXS v19 payload and loads back into the editor's
+    // The save is a normal VOXS v28 payload and loads back into the editor's
     // card image under the expected PS1 filename.
     let list = cf.list().unwrap();
     assert!(list.iter().any(|e| e.name() == "BESLES-00000VOXIDE01"));

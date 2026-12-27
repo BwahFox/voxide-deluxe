@@ -121,6 +121,24 @@ impl CardFile {
         Ok(())
     }
 
+    /// Write `data` with a compressed stream the caller produced. An empty or
+    /// non-smaller stream stores the payload verbatim, so a codec surprise can
+    /// never cost the save.
+    pub fn write_packed(
+        &mut self,
+        name: &str,
+        title: &str,
+        data: &[u8],
+        stored: &[u8],
+        codec: psx_mc::Codec,
+    ) -> Result<(), McError> {
+        let icon = crate::card_icon::grass_block();
+        let mut c = self.card();
+        crate::card_icon::write_packed_with_icon(&mut c, name, title, data, stored, codec, &icon)?;
+        self.present = true;
+        Ok(())
+    }
+
     pub fn delete(&mut self, name: &str) -> Result<(), McError> {
         self.card().delete(name)
     }

@@ -106,12 +106,41 @@ fn headless_load_slot_reads_a_ps1_card_world() {
     p.hotbar_sync();
     let mut ws = voxide_pc::save::WorldSave::new(p, 0, 8, 8);
     ws.name = *b"TRUEPORT";
-    let payload = voxide_pc::save::serialize(&ws);
+    // A few blocks above the old 64-block ceiling, so the card this test hands
+    // the game is the v28 form in the v28 high-y encoding.
+    ws.edits.record(0, 8, 70, 8, voxide_pc::STONE);
+    ws.edits.record(0, 9, 71, 8, voxide_pc::PLANK);
     let mut cf = voxide_pc::card::CardFile::open(&card_path).unwrap();
-    cf.format().unwrap();
-    cf.write("BESLES-00000VOXIDE01", "VOXIDE DELUXE", &payload)
-        .unwrap();
-    cf.save().unwrap();
+    // Write it with the PC save path, which stores the v2 codec when it helps:
+    // the game's own reader has to decode that file. The payload is mostly
+    // zeroes, so the compressed form is the smaller one.
+    let payload = voxide_pc::save::serialize(&ws);
+    let stored = voxide_pc::save::pack_payload(&payload).expect("fixture payload compresses");
+    assert!(stored.len() < payload.len());
+    assert_eq!(
+        voxide_pc::save::save_world(&mut cf, &mut ws, Some(0), true),
+        voxide_pc::save::Outcome::Saved
+    );
+    // The PMC1 container header sits in the file's first data frame: frame 0
+    // holds the title, frame 1 the icon, and the payload starts at frame 2.
+    let first = cf
+        .card()
+        .find(b"BESLES-00000VOXIDE01")
+        .unwrap()
+        .expect("world file");
+    let mut frame = [0u8; psx_mc::FRAME_SIZE];
+    let at = (first + 1) * psx_mc::FRAMES_PER_BLOCK + 2;
+    psx_mc::Block::read_frame(&mut *cf.dev, at as u16, &mut frame).unwrap();
+    assert_eq!(&frame[..4], b"PMC1");
+    assert_eq!(frame[4] & 0x03, 0x03, "compressed + v2 codec");
+    assert_eq!(
+        u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize,
+        payload.len()
+    );
+    assert_eq!(
+        u32::from_le_bytes(frame[12..16].try_into().unwrap()) as usize,
+        stored.len()
+    );
 
     let shot = dir.join("loaded.ppm");
     let out = command()
