@@ -68,6 +68,10 @@ save-lab = []
 # no redundancy on the way into the title screen, so the route log's freeze is
 # the codec's worst case. Never ship.
 cmp-lab = []
+# cmp-lab through src/fastlz.rs instead of the SDK's linear scan: the same
+# 32 KiB in the same buffers, so the two discs' stalls are one comparison.
+# Never ship.
+cmp-lab-chain = []
 # save-lab plus a pulled card: the first save stops after its third card
 # frame as if the card were removed there. Never ship.
 save-pull = ["save-lab"]
