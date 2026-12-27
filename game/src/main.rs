@@ -17321,6 +17321,20 @@ const ARMOR_NAMES: [&str; 8] = [
     "DIAMOND BOOTS",
 ];
 
+/// Tool names by class (pick, axe, shovel, sword) and tier (wood, stone, iron,
+/// diamond), spelled the way the crafting list spells them.
+const TOOL_NAMES: [[&str; 4]; 4] = [
+    [
+        "WOOD PICKAXE",
+        "STONE PICKAXE",
+        "IRON PICKAXE",
+        "DIAMOND PICKAXE",
+    ],
+    ["WOOD AXE", "STONE AXE", "IRON AXE", "DIAMOND AXE"],
+    ["WOOD SHOVEL", "STONE SHOVEL", "IRON SHOVEL", "DIAMOND SHOVEL"],
+    ["WOOD SWORD", "STONE SWORD", "IRON SWORD", "DIAMOND SWORD"],
+];
+
 const WOOL_NAMES: [&str; 16] = [
     "WOOL",
     "ORANGE WOOL",
@@ -17429,12 +17443,11 @@ fn block_name(block: u8) -> &'static str {
         FLOWER_R | FLOWER_Y => "FLOWER",
         TALL_GRASS => "TALLGRASS",
         94..=101 => ARMOR_NAMES[(block - ARMOR0) as usize],
-        _ if inventory::tool_item_info(block).is_some() => match inventory::tool_item_info(block).unwrap().0 {
-            TOOL_AXE => "AXE",
-            TOOL_SHOVEL => "SHOVEL",
-            TOOL_SWORD => "SWORD",
-            _ => "PICKAXE",
-        },
+        _ if inventory::is_tool_item(block) => {
+            // The tier is part of the name: a diamond pickaxe is not a pickaxe.
+            let (class, tier) = inventory::tool_item_info(block).unwrap_or((TOOL_PICK, 1));
+            TOOL_NAMES[(class - 1) as usize][(tier - 1) as usize]
+        }
         _ => "BLOCK",
     }
 }
