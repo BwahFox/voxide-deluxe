@@ -195,9 +195,14 @@ total load time is unchanged. The route log's flip column is not usable as the
 measure here — it reports 0 for stretches that provably redraw — so this was
 checked by comparing captures.
 
-What is left still after the read is a ~150-vblank burst at the start of
-`world::reload`, before its first progress callback (the initial ring). That is
-generation, not the card, and both builds have it.
+What is left still after the read is a ~150-vblank burst that comes after the
+bar fills: the store walks that follow the parse (`note_torches` /
+`regrow_from_edits`, one `for_each` over the shape-expanded cells — ~597k of
+them on the showcase — plus the torch pass). Windowed PC samples put it in
+`Edits::for_each` / `Edits::shape` / `get_rec`, not in the transport. That is
+pre-existing and the same in both builds; giving `for_each` a tick the way
+`compact_blocks` has one would cover it too, if 2.5 s of still screen after a
+moving bar ever matters.
 
 A store that still does not fit is refused **before any card I/O**:
 
