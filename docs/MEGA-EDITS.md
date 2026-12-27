@@ -267,6 +267,33 @@ which walks the grid, compacts through a packed round trip, then spends the
 remainder on alleys and lamps; `sprawl_map` renders a top-down PPM of the
 edited columns.
 
+### The cell ceiling: how many edited cells one save can describe
+
+A save stores shapes, not cells, so "how many edited cells" has no single
+answer; it has a floor and a ceiling.
+
+* **One cell per record** (what a player's hand makes): 20,000 records ->
+  20,000 cells.
+* **The Sprawl's mix**: 30.3 cells a record -> 596k.
+* **One huge record**: a 128 x 128 x 64 world box is 7 B. 954 of them is
+  **1,000,341,504 cells** in 11,452 B; v2 makes 2,217 B and the card file is
+  **one block**.
+* **The ceiling** is the card's 1,280 named chunk headers, not `CAP` or bytes:
+  a record's minimum corner must sit in its home chunk, so it can reach
+  15 + 128 = 143 blocks on each horizontal axis and 64 in y, and four
+  full-height quadrants (15+128 by 15+128) tile that 143 x 143 x 64 box with
+  4 records. 1,280 chunks -> **1,675,182,080 cells** in 5,120 records, 39,684 B
+  packed (3,555 B on v2), again one block. Two billion needs more than 1,280
+  headers.
+* Height 128 doubles the same layout to 3,350,364,160 cells.
+
+`tools/host-tests/tests/cell_ceiling.rs` builds the billion-cell store, a
+1.5-billion store and the exact ceiling, then runs each through `write_packed`,
+`card_representable` and a v2 round trip. None of this is what normal play
+looks like: a placed block starts as a one-cell record, and the merge rule is
+what turns runs of them into boxes, so a hand-built city still lands around
+the Sprawl's 30 cells a record.
+
 
 ## What a world file costs, and what compression would buy
 
