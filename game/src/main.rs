@@ -3635,11 +3635,15 @@ pub fn main() {
                             save::apply_edits();
                             mob::settle_dragon(false, 0, 0);
                         }
+                        // A death ends the ride; the boat or cart stays behind.
+                        vehicle::leave();
                         // The inventory survives a death, so the armour on your
-                        // back goes into it, and the off hand stays.
-                        equip::take_all_off(&mut player);
+                        // back goes into it, and the off hand stays -- after the
+                        // respawn, so a piece the pack has no room for drops
+                        // beside the new spawn rather than where you died.
                         player = spawn_player();
                         unstuck_player(&mut player);
+                        equip::take_all_off(&mut player);
                         unsafe {
                             SNEAK_LATCH = false;
                             if HAS_DEATH {
@@ -3872,6 +3876,10 @@ pub fn main() {
                 // equips it and better never hurts (no durability here).
                 hotbar_sync(&mut player);
                 equip::sync(&mut player);
+                // A screen closed by START or a death rather than CIRCLE leaves
+                // the carried stack in the hand; put it back before reopening
+                // the screen clears it. A full pack drops it at your feet.
+                inv::settle_hand(&player);
                 grid::return_all(); // whatever the 2x2 grid held goes back when its screen closes
                 if pad.pressed_since(previous, button::R1)
                     || pad.pressed_since(previous, button::L1)
@@ -7501,6 +7509,7 @@ fn load_game(
 fn enter_dimension(dim: u8, bx: i32, bz: i32, fb: &mut screen::Screen, font: &FontAtlas) {
     settle_gpu();
     music::jukebox_stop();
+    vehicle::leave(); // it stays behind in its own dimension
     loading::set_kind(match dim {
         world::DIM_INFERNO => loading::Kind::Inferno,
         world::DIM_VOID => loading::Kind::Void,
@@ -11625,6 +11634,33 @@ pub(crate) fn spawn_player_drop(player: &Player, drop: inventory::ItemStack, see
     )
 }
 
+/// Every drop slot is taken: add `st` to a lying stack of the same item and
+/// bring that stack to (wx, wy, wz), so nothing is lost.
+#[inline(never)]
+#[optimize(size)]
+fn join_drop(st: inventory::ItemStack, wx: i32, wy: i32, wz: i32) -> bool {
+    let mut i = 0usize;
+    while i < MAX_DROPS {
+        unsafe {
+            if DROP_ITEM[i] == st.item
+                && DROP_DUR[i] == 0
+                && DROP_FLY[i] == 0
+                && st.durability == 0
+            {
+                DROP_N[i] = DROP_N[i].saturating_add(st.count as u16);
+                DROP_X[i] = wx << 2;
+                DROP_Y[i] = wy << 2;
+                DROP_Z[i] = wz << 2;
+                DROP_AGE[i] = 0;
+                DROP_REST[i] = false;
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Drop overflow from a full player inventory on the ground at the player's
 /// current position (split into normal max-size stacks).
 #[optimize(size)]
@@ -11649,7 +11685,9 @@ pub(crate) fn drop_overflow_item(item: u8, n: u16, durability: u16) {
         } else {
             inventory::ItemStack::new(item, take)
         };
-        if !spawn_stack_drop(px, py + EYE_HEIGHT - 8, pz, st, seed, 0, 12, 0) {
+        if !spawn_stack_drop(px, py + EYE_HEIGHT - 8, pz, st, seed, 0, 12, 0)
+            && !join_drop(st, px, py + EYE_HEIGHT - 8, pz)
+        {
             break;
         }
         left -= take as u16;
@@ -15845,7 +15883,9 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
         draw_food(player.food);
     }
     draw_hud(font, player);
-    if menu == 0 {
+    // The chunk slot belongs to the coordinate readout: with SHOW COORDINATES
+    // off it is a second line of jargon over the world.
+    if menu == 0 && coords_enabled() {
         draw_chunk_label(font, &player);
     }
 }
@@ -17591,7 +17631,11 @@ fn furn_tick() {
         unsafe {
             if FURN_USED[i] && FURN_IN_N[i] > 0 && FURN_FUEL[i] >= FUEL_PER_SMELT {
                 let r = smelt_result(FURN_IN[i]);
-                if r != AIR && (FURN_OUT[i] == AIR || FURN_OUT[i] == r) {
+                // A full output slot stops the furnace, as in Java: smelting
+                // into it anyway burned the input and fuel for nothing. Old
+                // demos replay without the limit they were recorded on.
+                let room = FURN_OUT_N[i] < inventory::MAX_STACK as u16 || legacy::active();
+                if r != AIR && (FURN_OUT[i] == AIR || (FURN_OUT[i] == r && room)) {
                     FURN_PROG[i] += 1;
                     if FURN_PROG[i] >= SMELT_TIME {
                         FURN_PROG[i] = 0;

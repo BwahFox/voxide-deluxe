@@ -246,6 +246,12 @@ pub fn dismount(player: &mut Player) {
     }
 }
 
+/// Stop riding where you are: a death or a change of dimension. The boat or
+/// cart stays behind at its last position.
+pub fn leave() {
+    unsafe { RIDING = -1 };
+}
+
 /// Break the vehicle in slot `i`; returns its item and drop position.
 pub fn break_vehicle(i: usize) -> Option<(u8, i32, i32, i32)> {
     if i >= MAX_VEH || !unsafe { USED[i] } {
@@ -290,7 +296,13 @@ pub fn tick(player: &mut Player, forward: i32, strafe: i32) {
     let dim = world::dimension();
     let mut i = 0;
     while i < MAX_VEH {
-        if unsafe { USED[i] && DIM[i] == dim } {
+        // A vehicle stands still while its chunk is not loaded: the empty chunk
+        // reads as air, and a boat would sink through it.
+        if unsafe {
+            USED[i]
+                && DIM[i] == dim
+                && world::column_loaded(world_to_block_x(X[i]), world_to_block_z(Z[i]))
+        } {
             let kind = unsafe { KIND[i] };
             if kind == KIND_BOAT {
                 step_boat(i, player, forward, strafe, dim);

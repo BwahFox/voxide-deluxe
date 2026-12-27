@@ -523,6 +523,22 @@ pub fn container_open(idx: usize) {
     clear_carry();
 }
 
+/// The screen closed by another way than CIRCLE (START, a death): put the
+/// carried stack back where it came from, or into the pack. When neither has
+/// room it drops at the player's feet instead of vanishing with the screen.
+/// Called on every gameplay frame, so a stack that fits nowhere is retried.
+#[inline(never)]
+#[optimize(size)]
+pub fn settle_hand(player: &Player) {
+    if unsafe { CARRY.is_empty() } {
+        return;
+    }
+    if !return_carry() {
+        let _ = drop_carry(player);
+    }
+    crate::mark_world_dirty();
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub fn circle_held(menu: u8, player: &Player) -> bool {
