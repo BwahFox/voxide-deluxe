@@ -385,12 +385,25 @@ position scans 4096 bytes and finds nothing. Host release, 100 KB:
 | Great Sprawl | 24 ms → 15,976 B (16.0%) | **0.78 ms** → 16,166 B (16.2%) |
 | incompressible (`--random`) | **419 ms** → 112,470 B | **1.9 ms** → 112,470 B |
 
-Scaled to a 33 MHz R3000 with a 1 KB data cache, 419 ms of host scan is a
-freeze of tens of seconds — past anything that can be called a slow save. The
-hash chain is ~30× faster on real data and ~220× faster on the worst case, for
-the same bitstream (the decoder does not change, so the format does not change)
-and essentially the same ratio: the budget goes to plausible candidates instead
-of every byte in the window.
+Host milliseconds do not say what a save feels like, so the encoder was also
+timed on the console. `--features cmp-lab` builds a disc whose only difference
+is one call on the way into the title screen that encodes 32 KiB of
+incompressible bytes; the emulator's route log then shows the stall directly,
+because the game stops polling the pad and the row that resumes polling is the
+end of the encode.
+
+**72.0 seconds** (2.44 G cycles at 33.8688 MHz), i.e. 0.45 KB/s. A 100 KB
+payload of the same character is 3.7 minutes, with the save screen dead for all
+of it. Real edit stores are nothing like that — the Great Sprawl's 100 KB costs
+about 3.5 s of console time, since the console does ~17× less work than the
+worst case — but "real" is the player's world, not the one you measured, and a
+world of unique records walks into the worst case.
+
+The hash chain is ~30× faster on real data and ~220× faster on the worst case,
+which turns those 72 s into roughly a third of a second, for the same bitstream
+(the decoder does not change, so the format does not change) and essentially the
+same ratio: the budget goes to plausible candidates instead of every byte in the
+window.
 
 A shorter scan window is *not* a substitute, which is worth knowing before
 anyone tries it as the cheap option — the ratio collapses and the time does not
@@ -407,6 +420,40 @@ one is a prototype in that example, not in the SDK. Shipping it means replacing
 `longest_match` and adding `head`/`prev` tables (~32 KB of `.bss` for absolute
 positions, halved with ring indices) — the encoder's only real RAM cost, and one
 that the staged-sink rewrite above would pay for out of the buffer it removes.
+
+The console stall is reproduced with the `cmp-lab` feature (never ship): it
+encodes 32 KiB of xorshift bytes once at the title screen, and
+
+```bash
+frontend launch --path <cmp-lab disc>.cue --memcard /tmp/m.mcd \
+    --pad-pulses '0x8000@200+8' --route-log r.csv --steps 20000000000
+```
+
+then the gap between the route tick where `port1_polls` stops and the row where
+it resumes is the encode, in `cpu_tick`. Deleting that one call restores the
+1.1.3 boot timeline, which is the control.
+
+### Both changes have to happen upstream
+
+Two pieces belong inside `psx-mc` itself, not in this game:
+
+* the match finder (`longest_match` → hash chain with `head`/`prev` tables);
+* an entry point that stores bytes the *game* compressed. `write_inner` is
+  private and `write_compressed` always compresses internally, so a game-side
+  encoder has nowhere to put its output. `write_compressed_in_place` is the same
+  gap seen from the other side (the in-place caveat above).
+
+`.psoxide/` is hydrated from the pinned fork and is not tracked here, so that
+work belongs on `BwahFox/PSoXide` (`voxide-opt`) followed by a lock bump. What
+this branch carries is everything around it: the v27 store, the card plan, the
+paced screens, the warning, and the numbers that say what the SDK has to do.
+
+The staged write itself is proved on the host instead: `tools/host-tests/
+tests/staged_compressed_write.rs` plans a `Card::write_compressed` into a
+`CardJob` whose staging queue is smaller than the payload (so only the
+compressed form can fit), then reads the file back byte-identical; a second test
+checks that a payload the codec cannot shrink is refused with `NoSpace` and
+leaves the card image unchanged.
 
 One player-facing wrinkle: `SLOW_SAVE` still decides on the *uncompressed* payload
 size (`SLOW_SAVE_BYTES = 60_000`), so a world that now writes in a few seconds
@@ -516,6 +563,15 @@ All of these were already tight on 1.1.3; the branch spends them on the store.
   have refused this store. These two checks predate v27; the v27 writer needs
   its own emulator save/load of a ~20,000-record store on a card copy (planned
   next).
+* The compressed card path is proved twice: in the game (`WORLDS` lists
+  `1: SPRAWL  2 BLOCKS`, the world loads, `save-inspect` reports the same 19,681
+  records / 596,861 cells for the compressed and plain cards) and on the host
+  (`tools/host-tests/tests/staged_compressed_write.rs`, which runs the real
+  `CardJob` staging path and both the fit and the refusal case).
+* The encoder's console cost is measured, not extrapolated: `--features
+  cmp-lab` encodes 32 KiB of incompressible bytes at the title screen and the
+  route log shows **72.0 s** of no pad polling. Removing the call restores the
+  1.1.3 boot timeline, so the difference is the codec.
 * The emulator can snapshot the loaded world (`--save-state-at-tick 6500
   --save-state-out vast-loaded.pstate`) and resume it with `--savestate`: a
   check that otherwise needs ~4 billion instructions to reach the world takes
@@ -538,5 +594,11 @@ All of these were already tight on 1.1.3; the branch spends them on the store.
 * The World list prints the record count only (`EDITS n`): a fixed `/4096`
   denominator would be wrong now that the card budget is bytes and a save can
   hold 35,461 single cells.
+* Driving the menus from `--pad-pulses` takes a *hold*: Up/Down go through
+  `nav_repeat` (first held frame, then every 4 after an 18-frame delay), so an
+  8-frame tap never moves the pause cursor, and `menus::open` zeroes the cursor
+  of the page it opens — press the direction and Cross *in the same hold* when
+  scripting a save. `save-lab`/`cmp-lab`-style hooks are cheaper than fighting
+  the tape for anything that needs a specific menu row.
 * Do not raise `SAVE_CAP` while chasing RAM: `BUF` and `JOB` both hold
   `CARD_MAX`, so every save byte costs about 2.4 B of `.bss`.
