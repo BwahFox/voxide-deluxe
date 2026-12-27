@@ -17,16 +17,19 @@
 //! chunk holding the shape's start cell), then by start cell. Lookups use that
 //! order to scan only home chunks whose shapes can reach the target.
 //!
-//! The current card layout is VOXS v27, a self-describing packed section: the
-//! first word `V27_MARK` (an impossible legacy chunk count), then the header
+//! The current card layout is VOXS v28, a self-describing packed section: the
+//! first word `V28_MARK` (an impossible legacy chunk count), then the header
 //! count, then 5-byte chunk headers. Records are single cells 3 B, x-runs 4 B,
 //! chunk-local boxes 5 B, world boxes 5 B when their extents are <= 63 and
-//! their height <= 15, and 7 B otherwise. The 7-byte form opens with
-//! `EXT_MARK` and carries a u32 payload: a box (extents, top y, block) or a
-//! diagonal line/ribbon (direction, length, block, thickness) with a shape
-//! nibble at the top. Legacy v15..=v26 packed sections (7-byte headers,
-//! 6-byte world boxes with 4-bit payload markers) still load, so old cards
-//! stay readable; the writer only emits v27.
+//! their height <= 15 and they end below y 64, and 8 B otherwise. The 8-byte
+//! form opens with `EXT_MARK` and carries a u32 payload: a box (extents, top
+//! y, block) or a diagonal line/ribbon (direction, length, block, thickness)
+//! with a shape nibble at the top, plus the y bit-6 flags.
+//!
+//! Legacy v15..=v26 packed sections (7-byte headers, 6-byte world boxes with
+//! 4-bit payload markers) still load, so released cards stay readable; the
+//! writer only emits v28. The in-development v27 layout was never released
+//! and is not read: its saves go through the PC converter first.
 //!
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
@@ -47,8 +50,9 @@ const _: () = assert!(CHUNKS <= u16::MAX as usize);
 pub const SAVE_CAP: usize = 4_096;
 /// Chunk headers the packed card layout can name. A sprawling build touches
 /// fewer chunks than it has records, but 256 (1.1.3's) would refuse a world
-/// edited across more than a 256x256-block square, so v27 allows 1,280
-/// (a 640x640-block square, enough for a fivefold castle town) at 5 B a header.
+/// edited across more than a 256x256-block square, so the packed format allows
+/// 1,280 (a 640x640-block square, enough for a fivefold castle town) at 5 B a
+/// header.
 pub const SAVE_CHUNKS: usize = 1_280;
 
 /// Legacy (v15..=v26) card record sizes: a 7-byte chunk header, then 3-byte
@@ -61,16 +65,26 @@ pub const CHUNK_REC: usize = 7;
 /// A v27 chunk header: dimension, 11-bit chunk x/z and a 15-bit record count
 /// whose top bit is the protected flag.
 const CHUNK_REC_V27: usize = 5;
-/// First word of a v27 packed section: an impossible legacy chunk count,
-/// followed by the real one. Old readers refused it; new ones branch on it.
-const V27_MARK: u16 = 0xFFFF;
+/// First word of a v28 packed section: an impossible legacy chunk count,
+/// followed by the real one. Old readers refused it; this one branches on it.
+/// v28 also widens the stored y range from 64 to 128 rows by borrowing
+/// otherwise-unused bits in each record form, so the marker is what tells the
+/// reader which y layout the section uses.
+const V28_MARK: u16 = 0xFFFE;
+/// Rows a stored edit can address. `CHU` is this in the world build; the card
+/// tools include this module without the world, so the bound lives here.
+const MAX_Y: i32 = 128;
 pub const EDIT_REC: usize = 3;
-/// A column/x-run record on the packed card: tag u16, block u8, length u8.
+/// A column/x-run record on the packed card: tag u16, block u8, then the
+/// length in the low nibble and (v28) the y0 high bit in bit 7.
 const RUN_REC: usize = 4;
 /// A chunk-local box record on the packed card: tag u16, block u8, max cell u16.
 pub const BOX_REC: usize = 5;
 /// A legacy world-coordinate box/line record: tag u16, block u8, payload u24.
 pub const WORLD_BOX_REC: usize = 6;
+/// A v28 extended world box: the v27 seven-byte payload plus one byte with the
+/// y0/y1 bit-6 flags, which the packed word has no room for.
+const EXT_BOX_REC_V28: usize = 8;
 /// A v27 world box small enough to fit five bytes: extents <= 63 each and a
 /// height (y1 - y0) <= 15. The block keeps its whole byte; the escape to the
 /// wider form is a marker byte rather than a stolen bit.
@@ -133,10 +147,16 @@ struct Rec {
     kind: u8,
 }
 
-/// Shape kind is 5 bits per record (0..=16), packed into `Edits::kind`.
-const KIND_BITS: usize = 5;
+/// Per-record metadata is 7 bits: the 5-bit shape kind (0..=16) plus the two
+/// y high bits v28 needs (y0 and y1 are 7 bits now). Packed into
+/// `Edits::kind`, so the biggest store pays 7/8 byte a record.
+const KIND_BITS: usize = 7;
 const KIND_BYTES: usize = (CAP * KIND_BITS + 7) / 8;
-const KIND_MASK: u8 = (1 << KIND_BITS) - 1;
+const SHAPE_BITS: u8 = 5;
+const KIND_MASK: u8 = (1 << SHAPE_BITS) - 1;
+/// Bit 5 of the 7-bit word: y0 bit 6. Bit 6: y1 bit 6.
+const Y0_HI: u8 = 1 << 5;
+const Y1_HI: u8 = 1 << 6;
 
 const EMPTY_REC: Rec = Rec {
     x0: 0,
@@ -156,9 +176,8 @@ pub struct Edits {
     // x0/z0 are offset by -WORLD_MIN (-16384), ex/ez are extent 0..127.
     lo: [u32; CAP],
     hi: [u32; CAP],
-    /// Per-record shape kind: 0 = box, 1 = line, 2..=16 = ribbon thickness.
-    /// Five bits each, packed, so the biggest store costs 5/8 byte a record
-    /// rather than a whole one. One spare byte lets `shape` read two bytes.
+    /// Per-record bits: shape kind (5) and the y0/y1 high bits (1 each),
+    /// packed 7 bits to a record. One spare byte lets `meta` read two bytes.
     kind: [u8; KIND_BYTES + 1],
     // Records are ordered dim 0, dim 1, dim 2; dim is implicit from these
     // counts. Within a dimension they are sorted by the key
@@ -331,7 +350,9 @@ fn packed_record_len(r: &Rec) -> usize {
         return EXT_REC;
     }
     if r.x0 == r.x1 && r.z0 == r.z1 && r.y0 == r.y1 {
-        return EDIT_REC;
+        // A single cell above y=63 has no room for the seventh y bit in the
+        // 3-byte tag, so it rides the 4-byte run form's spare bit instead.
+        return if r.y0 < 64 { EDIT_REC } else { RUN_REC };
     }
     let same_cx = (r.x0.max(r.x1) >> 4) == (r.x0 >> 4);
     let same_cz = (r.z0.max(r.z1) >> 4) == (r.z0 >> 4);
@@ -339,10 +360,18 @@ fn packed_record_len(r: &Rec) -> usize {
         RUN_REC
     } else if same_cx && same_cz {
         BOX_REC
-    } else if (r.x1 - r.x0) <= 63 && (r.z1 - r.z0) <= 63 && (r.y1 - r.y0) <= 15 && r.blk != EXT_MARK {
+    } else if (r.x1 - r.x0) <= 63
+        && (r.z1 - r.z0) <= 63
+        && (r.y1 - r.y0) <= 15
+        && r.blk != EXT_MARK
+        && r.y1 < 64
+    {
+        // The five-byte world box has no spare bit for a y over 63.
         SMALL_BOX_REC
     } else {
-        EXT_REC
+        // The extended world box carries the y high bits in an extra byte; a
+        // line or ribbon (kind != 0) still fits its y0 high bit in the payload.
+        EXT_BOX_REC_V28
     }
 }
 
@@ -397,7 +426,7 @@ fn encodable(r: &Rec) -> bool {
             && x1 <= WORLD_MAX
             && z1 <= WORLD_MAX
             && y0 >= 0
-            && y1 < 64;
+            && y1 < MAX_Y;
     }
     r.x0 >= WORLD_MIN
         && r.z0 >= WORLD_MIN
@@ -409,7 +438,7 @@ fn encodable(r: &Rec) -> bool {
         && r.z1 - r.z0 <= MAX_EXT
         && r.y0 >= 0
         && r.y0 <= r.y1
-        && r.y1 < 64
+        && r.y1 < MAX_Y
 }
 
 #[inline]
@@ -1345,26 +1374,40 @@ impl Edits {
         }
     }
 
+    /// The 7-bit per-record word: shape kind in bits 0..4, y0/y1 high bits.
+    #[inline]
+    fn meta(&self, i: usize) -> u8 {
+        let bit = i * KIND_BITS;
+        let at = bit >> 3;
+        let sh = (bit & 7) as u32;
+        let w = self.kind[at] as u16 | (self.kind[at + 1] as u16) << 8;
+        ((w >> sh) as u8) & ((1 << KIND_BITS) - 1)
+    }
+
     /// Shape kind of record `i` (0 = box, 1 = line, 2..=16 = ribbon thickness).
     #[inline]
     fn shape(&self, i: usize) -> u8 {
-        let bit = i * KIND_BITS;
-        let at = bit >> 3;
-        let sh = (bit & 7) as u32;
-        let w = self.kind[at] as u16 | (self.kind[at + 1] as u16) << 8;
-        ((w >> sh) as u8) & KIND_MASK
+        self.meta(i) & KIND_MASK
     }
 
     #[inline]
-    fn set_shape(&mut self, i: usize, v: u8) {
+    fn set_meta(&mut self, i: usize, m: u8) {
         let bit = i * KIND_BITS;
         let at = bit >> 3;
         let sh = (bit & 7) as u32;
         let w = self.kind[at] as u16 | (self.kind[at + 1] as u16) << 8;
-        let mask = (KIND_MASK as u16) << sh;
-        let w = (w & !mask) | (((v & KIND_MASK) as u16) << sh);
+        let mask = (((1u16 << KIND_BITS) - 1) as u16) << sh;
+        let w = (w & !mask) | ((m as u16) << sh);
         self.kind[at] = w as u8;
         self.kind[at + 1] = (w >> 8) as u8;
+    }
+
+    /// Set only the shape kind, keeping the y high bits in the same word.
+    #[inline]
+    #[allow(dead_code)]
+    fn set_shape(&mut self, i: usize, v: u8) {
+        let m = self.meta(i);
+        self.set_meta(i, (m & !KIND_MASK) | (v & KIND_MASK));
     }
 
     /// Move the packed shapes of records `from..to` to `dst`, matching a
@@ -1421,11 +1464,13 @@ impl Edits {
     fn get_rec(&self, i: usize) -> Rec {
         let a = self.lo[i];
         let b = self.hi[i];
+        let m = self.meta(i);
         let x0 = (a & 0x7FFF) as i32 + WORLD_MIN;
         let z0 = ((a >> 15) & 0x7FFF) as i32 + WORLD_MIN;
-        let y0 = (((a >> 30) & 3) | ((b & 0xF) << 2)) as i32;
+        let y0 = (((a >> 30) & 3) | ((b & 0xF) << 2)) as i32
+            | ((m & Y0_HI != 0) as i32) << 6;
         let blk = (b >> 24) as u8;
-        let shape = self.shape(i);
+        let shape = m & KIND_MASK;
         if shape != 0 {
             let dir = ((b >> 4) & 0xF) as usize;
             let len = (((b >> 8) & 0x7F) as i32) + 2;
@@ -1447,7 +1492,7 @@ impl Edits {
         } else {
             let ex = ((b >> 4) & 0x7F) as i32;
             let ez = ((b >> 11) & 0x7F) as i32;
-            let y1 = ((b >> 18) & 0x3F) as i32;
+            let y1 = ((b >> 18) & 0x3F) as i32 | ((m & Y1_HI != 0) as i32) << 6;
             Rec {
                 x0,
                 z0,
@@ -1482,7 +1527,7 @@ impl Edits {
                 | (((len - 2) as u32 & 0x7F) << 8)
                 | thick
                 | ((r.blk as u32) << 24);
-            self.set_shape(i, r.kind);
+            self.set_meta(i, (r.kind & KIND_MASK) | (((y0 >> 6) as u8 & 1) << 5));
         } else {
             let ex = (r.x1 - r.x0) as u32;
             let ez = (r.z1 - r.z0) as u32;
@@ -1492,7 +1537,10 @@ impl Edits {
                 | ((ez & 0x7F) << 11)
                 | ((y1 & 0x3F) << 18)
                 | ((r.blk as u32) << 24);
-            self.set_shape(i, 0);
+            self.set_meta(
+                i,
+                (((y0 >> 6) as u8 & 1) << 5) | (((y1 >> 6) as u8 & 1) << 6),
+            );
         }
     }
 
@@ -1743,7 +1791,7 @@ impl Edits {
             self.lo.copy_within(pos + 1..n, pos);
             self.hi.copy_within(pos + 1..n, pos);
         }
-        self.set_shape(n - 1, 0);
+        self.set_meta(n - 1, 0);
         self.n = n - 1;
         self.dim_n[dim as usize] -= 1;
     }
@@ -1757,7 +1805,7 @@ impl Edits {
     /// Find the box or line covering a cell. Home chunks are only searched
     /// where a shape of extent at most MAX_EXT could have its start corner.
     fn find_box_idx(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<usize> {
-        if !(0..64).contains(&y) || x < WORLD_MIN || x > WORLD_MAX || z < WORLD_MIN || z > WORLD_MAX {
+        if !(0..MAX_Y).contains(&y) || x < WORLD_MIN || x > WORLD_MAX || z < WORLD_MIN || z > WORLD_MAX {
             return None;
         }
         let cx = x >> 4;
@@ -1827,7 +1875,7 @@ impl Edits {
                     let (fx, fy, fz) = cand[d];
                     let along = d < 2;
                     d += 1;
-                    if !(0..64).contains(&fy) {
+                    if !(0..MAX_Y).contains(&fy) {
                         continue;
                     }
                     let Some(j) = self.find_box_idx(dim, fx, fy, fz) else {
@@ -1911,7 +1959,7 @@ impl Edits {
                             let (dx, dy, dz) = offs[d];
                             d += 1;
                             let (fx, fy, fz) = (r.x0 + dx, r.y0 + dy, r.z0 + dz);
-                            if !(0..64).contains(&fy) {
+                            if !(0..MAX_Y).contains(&fy) {
                                 continue;
                             }
                             let Some(j) = self.find_box_idx(dim, fx, fy, fz) else {
@@ -1944,7 +1992,7 @@ impl Edits {
                                     let nx = cx + dx;
                                     let ny = cy + dy;
                                     let nzc = cz + dz;
-                                    if (0..64).contains(&ny) {
+                                    if (0..MAX_Y).contains(&ny) {
                                         if let Some(j) = self.find_box_idx(dim, nx, ny, nzc) {
                                             if j != idx {
                                                 let o = self.get_rec(j);
@@ -2000,7 +2048,7 @@ impl Edits {
                         let nx = x + dx;
                         let ny = y + dy;
                         let nzc = z + dz;
-                        if (0..64).contains(&ny) {
+                        if (0..MAX_Y).contains(&ny) {
                             if let Some(pos) = self.find_box_idx(dim, nx, ny, nzc) {
                                 let o = self.get_rec(pos);
                                 if o.blk == b {
@@ -2050,7 +2098,7 @@ impl Edits {
             let (dx, dy, dz) = dirs[d];
             d += 1;
             let (nx, ny, nz) = (x + dx, y + dy, z + dz);
-            if !(0..64).contains(&ny) {
+            if !(0..MAX_Y).contains(&ny) {
                 continue;
             }
             let Some(pos) = self.find_box_idx(dim, nx, ny, nz) else {
@@ -2124,7 +2172,7 @@ impl Edits {
         if dim > 2 {
             return false;
         }
-        if !(0..64).contains(&y) {
+        if !(0..MAX_Y).contains(&y) {
             return true;
         }
         if x < WORLD_MIN || x > WORLD_MAX || z < WORLD_MIN || z > WORLD_MAX {
@@ -3250,7 +3298,7 @@ impl Edits {
                     // Which kinds have at least 2 (AIR) / 3 (other) records
                     // wholly in one overlapping y window (0,8,..,48)?
                     let mut w = 0i32;
-                    while w <= 6 {
+                    while w <= MAX_Y / 8 - 2 {
                         let wy = w * 8;
                         let mut seen = [0u8; 32];
                         let mut twice = [0u8; 32];
@@ -3347,7 +3395,7 @@ impl Edits {
                         let (dx, dy, dz) = offs[d];
                         d += 1;
                         let (x0, y0, z0) = (r.x0 + dx, r.y0 + dy, r.z0 + dz);
-                        if y0 < 0 || y0 > 63 || y0 + (r.y1 - r.y0) > 63 {
+                        if y0 < 0 || y0 >= MAX_Y || y0 + (r.y1 - r.y0) >= MAX_Y {
                             continue;
                         }
                         if x0 < WORLD_MIN || x0 > WORLD_MAX || z0 < WORLD_MIN || z0 > WORLD_MAX {
@@ -3576,7 +3624,7 @@ impl Edits {
             o[at] = v as u8;
             o[at + 1] = (v >> 8) as u8;
         };
-        put16(out, 0, V27_MARK);
+        put16(out, 0, V28_MARK);
         let mut dst = 4usize;
         let mut headers = 0u16;
         let mut dim = 0u8;
@@ -3627,7 +3675,9 @@ impl Edits {
                     }
                     let lx = (r.x0 - hcx * 16) as usize;
                     let lz = (r.z0 - hcz * 16) as usize;
-                    let idx = encode(lx, r.y0 as usize, lz);
+                    // The tag always carries y0's low six bits; each form has
+                    // its own spare bit for bit 6.
+                    let idx = encode(lx, (r.y0 & 0x3F) as usize, lz);
                     let same_cx = (r.x0.max(r.x1) >> 4) == hcx;
                     let same_cz = (r.z0.max(r.z1) >> 4) == hcz;
                     if r.kind != 0 {
@@ -3641,6 +3691,7 @@ impl Edits {
                             0
                         };
                         let v = (mark << 28)
+                            | (((r.y0 as u32 >> 6) & 1) << 23)
                             | (thick << 19)
                             | ((r.blk as u32) << 11)
                             | ((len - 2) as u32 & 0x7F) << 4
@@ -3652,19 +3703,24 @@ impl Edits {
                         out[dst + 5] = (v >> 16) as u8;
                         out[dst + 6] = (v >> 24) as u8;
                         dst += EXT_REC;
-                    } else if r.x0 == r.x1 && r.z0 == r.z1 && r.y0 == r.y1 {
+                    } else if r.x0 == r.x1 && r.z0 == r.z1 && r.y0 == r.y1 && r.y0 < 64 {
                         put16(out, dst, idx);
                         out[dst + 2] = r.blk;
                         dst += EDIT_REC;
                     } else if r.y0 == r.y1 && r.z0 == r.z1 && same_cx {
+                        // Runs use the length byte's bit 7 for y0's high bit,
+                        // which also carries a single cell above y=63.
                         put16(out, dst, idx | RUN);
                         out[dst + 2] = r.blk;
-                        out[dst + 3] = (r.x1 - r.x0) as u8;
+                        out[dst + 3] = ((r.x1 - r.x0) as u8 & 0x0F)
+                            | ((((r.y0 as u32) >> 6) as u8 & 1) << 7);
                         dst += RUN_REC;
                     } else if same_cx && same_cz {
                         let hlx = (r.x1 - hcx * 16) as usize;
                         let hlz = (r.z1 - hcz * 16) as usize;
-                        let hi = encode(hlx, r.y1 as usize, hlz);
+                        let hi = encode(hlx, (r.y1 & 0x3F) as usize, hlz)
+                            | ((((r.y0 as u32) >> 6) as u16 & 1) << 14)
+                            | ((((r.y1 as u32) >> 6) as u16 & 1) << 15);
                         put16(out, dst, idx | BOX);
                         out[dst + 2] = r.blk;
                         put16(out, dst + 3, hi);
@@ -3673,6 +3729,7 @@ impl Edits {
                         && (r.z1 - r.z0) <= 63
                         && (r.y1 - r.y0) <= 15
                         && r.blk != EXT_MARK
+                        && r.y1 < 64
                     {
                         // Five-byte world box: extents and height in 16 bits,
                         // the block in the byte before them.
@@ -3689,7 +3746,7 @@ impl Edits {
                         // top y and the block in a u32 payload (marker 0).
                         let v = (r.x1 - r.x0) as u32
                             | (((r.z1 - r.z0) as u32) << 7)
-                            | ((r.y1 as u32) << 14)
+                            | (((r.y1 & 0x3F) as u32) << 14)
                             | ((r.blk as u32) << 20);
                         put16(out, dst, idx | WBOX);
                         out[dst + 2] = EXT_MARK;
@@ -3697,7 +3754,9 @@ impl Edits {
                         out[dst + 4] = (v >> 8) as u8;
                         out[dst + 5] = (v >> 16) as u8;
                         out[dst + 6] = (v >> 24) as u8;
-                        dst += EXT_REC;
+                        out[dst + 7] =
+                            ((((r.y0 as u32) >> 6) & 1) | ((((r.y1 as u32) >> 6) & 1) << 1)) as u8;
+                        dst += EXT_BOX_REC_V28;
                     }
                     records += 1;
                     j += 1;
@@ -3754,10 +3813,12 @@ impl Edits {
             Some(*src.get(at)? as u16 | (*src.get(at + 1)? as u16) << 8)
         };
         let first = get16(0)?;
-        let v27 = first == V27_MARK;
+        // The packed form is v28 only; a v27 marker (0xFFFF) falls through to
+        // the legacy chunk-count read and is refused as too many chunks.
+        let packed = first == V28_MARK;
         let chunks;
         let mut at;
-        if v27 {
+        if packed {
             chunks = get16(2)? as usize;
             at = 4;
         } else {
@@ -3771,7 +3832,7 @@ impl Edits {
         let mut last_key: Option<(u8, i32, i32, i32, i32, i32)> = None;
         while c < chunks {
             let (dim, cx, cz, records, protected);
-            if v27 {
+            if packed {
                 let b0 = *src.get(at)?;
                 let b1 = *src.get(at + 1)?;
                 let b2 = *src.get(at + 2)?;
@@ -3814,25 +3875,29 @@ impl Edits {
                     let lo = tag & !WBOX;
                     let lx = (lo & 15) as i32;
                     let lz = ((lo >> 4) & 15) as i32;
-                    let y0 = ((lo >> 8) & 0x3F) as i32;
+                    let y0_lo = ((lo >> 8) & 0x3F) as i32;
                     let x0 = cx * 16 + lx;
                     let z0 = cz * 16 + lz;
                     let mut ribbon = false;
                     let rec;
-                    if v27 {
+                    if packed {
                         let b = *src.get(at + 2)?;
                         if b == EXT_MARK {
                             let v = (*src.get(at + 3)? as u32)
                                 | ((*src.get(at + 4)? as u32) << 8)
                                 | ((*src.get(at + 5)? as u32) << 16)
                                 | ((*src.get(at + 6)? as u32) << 24);
-                            at += EXT_REC;
                             let mark = v >> 28;
                             if mark == 0 {
+                                // The two y high bits ride a fifth payload byte.
+                                let yhi = *src.get(at + 7)?;
+                                at += EXT_BOX_REC_V28;
                                 let ex = (v & 0x7F) as i32;
                                 let ez = ((v >> 7) & 0x7F) as i32;
-                                let y1 = ((v >> 14) & 0x3F) as i32;
+                                let y1 = ((v >> 14) & 0x3F) as i32
+                                    | (((yhi >> 1) & 1) as i32) << 6;
                                 let blk = ((v >> 20) & 0xFF) as u8;
+                                let y0 = y0_lo | (((yhi & 1) as i32) << 6);
                                 rec = Rec {
                                     x0,
                                     z0,
@@ -3844,9 +3909,13 @@ impl Edits {
                                     kind: 0,
                                 };
                             } else if mark == LINE_MARK || mark == RIBBON_MARK {
+                                at += EXT_REC;
+                                // Payload bit 23 is y0's high bit; bits 24..27
+                                // stay clear. Thickness is 19..22.
+                                let y0 = y0_lo | (((v >> 23) & 1) as i32) << 6;
                                 ribbon = mark == RIBBON_MARK;
                                 let kind = if ribbon {
-                                    if (v & 0x0F80_0000) != 0 {
+                                    if (v & 0x0F00_0000) != 0 {
                                         return None;
                                     }
                                     let t = (((v >> 19) & 0xF) as u8) + 1;
@@ -3855,7 +3924,9 @@ impl Edits {
                                     }
                                     t
                                 } else {
-                                    if (v & 0x0FF8_0000) != 0 {
+                                    // A plain line carries no thickness: bits
+                                    // 19..22 stay clear (23 is y0's high bit).
+                                    if (v & 0x0F78_0000) != 0 {
                                         return None;
                                     }
                                     KIND_LINE
@@ -3892,8 +3963,8 @@ impl Edits {
                                 z0,
                                 x1: x0 + ex,
                                 z1: z0 + ez,
-                                y0,
-                                y1: y0 + h,
+                                y0: y0_lo,
+                                y1: y0_lo + h,
                                 blk: b,
                                 kind: 0,
                             };
@@ -3905,6 +3976,7 @@ impl Edits {
                             | ((*src.get(at + 5)? as u32) << 16);
                         at += WORLD_BOX_REC;
                         let marker = v >> 20;
+                        let y0 = y0_lo;
                         if marker == LINE_MARK || marker == RIBBON_MARK {
                             ribbon = marker == RIBBON_MARK;
                             let kind = if ribbon {
@@ -3985,8 +4057,12 @@ impl Edits {
                         }
                     }
                 } else if tag & RUN != 0 {
-                    let len = 1 + *src.get(at + 3)? as usize;
-                    at += 4;
+                    // The length byte's bit 7 is y0's high bit; a run never
+                    // leaves its chunk, so the extent fits the low nibble.
+                    let lb = *src.get(at + 3)?;
+                    let len = 1 + (lb & 0x0F) as usize;
+                    let yhi = ((lb >> 7) as i32) << 6;
+                    at += RUN_REC;
                     let first = (tag & !RUN) as usize;
                     if first + len > 64 * 256 {
                         return None;
@@ -3994,7 +4070,7 @@ impl Edits {
                     if direct {
                         let x0 = cx * 16 + (first & 15) as i32;
                         let z0 = cz * 16 + ((first >> 4) & 15) as i32;
-                        let y0 = (first >> 8) as i32;
+                        let y0 = (first >> 8) as i32 | yhi;
                         let rec = Rec {
                             x0,
                             z0,
@@ -4025,7 +4101,7 @@ impl Edits {
                             }
                             if let Some(e) = edits.as_deref_mut() {
                                 let b = fix(b);
-                                if !e.record(dim, x, (idx >> 8) as i32, z, b) {
+                                if !e.record(dim, x, (idx >> 8) as i32 | yhi, z, b) {
                                     return None;
                                 }
                             }
@@ -4036,11 +4112,16 @@ impl Edits {
                     let lo = tag & !BOX;
                     let hi = get16(at + 3)?;
                     at += BOX_REC;
-                    if hi >= 64 * 256 {
+                    // The two y high bits sit above the 14-bit cell word.
+                    let cells = hi & 0x3FFF;
+                    if cells >= 64 * 256 {
                         return None;
                     }
+                    let yhi = hi >> 14;
                     let (x0, y0, z0) = decode(lo);
-                    let (x1, y1, z1) = decode(hi);
+                    let (x1, y1, z1) = decode(cells);
+                    let y0 = y0 as i32 | ((yhi & 1) as i32) << 6;
+                    let y1 = y1 as i32 | (((yhi >> 1) & 1) as i32) << 6;
                     if x0 > x1 || y0 > y1 || z0 > z1 {
                         return None;
                     }
@@ -4049,8 +4130,8 @@ impl Edits {
                         z0: cz * 16 + z0 as i32,
                         x1: cx * 16 + x1 as i32,
                         z1: cz * 16 + z1 as i32,
-                        y0: y0 as i32,
-                        y1: y1 as i32,
+                        y0,
+                        y1,
                         blk: b,
                         kind: 0,
                     };
@@ -4143,21 +4224,21 @@ impl Edits {
         mut keep: impl FnMut(u8, i32, i32) -> bool,
     ) -> Option<Pruned> {
         let total = Self::validate_packed(src)?;
-        let v27 = src[0] == V27_MARK as u8 && src[1] == (V27_MARK >> 8) as u8;
-        let hdr = if v27 { CHUNK_REC_V27 } else { CHUNK_REC };
-        let chunks = if v27 {
+        let packed = src[0..2] == V28_MARK.to_le_bytes();
+        let hdr = if packed { CHUNK_REC_V27 } else { CHUNK_REC };
+        let chunks = if packed {
             u16::from_le_bytes([src[2], src[3]]) as usize
         } else {
             u16::from_le_bytes([src[0], src[1]]) as usize
         };
-        let mut src_at = if v27 { 4 } else { 2 };
+        let mut src_at = if packed { 4 } else { 2 };
         let mut dst = src_at;
         let mut out_chunks = 0u16;
         let mut out_records = 0usize;
         let mut c = 0usize;
         while c < chunks {
             let (dim, cx, cz, records, protected);
-            if v27 {
+            if packed {
                 let b0 = src[src_at];
                 let b1 = src[src_at + 1];
                 let b2 = src[src_at + 2];
@@ -4191,14 +4272,14 @@ impl Edits {
                     x0 = cx * 16 + (lo & 15) as i32;
                     z0 = cz * 16 + ((lo >> 4) & 15) as i32;
                     let y0 = ((lo >> 8) & 0x3F) as i32;
-                    if v27 && src[src_at + 2] == EXT_MARK {
-                        rec_len = EXT_REC;
+                    if packed && src[src_at + 2] == EXT_MARK {
                         let v = src[src_at + 3] as u32
                             | ((src[src_at + 4] as u32) << 8)
                             | ((src[src_at + 5] as u32) << 16)
                             | ((src[src_at + 6] as u32) << 24);
                         let marker = v >> 28;
                         if marker == LINE_MARK || marker == RIBBON_MARK {
+                            rec_len = EXT_REC;
                             let (sx, sy, sz) = LINE_DIRS[(v & 0xF) as usize];
                             let n = ((v >> 4) & 0x7F) as i32 + 1;
                             let rec = Rec {
@@ -4221,10 +4302,11 @@ impl Edits {
                             z0 = b.2;
                             z1 = b.3;
                         } else {
+                            rec_len = EXT_BOX_REC_V28;
                             x1 = x0 + (v & 0x7F) as i32;
                             z1 = z0 + ((v >> 7) & 0x7F) as i32;
                         }
-                    } else if v27 {
+                    } else if packed {
                         rec_len = SMALL_BOX_REC;
                         let v = u16::from_le_bytes([src[src_at + 3], src[src_at + 4]]) as u32;
                         x1 = x0 + (v & 0x3F) as i32;
@@ -4264,7 +4346,7 @@ impl Edits {
                     }
                 } else if tag & RUN != 0 {
                     rec_len = RUN_REC;
-                    let n = 1 + src[src_at + 3] as i32;
+                    let n = 1 + (src[src_at + 3] & 0x0F) as i32;
                     x0 = cx * 16 + (tag & 15) as i32;
                     z0 = cz * 16 + ((tag >> 4) & 15) as i32;
                     x1 = x0 + n - 1;
@@ -4308,7 +4390,7 @@ impl Edits {
                 r += 1;
             }
             if kept > 0 || (protected && keep(dim, cx, cz)) {
-                if v27 {
+                if packed {
                     let ux = (cx + 1024) as u32;
                     let uz = (cz + 1024) as u32;
                     src[group_dst] = dim | ((ux as u8 & 0x3F) << 2);
@@ -4332,7 +4414,7 @@ impl Edits {
         if src_at != total {
             return None;
         }
-        if v27 {
+        if packed {
             src[2..4].copy_from_slice(&out_chunks.to_le_bytes());
         } else {
             src[0..2].copy_from_slice(&out_chunks.to_le_bytes());
@@ -4605,24 +4687,27 @@ mod tests {
     fn packed_bytes_matches_the_writer_for_every_record_form() {
         let mut e = Box::new(Edits::new());
         // A single cell (3 B), an x-run (4 B), a box inside one chunk (5 B),
-        // a small world box (5 B) and an extended line (7 B), all in dim 0.
+        // a small world box (5 B), an extended 8-byte world box and an
+        // extended line (7 B), all in dim 0.
         assert!(e.record(0, 1, 1, 1, 1));
         for x in 3..7 {
             assert!(e.record(0, x, 2, 2, 2));
         }
         assert!(e.record_box(0, 9, 3, 9, 11, 5, 11, 3));
         assert!(e.record_box(0, 20, 6, 20, 40, 8, 24, 4));
-        // A diagonal line is a kind record and always 6 B.
+        assert!(e.record_box(0, 20, 70, 20, 40, 72, 24, 6));
+        // A diagonal line is a kind record and always 7 B.
         for i in 0..5 {
             assert!(e.record(1, 2 + i, 10 + i, 20 + i, 5));
         }
-        assert_eq!(e.len(), 5);
+        assert_eq!(e.len(), 6);
         let expected = 4
             + e.header_count() * CHUNK_REC_V27
             + EDIT_REC
             + RUN_REC
             + BOX_REC
             + SMALL_BOX_REC
+            + EXT_BOX_REC_V28
             + EXT_REC;
         assert_eq!(e.packed_bytes(), expected);
         let mut buf = vec![0u8; CARD_MAX];
@@ -4852,7 +4937,7 @@ mod tests {
         assert_eq!(per_chunk, [16, 16, 16, 16, 16]);
         let mut buf = vec![0u8; CARD_MAX];
         let n = e.write_packed(&mut buf);
-        assert_eq!(n, 4 + CHUNK_REC_V27 + EXT_REC);
+        assert_eq!(n, 4 + CHUNK_REC_V27 + EXT_BOX_REC_V28);
         assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
         let mut back = Box::new(Edits::new());
         assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
@@ -5288,8 +5373,8 @@ mod tests {
             b[at + 5] = (v >> 16) as u8;
             b[at + 6] = (v >> 24) as u8;
         };
-        // Spare bits 23..27 must be zero.
-        let mut bit = 23u32;
+        // Spare bits 24..27 must be zero (23 is v28's y0 high bit).
+        let mut bit = 24u32;
         while bit <= 27 {
             let mut bad = buf.clone();
             let v = get(&bad) | (1 << bit);
@@ -5514,6 +5599,11 @@ mod tests {
         assert_eq!(buf[at + 6] >> 4, LINE_MARK as u8);
         let mut bit = 19u32;
         while bit <= 27 {
+            // Bit 23 carries y0's high bit in v28, so it is not spare.
+            if bit == 23 {
+                bit += 1;
+                continue;
+            }
             let mut bad = buf[..n].to_vec();
             bad[at + 3 + (bit / 8) as usize] |= 1u8 << (bit % 8);
             assert_eq!(Edits::validate_packed(&bad), None, "bit {bit}");
@@ -5522,6 +5612,13 @@ mod tests {
             assert_eq!(r.read_packed_direct(&bad, |b| b), None, "bit {bit}");
             bit += 1;
         }
+        // Bit 23 moves y0 above 63 and must round-trip as the high y.
+        let mut hi = buf[..n].to_vec();
+        hi[at + 3 + (23 / 8) as usize] |= 1u8 << (23 % 8);
+        assert_eq!(Edits::validate_packed(&hi), Some(n));
+        let mut r = Box::new(Edits::new());
+        assert_eq!(r.read_packed(&hi, |b| b), Some(n));
+        assert_eq!(r.get(0, 0, 10 + 64, 20), Some(3));
     }
 
     #[test]
@@ -5685,5 +5782,49 @@ mod tests {
         assert!(l.has_room_for(0, 4, 4, 7));
         assert!(l.record(0, 4, 4, 7, 5));
         assert_eq!(l.get(0, 4, 4, 7), Some(5));
+    }
+
+    #[test]
+    fn packed_records_round_trip_above_y_63() {
+        let mut e = Box::new(Edits::new());
+        // A local box straddling y=64: both y high bits ride the box's hi word.
+        assert!(e.record_box(0, 0, 60, 0, 5, 70, 5, 3));
+        // A tall world box over a chunk border: the extended form's extra byte.
+        assert!(e.record_box(0, 10, 100, 10, 40, 120, 40, 4));
+        // A lone cell in the top row: the run form's spare length bit.
+        assert!(e.record(0, 2, 127, 3, 5));
+        // An x-run above y 63: the same bit carries its y0 high bit.
+        for x in 5..10 {
+            assert!(e.record(0, x, 70, 6, 6));
+        }
+        // A diagonal line above y 63: payload bit 23 carries its y0 high bit.
+        for k in 0..8 {
+            assert!(e.record(0, 20 + k, 80 + k, 12 + k, 7));
+        }
+        assert_eq!(e.len(), 5);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        assert_eq!(&buf[..2], &V28_MARK.to_le_bytes());
+        assert_eq!(n, e.packed_bytes(), "{n} vs {}", e.packed_bytes());
+        assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
+        assert_eq!(Edits::validate_packed(&buf[..n - 1]), None);
+        let mut back = Box::new(Edits::new());
+        assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
+        assert_eq!(back.len(), e.len());
+        e.for_each(|d, x, y, z, b| assert_eq!(back.get(d, x, y, z), Some(b)));
+        assert_eq!(back.get(0, 0, 60, 0), Some(3));
+        assert_eq!(back.get(0, 5, 70, 5), Some(3));
+        assert_eq!(back.get(0, 2, 127, 3), Some(5));
+        assert_eq!(back.get(0, 9, 70, 6), Some(6));
+        assert_eq!(back.get(0, 27, 87, 19), Some(7));
+        // The direct reader sees the same cells and record count.
+        let mut fast = Box::new(Edits::new());
+        assert_eq!(fast.read_packed_direct(&buf[..n], |b| b), Some(n));
+        assert_eq!(fast.len(), e.len());
+        e.for_each(|d, x, y, z, b| assert_eq!(fast.get(d, x, y, z), Some(b)));
+        // The v27 marker is not a v27 section any more: refused, not misread.
+        buf[0] = 0xFF;
+        buf[1] = 0xFF;
+        assert_eq!(Edits::validate_packed(&buf[..n]), None);
     }
 }

@@ -30,10 +30,24 @@ use psx_mc::{
 
 /// Payload magic. A new layout bumps VERSION and teaches `layout` where its
 /// sections moved. Since 1.1.0 (VOXS v26) the reader keeps the current format
-/// plus the previous two: v27 reads v26, v25 and v24. v27 changes only the
-/// packed edit section's encoding (edits.rs).
+/// plus the previous two *released* ones: v28 reads v26 and v25, and v27 (an
+/// unreleased in-development format) is not read. v27 rewrote only the packed
+/// edit section's encoding (edits.rs); v28 adds the y high bits for 128-tall
+/// chunks there, with the layout otherwise unchanged.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 27;
+const VERSION: u16 = 28;
+/// Can this build read a payload written as `ver`? The rolling window is the
+/// two released formats below v28 (v26, v25); v27 was in development only and
+/// rewrote the packed edit section, so it is refused rather than half-read.
+const fn readable(ver: u16) -> bool {
+    matches!(ver, 25 | 26 | VERSION)
+}
+/// A pre-v25 demo snapshot. DEMO7 (Greenvale) still embeds a v24 snapshot, and
+/// its recorded input only plays back the same through `legacy`, so that one
+/// version is readable while a demo is loading. Card worlds are not.
+fn demo_snapshot(ver: u16) -> bool {
+    ver == 24 && crate::legacy::loading()
+}
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -184,10 +198,15 @@ pub(crate) const DEMO_TITLE: &str = "VOXIDE DEMO";
 // Version 25 stores the slot inventory and 27-slot chests.
 // Version 26 keeps the v25 layout and adds the sloped-rail block-state palette
 // ids (233..238).
-// Version 27 rewrites the packed edit section (edits.rs): a self-describing
-// marker, 5-byte chunk headers and 5-byte world boxes, so a 20,000-record
-// store fits one 14-block card file. The reader still parses v24..=v26
-// packed sections; older saves go through docs/SAVE-CONVERSION.md.
+// Version 27 (never released) rewrote the packed edit section (edits.rs): a
+// self-describing marker, 5-byte chunk headers and 5-byte world boxes, so a
+// 20,000-record store fits one 14-block card file; a separate PC converter
+// rewrites those saves.
+// Version 28 raises the world to 128 blocks and stores each edit record's
+// seventh y bit in form-specific spare bits (edits.rs): the marker becomes
+// V28_MARK, runs and chunk-local boxes use their high flag bits, and the
+// extended world box grows to 8 bytes. The reader parses v25/v26 legacy
+// packed sections and v28; older saves go through docs/SAVE-CONVERSION.md.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;
@@ -1947,7 +1966,7 @@ fn plan_demo(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn readable_seq(len: usize) -> Option<u32> {
     let buf = unsafe { &BUF[..len] };
-    if len < 6 || buf[..4] != MAGIC || !(24..=VERSION).contains(&get_u16(buf, 4)) {
+    if len < 6 || buf[..4] != MAGIC || !readable(get_u16(buf, 4)) {
         return None;
     }
     let l = layout(get_u16(buf, 4));
@@ -1967,7 +1986,9 @@ pub(crate) fn payload_valid(buf: &[u8]) -> bool {
         return false;
     }
     let ver = get_u16(buf, 4);
-    if !(24..=VERSION).contains(&ver) {
+    // Structure only: a v24 demo snapshot must validate before playback sets
+    // the legacy flag (`load_payload` is what then insists on it).
+    if !readable(ver) && ver != 24 {
         return false;
     }
     let l = layout(ver);
@@ -1989,7 +2010,7 @@ pub(crate) fn prune_payload_in_place(
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(24..=VERSION).contains(&ver) {
+    if !readable(ver) {
         return None;
     }
     let l = layout(ver);
@@ -2041,7 +2062,7 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !(24..=VERSION).contains(&ver) {
+    if !readable(ver) && !demo_snapshot(ver) {
         return None;
     }
     let l = layout(ver);
@@ -2052,7 +2073,7 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
     if !load_versioned(p, buf, l) {
         return None;
     }
-    if ver < 25 && crate::legacy::loading() {
+    if ver < 25 {
         crate::legacy::load_v24(buf);
     }
     crate::mob::set_dragon_slain(buf[7] & 1 != 0);
@@ -2097,17 +2118,15 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
     }
     if len > OFF_FLAGS {
         meta.flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
-        // Pre-v25 creative demo snapshots materialised the whole catalogue
-        // into the old per-kind count pool (FLAG_CREATIVE_INV). The slot
+        // The pre-v25 creative snapshot flag (FLAG_CREATIVE_INV) materialised
+        // the whole catalogue into the old per-kind count pool. The slot
         // inventory cannot hold every kind in 36 slots, and the frozen
-        // LAYOUT<n>.DAT revision now keeps the catalogue fixed anyway, so
-        // clear the legacy materialised flag on migration: old creative
-        // worlds/demos keep their real migrated hotbar/storage stacks and
-        // fall back to the normal virtual creative catalogue.
-        if ver < 25
-            && meta.flags & crate::mode::FLAG_CREATIVE_INV != 0
-            && !crate::legacy::loading()
-        {
+        // LAYOUT<n>.DAT revision keeps the catalogue fixed anyway, so the flag
+        // is cleared on a normal load: worlds keep their migrated hotbar and
+        // storage stacks and fall back to the virtual creative catalogue. A
+        // legacy demo keeps it, because that pool is the state its recorded
+        // input was played against.
+        if !crate::legacy::loading() {
             meta.flags &= !crate::mode::FLAG_CREATIVE_INV;
         }
     }

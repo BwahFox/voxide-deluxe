@@ -1118,6 +1118,11 @@ const PLACE_TEST: bool = false;
 // TEMP capture knob: grow a small field of young/ripe wheat + saplings ahead of
 // spawn (and aim the camera at it) to verify the cross-sprite plant billboards.
 const PLANT_TEST: bool = false;
+// TEMP capture knob: record edits above y 63 at the first gameplay frame so a
+// headless journey can save them and prove the console writer's v28 forms (a
+// box straddling y 64, a box wholly above it, an x-run above 63 and a lone
+// cell in the top row).
+const HIGH_EDIT: bool = false;
 // TEMP capture knob: (on, tab, filter). Stocks a few planks and sticks, then
 // forces the crafting menu open on the given tab with the affordability filter
 // as given, so headless captures can verify the tabbed menu. Use with
@@ -4898,6 +4903,48 @@ pub fn main() {
             }
             #[cfg(feature = "edit-lab")]
             edit_lab::tick(&mut player, frame);
+            // The marker cell (glass in the top row) says whether the block
+            // has landed: on the first frames after the world opens its ring
+            // is still streaming and `set` drops a cell whose chunk is not
+            // resident, so retry until it reads back. Each cell goes through
+            // `record_edit` as well as `set`: only the edit store survives a
+            // save, the live chunk is regenerated. Three records only (one per
+            // packed form): a batch big enough to split the Sprawl's boxes
+            // stalls the frame loop for seconds and can fill the store.
+            if HIGH_EDIT
+                && frame >= 60
+                && world::get(
+                    world_to_block_x(player.x) + 2,
+                    127,
+                    world_to_block_z(player.z) + 2,
+                ) != GLASS
+            {
+                let bx = world_to_block_x(player.x);
+                let bz = world_to_block_z(player.z);
+                let mut put = |x: i32, y: i32, z: i32, b: u8| {
+                    world::set(x, y, z, b);
+                    record_edit(x, y, z, b);
+                };
+                // A single cell at y >= 64: the zero-length-run form.
+                put(bx + 2, 127, bz + 2, GLASS);
+                // A vertical run above y 63: the run form's y0 high bit.
+                put(bx + 4, 100, bz + 2, STONE);
+                put(bx + 4, 101, bz + 2, STONE);
+                put(bx + 4, 102, bz + 2, STONE);
+                // A chunk-local box straddling y 64: the box hi bits.
+                let mut y = 70;
+                while y <= 71 {
+                    let mut x = 6;
+                    while x <= 7 {
+                        put(bx + x, y, bz + 2, COBBLE);
+                        put(bx + x, y, bz + 3, COBBLE);
+                        x += 1;
+                    }
+                    y += 1;
+                }
+                let ok = world::get(bx + 2, 127, bz + 2) == GLASS;
+                tty::println(if ok { "hi-edit landed" } else { "hi-edit retry" });
+            }
             if PLACE_TEST && frame == 5 {
                 // A row of the once-corrupted placeables 5 blocks ahead (+Z).
                 let bx = world_to_block_x(player.x);
@@ -12946,11 +12993,11 @@ struct FaceChunk {
 fn face_fields(f: u32) -> (i32, i32, i32, usize, usize, u8) {
     (
         (f & 15) as i32,
-        ((f >> 4) & 63) as i32,
-        ((f >> 10) & 15) as i32,
-        ((f >> 24) & 15) as usize + 1,
-        ((f >> 28) & 7) as usize + 1,
-        ((f >> 17) & 127) as u8,
+        ((f >> 4) & 127) as i32,
+        ((f >> 11) & 15) as i32,
+        ((f >> 25) & 15) as usize + 1,
+        ((f >> 29) & 7) as usize + 1,
+        ((f >> 18) & 127) as u8,
     )
 }
 
