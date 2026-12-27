@@ -293,7 +293,12 @@ fn decode_to_mesh_scratch(s: usize) {
 static mut MESH_YHI: usize = CHU as usize - 1;
 
 const SEA: i32 = 28; // sea level (block y)
-const CAVE_TOP: i32 = 40; // no cave wander may climb above this
+/// Highest the Alpha shape climbs. The 1.2 spline keeps `CH - 4`: a world that
+/// was saved as Classic must keep generating exactly the terrain it was built
+/// on. Alpha stops at 100, which is as tall as a 20-block draw distance can
+/// present anyway, and the massifs that used to run to 124 now end in table-top
+/// summits instead of towering out of view.
+const SHAPE_TOP: i32 = 100;
 const LAVA_Y: i32 = 9; // cave air below this fills with lava
 const SEED: i32 = 0x5D2C;
 // Extra seed entropy for "NEW WORLD" (title-screen timing); 0 = the classic
@@ -1366,12 +1371,12 @@ fn shape_tiles(t: &mut ShapeTiles, ox: i32, oz: i32) {
         }
         t.cont = tile::<320>(ox, oz, s);
         t.ero = tile::<192>(ox, oz, s + 31);
-        t.hill = tile::<96>(ox, oz, s + 11);
+        t.hill = tile::<128>(ox, oz, s + 11);
         t.aux1 = tile::<40>(ox, oz, s + 91);
         t.aux2 = tile::<24>(ox, oz, s + 97);
         t.ridge = tile::<192>(ox, oz, s + 57);
         t.crest = tile::<64>(ox, oz, s + 83);
-        t.rock = tile::<96>(ox, oz, s + 211);
+        t.rock = tile::<160>(ox, oz, s + 211);
         t.bio = bio;
     } else {
         t.cont = tile::<192>(ox, oz, s);
@@ -1381,7 +1386,7 @@ fn shape_tiles(t: &mut ShapeTiles, ox: i32, oz: i32) {
         t.aux2 = tile::<96>(ox, oz, s + 50);
         t.ridge = tile::<192>(ox, oz, s + 57);
         t.crest = tile::<64>(ox, oz, s + 83);
-        t.rock = tile::<96>(ox, oz, s + 211);
+        t.rock = tile::<160>(ox, oz, s + 211);
         t.bio = [0; 8];
     }
 }
@@ -1412,9 +1417,14 @@ const CAVE_STEPS_MIN: i32 = 72;
 const CAVE_STEPS_VAR: i32 = 64;
 /// Peak half-width in blocks (1..=3); the half-height is half that.
 const CAVE_PEAK: i32 = 2;
-/// y range a wander's mouth may be in.
+/// Lowest a wander's mouth may sit. The top of the range is the mouth column's
+/// own ground less `CAVE_COVER`, so mouths spread through whatever stone the
+/// column actually has: a plain keeps its caves at 5..27 and the inside of a
+/// 90-block mountain gets them at 30..84, which is the whole point.
 const CAVE_Y0: i32 = 5;
-const CAVE_Y1: i32 = 26;
+/// Blocks of the mouth column's ground a wander may never eat into. Three is
+/// what `cave_disc` enforces while carving; six leaves the mouth itself buried.
+const CAVE_COVER: i32 = 6;
 /// Steps carved per gen tick, so a chunk's caves spread over frames.
 const CAVE_BATCH: i32 = 128;
 
@@ -1434,13 +1444,14 @@ static mut CAVE_LZ: i32 = 0;
 static mut CAVE_DIR: u8 = 0; // 0 +x, 1 -x, 2 +z, 3 -z
 static mut CAVE_LEN: i32 = 0;
 static mut CAVE_R: i32 = 0; // the wander's peak half-width
+static mut CAVE_HI: i32 = 0; // highest y this wander may climb to
 
 /// Place wander `i`'s mouth for the chunk at (cx, cz).
 fn cave_begin(cx: i32, cz: i32, i: i32) {
     let seed = seedx() + 0xCA7E;
     let lx;
     let lz;
-    let ly;
+    let hy;
     let dir;
     let len;
     let peak;
@@ -1457,7 +1468,7 @@ fn cave_begin(cx: i32, cz: i32, i: i32) {
         };
         let h = hash2(kx * 4 + kind, kz * 4 + kind * 8 + k, seed);
         let t = h * CWU as i32 / 256;
-        let hy = hash2(kx * 4 + kind, kz * 4 + kind * 8 + k, seed + 0x51);
+        hy = hash2(kx * 4 + kind, kz * 4 + kind * 8 + k, seed + 0x51);
         let (mlx, mlz, mdir) = match edge {
             0 => (t, 0, 2),
             1 => (t, CWU as i32 - 1, 3),
@@ -1467,7 +1478,6 @@ fn cave_begin(cx: i32, cz: i32, i: i32) {
         lx = mlx;
         lz = mlz;
         dir = mdir;
-        ly = CAVE_Y0 + hy * (CAVE_Y1 - CAVE_Y0) / 256;
         len = CAVE_STEPS_MIN + h * CAVE_STEPS_VAR / 256;
         peak = 1 + (h & 1);
     } else {
@@ -1476,21 +1486,26 @@ fn cave_begin(cx: i32, cz: i32, i: i32) {
         let j = i - CAVE_EDGE * 4;
         let h = hash2(cx * 8 + j, cz * 8, seed + 0x77);
         let h2 = hash2(cx * 8 + j, cz * 8, seed + 0x78);
-        let hy = hash2(cx * 8, cz * 8 + j, seed + 0x79);
+        hy = hash2(cx * 8, cz * 8 + j, seed + 0x79);
         lx = 3 + h * 10 / 256;
         lz = 3 + h2 * 10 / 256;
-        ly = CAVE_Y0 + hy * (CAVE_Y1 - CAVE_Y0) / 256;
         dir = (h2 & 3) as u8;
         len = 40 + h * 56 / 256;
         peak = 1;
     }
+    // The mouth column's own surface decides both where the mouth sits and how
+    // high the wander may climb, so a cave is born inside the hill it belongs
+    // to instead of in a fixed y band with the mountain above it solid.
+    let top = unsafe { GEN_H[lz as usize * CWU + lx as usize] } as i32;
+    let hi = (top - CAVE_COVER).max(CAVE_Y0 + 2);
     unsafe {
         CAVE_LX = lx;
-        CAVE_LY = ly;
+        CAVE_LY = CAVE_Y0 + hy * (hi - CAVE_Y0) / 256;
         CAVE_LZ = lz;
         CAVE_DIR = dir;
         CAVE_LEN = len;
         CAVE_R = peak;
+        CAVE_HI = hi;
         CAVE_T = 0;
     }
 }
@@ -1498,7 +1513,7 @@ fn cave_begin(cx: i32, cz: i32, i: i32) {
 /// Carve one vertical cross-section of the tunnel: `hw` blocks either side and
 /// `vh` up and down, corners cut. Stone, dirt and grass become air (lava below
 /// LAVA_Y); water ends the wander. A column keeps two blocks of its own ground:
-/// a wander may climb to y 39, and a hole into the sky is not a cave mouth.
+/// a hole into the sky is not a cave mouth.
 #[inline]
 fn cave_disc(blk: &mut [u8; CHUNK_VOL], lx: i32, ly: i32, lz: i32, dir: u8, hw: i32, vh: i32) -> bool {
     let mut dv = -vh;
@@ -1566,7 +1581,7 @@ fn cave_step(blk: &mut [u8; CHUNK_VOL]) -> bool {
             };
         } else if h < 56 {
             if h & 1 == 0 {
-                if CAVE_LY + 1 < CAVE_TOP {
+                if CAVE_LY + 1 < CAVE_HI {
                     CAVE_LY += 1;
                 }
             } else if CAVE_LY > 2 {
@@ -1724,38 +1739,46 @@ fn shape_alpha(
     let mut h = base + (hill - 128) * amp / 130;
     h += (detail - 128) * amp / 500;
     h += (fine - 128) * amp / 1600;
+    // Mountains and mesas fade in with the coast instead of switching on at a
+    // contour. `base >= SEA` is a per-column test on a smooth field, so the
+    // column just inside the line got the whole ridge (or mesa) and the one
+    // beside it got none: a one-column fin running along every coastline.
+    let land = ((base - (SEA - 10)) * 25).clamp(0, 255);
     // Broad massifs, with a wobble on the crest so they are not domes.
-    if base >= SEA {
-        let r = ridge - 150;
-        if r > 0 {
-            h += r * r / 120 + (crest - 128) * r / 300;
-        }
+    let r = ridge - 150;
+    if r > 0 {
+        h += (r * r / 120 + (crest - 128) * r / 300) * land / 255;
     }
     // Flat-topped rock: the landmark a 20-block fog wall can still show.
-    if base >= SEA - 2 {
-        let o = rock - 176;
-        if o > 0 {
-            h += o * o / 52;
-        }
+    let o = rock - 190;
+    if o > 0 {
+        h += o * o / 52 * land / 255;
     }
-    h.clamp(2, CH - 4)
+    h.clamp(2, SHAPE_TOP)
 }
 
 /// Where exposed rock starts, and where a mountain keeps a snow cap.
-/// Classic keeps 1.2's `SEA + 22` (and snow on it); Alpha shows stone from
-/// `SEA + 34` and only caps the very top.
+/// Classic keeps 1.2's `SEA + 22` (and snow on it). Alpha keeps grass well up
+/// the hills and shows stone only near the tops: at `SEA + 34` whole 70-block
+/// hillsides came out grey, which reads as rubble rather than as a mountain.
 #[inline]
 fn rock_line() -> i32 {
     if crate::mode::alpha() {
-        SEA + 34
+        SEA + 46
     } else {
         SEA + 22
     }
 }
 
+/// Above this a mountain keeps a snow cap even in a warm region.
+///
+/// Alpha tops out at `SHAPE_TOP` (100) and that ceiling is exactly where its
+/// mesas end, so an altitude cap inside the range would white-cap every mesa.
+/// The cap sits above the ceiling and Alpha's snow comes from the cold regions
+/// instead, the way a snow cap belongs to a climate and not to a contour.
 #[inline]
 fn summit_line() -> i32 {
-    SEA + 75
+    SHAPE_TOP + 2
 }
 
 /// Alpha climate for one 8-block cell: `(temperature, humidity)`, with the
@@ -1827,12 +1850,12 @@ pub fn height_at(wx: i32, wz: i32) -> i32 {
         return shape_alpha(
             vnoise::<320>(wx, wz, s),
             vnoise::<192>(wx, wz, s + 31),
-            vnoise::<96>(wx, wz, s + 11),
+            vnoise::<128>(wx, wz, s + 11),
             vnoise::<40>(wx, wz, s + 91),
             vnoise::<24>(wx, wz, s + 97),
             vnoise::<192>(wx, wz, s + 57),
             vnoise::<64>(wx, wz, s + 83),
-            vnoise::<96>(wx, wz, s + 211),
+            vnoise::<160>(wx, wz, s + 211),
         );
     }
     shape_from(
@@ -1849,12 +1872,12 @@ fn height_at_tiled(t: &ShapeTiles, wx: i32, wz: i32) -> i32 {
         return shape_alpha(
             tsample::<320>(&t.cont, wx, wz),
             tsample::<192>(&t.ero, wx, wz),
-            tsample::<96>(&t.hill, wx, wz),
+            tsample::<128>(&t.hill, wx, wz),
             tsample::<40>(&t.aux1, wx, wz),
             tsample::<24>(&t.aux2, wx, wz),
             tsample::<192>(&t.ridge, wx, wz),
             tsample::<64>(&t.crest, wx, wz),
-            tsample::<96>(&t.rock, wx, wz),
+            tsample::<160>(&t.rock, wx, wz),
         );
     }
     shape_from(
