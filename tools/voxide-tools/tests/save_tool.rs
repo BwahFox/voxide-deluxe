@@ -234,12 +234,14 @@ fn inspector_and_vacuum_handle_v25_slot_saves() {
     assert!(!vrep[0].kept_stored);
     assert!(vrep[0].after_records < vrep[0].before_records);
     let new_payload = read_payload(&out, WORLD);
-    assert_eq!(&new_payload[..6], &payload[..6]);
+    assert_eq!(&new_payload[..4], &payload[..4]);
     assert_eq!(&new_payload[HDR..HDR + 116], &payload[HDR..HDR + 116]);
-    assert_eq!(validate_payload(&new_payload).unwrap().0, 25);
+    // Vacuum repacks the section into the v27 form and names the file v27;
+    // v25 and v26 share its payload layout, so only the version word moves.
+    assert_eq!(validate_payload(&new_payload).unwrap().0, 27);
     let reports2 = inspect_card(&out, None).unwrap();
     let st2 = reports2[0].edits.as_ref().unwrap();
-    assert_eq!(st2.version, 25);
+    assert_eq!(st2.version, 27);
     assert_eq!(st2.records, vrep[0].after_records);
 }
 
@@ -257,5 +259,5 @@ fn inspector_and_vacuum_handle_v26_sloped_rail_saves() {
     let (out, vrep) = vacuum_card(&image, None).unwrap();
     assert_eq!(vrep.len(), 1);
     let new_payload = read_payload(&out, WORLD);
-    assert_eq!(validate_payload(&new_payload).unwrap().0, 26);
+    assert_eq!(validate_payload(&new_payload).unwrap().0, 27);
 }
