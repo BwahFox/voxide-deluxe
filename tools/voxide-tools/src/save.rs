@@ -21,7 +21,7 @@ const WORLD_TITLE: &str = "VOXIDE DELUXE";
 const MAGIC: &[u8; 4] = b"VOXS";
 const REGION_MAGIC: &[u8; 4] = b"VOXR";
 const REGION_HDR: usize = 12;
-const MAX_VERSION: u16 = 27;
+const MAX_VERSION: u16 = 28;
 const BLOCK_KINDS: usize = 128;
 const TAMED_CAP: usize = 4;
 const MAX_CHESTS: usize = 24;
@@ -272,8 +272,12 @@ fn read_file(dev: &mut RamCard, name: &str) -> Result<Vec<u8>, String> {
 }
 
 fn write_file(dev: &mut RamCard, name: &str, data: &[u8]) -> Result<(), String> {
+    // Store compressed when the LZSS pass helps, exactly like the console's
+    // save does: a repacked section is not smaller on the card unless the
+    // bytes are squeezed, and the tool has no v2 encoder (the game keeps it).
+    let mut scratch = vec![0u8; data.len()];
     Card::new(CardRef(dev))
-        .write_in_place(name, WORLD_TITLE, data)
+        .write_compressed_in_place(name, WORLD_TITLE, data, &mut scratch)
         .map_err(|e| format!("{name}: write failed: {}", mc_err(e)))
 }
 
@@ -398,7 +402,7 @@ fn add_cell(
     blk: u8,
     line: bool,
 ) -> Result<(), String> {
-    if y < 0 || y >= 64 || !(0..=2).contains(&dim) {
+    if y < 0 || y >= 128 || !(0..=2).contains(&dim) {
         return Err(format!("cell out of range: d{dim} {x},{y},{z}"));
     }
     let key = (dim, x, y, z);
@@ -457,17 +461,34 @@ fn add_box_cells(
 }
 
 fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
-    let validated = crate::edits::Edits::validate_packed(src)
-        .ok_or_else(|| "validate_packed rejected the edit section".to_string())?;
+    // 0xFFFF is the unreleased v27 marker, 0xFFFE the v28 one: v28 adds the y
+    // high bits for the 128-tall chunk and an eighth byte to the extended
+    // world box. The game reader no longer accepts v27, so only the other
+    // forms are validated by it; the converter relies on walking v27 here.
+    // Little-endian first word: 0xFFFE (v28) is bytes FE FF, 0xFFFF (v27)
+    // is FF FF.
+    let v28 = src.len() >= 2 && src[0] == 0xFE && src[1] == 0xFF;
+    let v27_marker = !v28 && src.len() >= 2 && src[0] == 0xFF && src[1] == 0xFF;
+    let validated = if v27_marker {
+        None
+    } else {
+        Some(
+            crate::edits::Edits::validate_packed(src)
+                .ok_or_else(|| "validate_packed rejected the edit section".to_string())?,
+        )
+    };
     let mut parsed = ParsedEdits::default();
-    let v27 = src.len() >= 2 && src[0] == 0xFF && src[1] == 0xFF;
+    let v27 = v28 || v27_marker;
     let (chunks, mut at) = if v27 {
         (get_u16(src, 2).ok_or("short edit section")? as usize, 4usize)
     } else {
         (get_u16(src, 0).ok_or("short edit section")? as usize, 2usize)
     };
     if chunks > CHUNKS {
-        return Err(format!("{chunks} chunk headers (max {CHUNKS})"));
+        return Err(format!(
+            "{chunks} chunk headers (max {CHUNKS}); section starts {:02x?}",
+            &src[..8.min(src.len())]
+        ));
     }
     let mut c = 0usize;
     while c < chunks {
@@ -519,19 +540,31 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
                 // direction, length and thickness. v27 stores the block in
                 // the payload of its 7-byte form.
                 let y0l = ((tag >> 8) & 0x3F) as u32;
+                // v28 packs the two y high bits per form: the eighth payload
+                // byte of an extended box, or payload bit 23 of a line/ribbon.
+                let mut y_hi = 0u32;
                 let (blk, v) = if v27 && blk0 == EXT_MARK {
                     let raw = *src.get(at + 3).ok_or("short world record")? as u32
                         | ((*src.get(at + 4).ok_or("short world record")? as u32) << 8)
                         | ((*src.get(at + 5).ok_or("short world record")? as u32) << 16)
                         | ((*src.get(at + 6).ok_or("short world record")? as u32) << 24);
-                    at += EXT_REC;
                     let mark = raw >> 28;
                     if mark == 0 {
+                        if v28 {
+                            y_hi = *src.get(at + 7).ok_or("short world record")? as u32;
+                            at += EXT_REC + 1;
+                        } else {
+                            at += EXT_REC;
+                        }
                         (
                             (raw >> 20) as u8,
                             (raw & 0x7F) | (((raw >> 7) & 0x7F) << 7) | (((raw >> 14) & 0x3F) << 14),
                         )
                     } else if mark == LINE_MARK || mark == RIBBON_MARK {
+                        at += EXT_REC;
+                        if v28 {
+                            y_hi = (raw >> 23) & 1;
+                        }
                         (
                             (raw >> 11) as u8,
                             (mark << 20)
@@ -560,13 +593,15 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
                 };
                 let lx = (tag & 15) as i32;
                 let lz = ((tag >> 4) & 15) as i32;
-                let y0 = ((tag >> 8) & 0x3F) as i32;
+                let y0 = ((tag >> 8) & 0x3F) as i32 | ((y_hi & 1) as i32) << 6;
                 let x0 = cx * 16 + lx;
                 let z0 = cz * 16 + lz;
                 let marker = v >> 20;
                 if marker == LINE_MARK || marker == RIBBON_MARK {
                     let ribbon = marker == RIBBON_MARK;
                     let kind = if ribbon {
+                        // Bit 7 still carries the thickness; v28's higher y0
+                        // bit lives in payload bit 23, so bits 11..15 clear.
                         if v & 0x00F800 != 0 {
                             return Err("ribbon spare bits set".to_string());
                         }
@@ -588,7 +623,7 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
                     let len = ((v & 0x7F) as i32) + 2;
                     let (sx, sy, sz) = LINE_DIRS[dir];
                     let y1 = y0 + sy * (len - 1);
-                    if y1 < 0 || y1 >= 64 {
+                    if y1 < 0 || y1 >= 128 {
                         return Err("line leaves height range".to_string());
                     }
                     count_record(
@@ -632,7 +667,7 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
                 } else if marker == 0 {
                     let ex = (v & 0x7F) as i32;
                     let ez = ((v >> 7) & 0x7F) as i32;
-                    let y1 = ((v >> 14) & 0x3F) as i32;
+                    let y1 = ((v >> 14) & 0x3F) as i32 | ((y_hi >> 1) as i32) << 6;
                     if y1 < y0 {
                         return Err("world box ends above its start".to_string());
                     }
@@ -642,7 +677,9 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
                     return Err(format!("unknown world-record marker 0x{marker:X}"));
                 }
             } else if tag & RUN != 0 {
-                let len = 1 + *src.get(at + 3).ok_or("short run record")? as usize;
+                let lb = *src.get(at + 3).ok_or("short run record")?;
+                let len = 1 + (lb & 0x0F) as usize;
+                let yhi = if v28 { ((lb >> 7) as i32) << 6 } else { 0 };
                 let first = (tag & !RUN) as usize;
                 at += 4;
                 count_record(&mut parsed, dim, blk0, RecordKind::Run, &mut chunk_records);
@@ -650,15 +687,21 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
                 let end = first + len;
                 while idx < end {
                     let (lx, y, lz) = decode_cell(idx as u16);
-                    add_cell(&mut parsed, dim, cx * 16 + lx as i32, y as i32, cz * 16 + lz as i32, blk0, false)?;
+                    add_cell(&mut parsed, dim, cx * 16 + lx as i32, y as i32 | yhi, cz * 16 + lz as i32, blk0, false)?;
                     idx += 1;
                 }
             } else if tag & BOX != 0 {
                 let lo = tag & !BOX;
                 let hi = get_u16(src, at + 3).ok_or("short local box")?;
                 at += 5;
+                // v28 puts the two y high bits above the 14-bit cell word.
+                let cells = if v28 { hi & 0x3FFF } else { hi };
                 let (x0l, y0, z0l) = decode_cell(lo);
-                let (x1l, y1, z1l) = decode_cell(hi);
+                let (x1l, mut y1, z1l) = decode_cell(cells);
+                if v28 {
+                    y1 |= ((hi >> 15) & 1) as usize * 64;
+                }
+                let y0 = y0 | ((hi >> 14) as usize & 1) * 64;
                 if x0l > x1l || y0 > y1 || z0l > z1l {
                     return Err("reversed local box".to_string());
                 }
@@ -688,13 +731,17 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
         }
         c += 1;
     }
-    if at != validated {
-        return Err(format!(
-            "walk consumed {at} bytes but validator expected {validated}"
-        ));
+    if let Some(validated) = validated {
+        if at != validated {
+            return Err(format!(
+                "walk consumed {at} bytes but validator expected {validated}"
+            ));
+        }
+        parsed.stats.edit_bytes = validated;
+    } else {
+        parsed.stats.edit_bytes = at;
     }
-    parsed.stats.edit_bytes = validated;
-    Ok((parsed, validated))
+    Ok((parsed, at))
 }
 
 fn parse_region(payload: &[u8], file: u8) -> Result<(ParsedEdits, usize), String> {
@@ -1269,8 +1316,8 @@ fn encode_packed(parsed: &ParsedEdits, boxes: &[OutBox]) -> Result<Vec<u8>, Stri
     if headers > CHUNKS {
         return Err(format!("repack needs {headers} headers (max {CHUNKS})"));
     }
-    // v27: marker word, header count, 5-byte chunk headers.
-    let mut out = vec![0xFFu8, 0xFFu8, 0, 0];
+    // v28: marker word, header count, 5-byte chunk headers.
+    let mut out = vec![0xFEu8, 0xFFu8, 0, 0];
     out[2..4].copy_from_slice(&(headers as u16).to_le_bytes());
     for ((dim, hcx, hcz), recs) in &groups {
         let mut count = recs.len() as u16;
@@ -1331,22 +1378,37 @@ fn encode_box(
     if lx > 15 || lz > 15 {
         return Err("box start outside its home chunk".to_string());
     }
+    if b.y0 < 0 || b.y1 < b.y0 || b.y1 >= 128 {
+        return Err(format!("box y {}..{} outside 0..128", b.y0, b.y1));
+    }
     let y0 = b.y0 as usize;
-    let idx = cell_idx(lx, y0, lz);
+    let hi_bit = ((y0 >> 6) & 1) as u16;
+    // The tag's y field is six bits; bit 6 rides each form's own flag.
+    let idx = cell_idx(lx, y0 & 0x3F, lz);
     let same_cx = (b.x1 >> 4) == hcx;
     let same_cz = (b.z1 >> 4) == hcz;
     if b.x0 == b.x1 && b.y0 == b.y1 && b.z0 == b.z1 {
-        out.extend_from_slice(&idx.to_le_bytes());
-        out.push(b.blk);
+        if y0 < 64 {
+            out.extend_from_slice(&idx.to_le_bytes());
+            out.push(b.blk);
+        } else {
+            // A lone cell above y 63 has no room in the 3-byte tag, so it uses
+            // the run form's spare length bit.
+            out.extend_from_slice(&(idx | RUN).to_le_bytes());
+            out.push(b.blk);
+            out.push(0x80);
+        }
     } else if b.y0 == b.y1 && b.z0 == b.z1 && same_cx {
         let ext = (b.x1 - b.x0) as u8;
         out.extend_from_slice(&(idx | RUN).to_le_bytes());
         out.push(b.blk);
-        out.push(ext);
+        out.push(ext | (hi_bit as u8) << 7);
     } else if same_cx && same_cz {
         let hlx = (b.x1 - hcx * 16) as usize;
         let hlz = (b.z1 - hcz * 16) as usize;
-        let hi = cell_idx(hlx, b.y1 as usize, hlz);
+        let hi = cell_idx(hlx, b.y1 as usize & 0x3F, hlz)
+            | hi_bit << 14
+            | ((((b.y1 >> 6) & 1) as u16) << 15);
         out.extend_from_slice(&(idx | BOX).to_le_bytes());
         out.push(b.blk);
         out.extend_from_slice(&hi.to_le_bytes());
@@ -1354,6 +1416,7 @@ fn encode_box(
         && (b.z1 - b.z0) <= 63
         && (b.y1 - b.y0) <= 15
         && b.blk != EXT_MARK
+        && b.y1 < 64
     {
         // Five-byte world box: extents and height, block in its own byte.
         let v = (b.x1 - b.x0) as u32
@@ -1367,16 +1430,19 @@ fn encode_box(
         let ex = (b.x1 - b.x0) as u32;
         let ez = (b.z1 - b.z0) as u32;
         let y1 = b.y1 as u32;
-        if ex > MAX_EXT as u32 || ez > MAX_EXT as u32 || y1 > 63 {
+        if ex > MAX_EXT as u32 || ez > MAX_EXT as u32 {
             return Err("box out of encoding range".to_string());
         }
-        let v = ex | (ez << 7) | (y1 << 14) | ((b.blk as u32) << 20);
+        let v = ex | (ez << 7) | ((y1 & 0x3F) << 14) | ((b.blk as u32) << 20);
         out.extend_from_slice(&(idx | WBOX).to_le_bytes());
         out.push(EXT_MARK);
         out.push(v as u8);
         out.push((v >> 8) as u8);
         out.push((v >> 16) as u8);
         out.push((v >> 24) as u8);
+        out.push(
+            ((((b.y0 as u32) >> 6) & 1) | (((b.y1 as u32) >> 6) & 1) << 1) as u8,
+        );
     }
     Ok(())
 }
@@ -1393,7 +1459,10 @@ fn encode_line(
     if lx > 15 || lz > 15 {
         return Err("line start outside its home chunk".to_string());
     }
-    let idx = cell_idx(lx, l.y0 as usize, lz);
+    if l.y0 < 0 || l.y0 >= 128 {
+        return Err(format!("line y {} outside 0..128", l.y0));
+    }
+    let idx = cell_idx(lx, l.y0 as usize & 0x3F, lz);
     let mark = if l.kind >= 2 { RIBBON_MARK } else { LINE_MARK };
     let thick = if l.kind >= 2 {
         (l.kind as u32 - 1) & 0xF
@@ -1401,6 +1470,7 @@ fn encode_line(
         0
     };
     let v = (mark << 28)
+        | ((((l.y0 as u32) >> 6) & 1) << 23)
         | (thick << 19)
         | ((l.blk as u32) << 11)
         | (((l.len - 2) as u32 & 0x7F) << 4)
@@ -1414,7 +1484,7 @@ fn encode_line(
     Ok(())
 }
 
-fn repack(parsed: &ParsedEdits) -> Result<Option<Vec<u8>>, String> {
+fn repack(parsed: &ParsedEdits, force: bool) -> Result<Option<Vec<u8>>, String> {
     // Collect non-line cells per (dimension, block).
     let mut groups: BTreeMap<(u8, u8), BTreeSet<(i32, i32, i32)>> = BTreeMap::new();
     for (&(dim, x, y, z), &blk) in &parsed.cells {
@@ -1443,7 +1513,7 @@ fn repack(parsed: &ParsedEdits) -> Result<Option<Vec<u8>>, String> {
         }
     }
     let new_records = encode_record_count(parsed, &boxes);
-    if new_records >= parsed.stats.records {
+    if !force && new_records >= parsed.stats.records {
         return Ok(None);
     }
     let bytes = encode_packed(parsed, &boxes)?;
@@ -1481,14 +1551,25 @@ fn replace_main_edits(
     Ok(out)
 }
 
-fn vacuum_file(dev: &mut RamCard, name: &str, blocks: u16) -> Result<Option<VacuumReport>, String> {
+fn vacuum_file(
+    dev: &mut RamCard,
+    name: &str,
+    blocks: u16,
+    force: bool,
+) -> Result<Option<VacuumReport>, String> {
     let payload = read_file(dev, name)?;
     if &payload[..4.min(payload.len())] == MAGIC {
         let version = get_u16(&payload, 4).ok_or("short version")?;
+        // The converter only rewrites the unreleased v27 layout; its caller
+        // has already checked the version, but a world file can be named by
+        // hand too.
+        if force && version != 27 {
+            return Ok(None);
+        }
         let l = layout(version)?;
         let at = edits_offset(&payload, &l).ok_or("malformed chest/furnace section")?;
         let (parsed, old_len) = parse_packed(&payload[at..])?;
-        let new_edits = match repack(&parsed)? {
+        let new_edits = match repack(&parsed, force)? {
             Some(b) => b,
             None => {
                 return Ok(Some(VacuumReport {
@@ -1513,11 +1594,11 @@ fn vacuum_file(dev: &mut RamCard, name: &str, blocks: u16) -> Result<Option<Vacu
             &new_edits,
             new_parsed.stats.records,
         )?;
-        // The repacked section is the self-describing v27 form. v25/v26 share
-        // the v27 payload layout, so name the file v27; v24 keeps its version
-        // because its chest records are laid out differently.
-        if (25..27).contains(&version) {
-            put_u16(&mut new_payload, 4, 27);
+        // The repacked section is the self-describing v28 form. v25/v26 have
+        // the v27/v28 payload layout, so name them v28; a v24 file keeps its
+        // version because its chest records are laid out differently.
+        if (25..28).contains(&version) {
+            put_u16(&mut new_payload, 4, 28);
         }
         let want_blocks = (new_payload.len() + 16 + 8191) / 8192;
         let _ = blocks;
@@ -1538,9 +1619,14 @@ fn vacuum_file(dev: &mut RamCard, name: &str, blocks: u16) -> Result<Option<Vacu
         }))
     } else if payload.len() >= REGION_HDR && &payload[..4] == REGION_MAGIC {
         let file = payload[4];
+        if force
+            && payload[REGION_HDR..REGION_HDR + 2] != [0xFF, 0xFF]
+        {
+            return Ok(None);
+        }
         let (parsed, old_total) = parse_region(&payload, file)?;
         let old_len = old_total - REGION_HDR;
-        let new_edits = match repack(&parsed)? {
+        let new_edits = match repack(&parsed, force)? {
             Some(b) => b,
             None => {
                 return Ok(Some(VacuumReport {
@@ -1590,6 +1676,25 @@ pub fn vacuum_card(
     image: &[u8],
     filter: Option<&str>,
 ) -> Result<(Vec<u8>, Vec<VacuumReport>), String> {
+    rewrite_card(image, filter, false)
+}
+
+/// Rewrite the unreleased v27 layout to v28, keeping every world's edits.
+/// Unlike the vacuum, this always re-encodes (records may grow or shrink) and
+/// only touches files whose section still carries the v27 marker, so a card
+/// can be converted and then loaded by a build that no longer reads v27.
+pub fn convert_card(
+    image: &[u8],
+    filter: Option<&str>,
+) -> Result<(Vec<u8>, Vec<VacuumReport>), String> {
+    rewrite_card(image, filter, true)
+}
+
+fn rewrite_card(
+    image: &[u8],
+    filter: Option<&str>,
+    force: bool,
+) -> Result<(Vec<u8>, Vec<VacuumReport>), String> {
     if image.len() != CARD_SIZE {
         return Err(format!(
             "card image is {} bytes; expected {CARD_SIZE}",
@@ -1622,7 +1727,7 @@ pub fn vacuum_card(
     let mut seen = HashSet::new();
     for (name, blocks, split) in &targets {
         if seen.insert(name.clone()) {
-            if let Some(r) = vacuum_file(&mut dev, name, *blocks)? {
+            if let Some(r) = vacuum_file(&mut dev, name, *blocks, force)? {
                 reports.push(r);
             }
         }
@@ -1635,7 +1740,7 @@ pub fn vacuum_card(
                 let rname = REGION_NAMES[file][slot as usize - 1];
                 if seen.insert(rname.to_string()) {
                     let blocks = list_region_blocks(&mut dev, rname);
-                    if let Some(r) = vacuum_file(&mut dev, rname, blocks)? {
+                    if let Some(r) = vacuum_file(&mut dev, rname, blocks, force)? {
                         reports.push(r);
                     }
                 }

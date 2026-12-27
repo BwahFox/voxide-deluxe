@@ -77,7 +77,7 @@ mod torchlight {
     pub fn column_changed(_: i32, _: i32, _: i32, _: i32) {}
 }
 mod rle {
-    pub fn rset_mask(_: usize, _: usize, _: u64, _: u8) -> bool {
+    pub fn rset_mask(_: usize, _: usize, _: i32, _: u32, _: u8) -> bool {
         unsafe { super::CELL = super::AIR; }
         true
     }
