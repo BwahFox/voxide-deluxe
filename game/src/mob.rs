@@ -273,8 +273,16 @@ const BREED_COOLDOWN: u16 = secs(300) as u16;
 const TAMED_WOLF_HEALTH: i16 = 40;
 /// Arrows vanish after 1.5 s in flight.
 const ARROW_LIFE: u16 = ms(1500) as u16;
-/// Idle voices: each mob mutters every ~7 s.
-const VOICE_PERIOD: usize = ms(7133) as usize;
+/// Idle voices: each mob mutters every ~15 s, and only when the player is
+/// close enough to make out which animal it came from (Manhattan blocks, the
+/// same measure the rest of the mob code uses).
+const VOICE_PERIOD: usize = ms(15_000) as usize;
+/// How far (blocks, summed over x and z) a mob's idle voice carries. At 14 a
+/// whole farm chattered at you from across the field.
+const VOICE_RANGE: i32 = 7;
+/// At most one idle voice every 2 s, however many animals are in earshot, so
+/// walking into a pen does not start a chorus.
+const VOICE_GAP: u16 = ms(2000) as u16;
 /// Undead in daylight lose 1 hp every second.
 const SUN_BURN_PERIOD: u16 = secs(1) as u16; // burning: 1 hp a second (Damage#Burning)
 const FUSE_MAX: u16 = java_ticks(30) as u16; // Java's 30-game-tick (1.5 s) sapper fuse
@@ -1041,6 +1049,9 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
 
     unsafe {
         BURN_TICK = BURN_TICK.wrapping_add(1);
+        if VOICE_HOLD > 0 {
+            VOICE_HOLD -= 1;
+        }
         let t = PACK_TGT;
         if t < CAP && !MOBS[t].alive {
             PACK_TGT = CAP;
@@ -1054,23 +1065,54 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
     while i < CAP {
         if unsafe { MOBS[i].alive } {
             step_mob(i, px, py, pz, night);
-            // Idle voices: each slot mutters on its own ~7s cycle (offset per
-            // slot so the field never speaks in chorus), volume falling with
-            // distance, silent out of earshot.
-            if (unsafe { BURN_TICK } as usize).wrapping_add(i * 134) % VOICE_PERIOD == 0 {
+            // Idle voices: each slot mutters on its own ~15 s cycle (offset per
+            // slot so the field never speaks in chorus), only when the player
+            // is within reach, and never more than one every couple of seconds.
+            if (unsafe { BURN_TICK } as usize).wrapping_add(i * 134) % VOICE_PERIOD == 0
+                && unsafe { VOICE_HOLD } == 0
+            {
                 let (mx, mz, kind) = unsafe { (MOBS[i].x, MOBS[i].z, MOBS[i].kind) };
                 let d = ((mx - px).abs() + (mz - pz).abs()) / 64;
-                if d < 14 {
-                    match kind {
-                        PIG => crate::sfx::pig(d),
-                        COW => crate::sfx::cow(d),
-                        SHEEP => crate::sfx::sheep(d),
-                        CHICKEN => crate::sfx::chicken(d),
-                        ZOMBIE => crate::sfx::zombie(d),
-                        SKELETON => crate::sfx::skeleton(d),
-                        WOLF => crate::sfx::wolf(d),
-                        SPIDER => crate::sfx::spider(d),
-                        _ => {}
+                if d < VOICE_RANGE {
+                    let voiced = match kind {
+                        PIG => {
+                            crate::sfx::pig(d);
+                            true
+                        }
+                        COW => {
+                            crate::sfx::cow(d);
+                            true
+                        }
+                        SHEEP => {
+                            crate::sfx::sheep(d);
+                            true
+                        }
+                        CHICKEN => {
+                            crate::sfx::chicken(d);
+                            true
+                        }
+                        ZOMBIE => {
+                            crate::sfx::zombie(d);
+                            true
+                        }
+                        SKELETON => {
+                            crate::sfx::skeleton(d);
+                            true
+                        }
+                        WOLF => {
+                            crate::sfx::wolf(d);
+                            true
+                        }
+                        SPIDER => {
+                            crate::sfx::spider(d);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if voiced {
+                        unsafe {
+                            VOICE_HOLD = VOICE_GAP;
+                        }
                     }
                 }
             }
@@ -1239,6 +1281,8 @@ pub fn feed(t: usize, item: u8) -> bool {
 }
 
 static mut BURN_TICK: u16 = 0;
+/// Ticks left before another mob may give an idle voice (see `VOICE_GAP`).
+static mut VOICE_HOLD: u16 = 0;
 
 /// Zombies and skeletons caught in open daylight catch fire and burn down,
 /// like Java. ponytail: "exposed" = at/above the surface column (ignores
@@ -2825,6 +2869,7 @@ pub fn clear() {
         KICK_X = [0; CAP];
         KICK_Z = [0; CAP];
         DRAGON_SLAIN = false;
+        VOICE_HOLD = 0;
     }
 }
 
@@ -2849,6 +2894,7 @@ pub fn reset_session() {
         LURE = 0;
         SPAWN_MONSTER = false;
         BURN_TICK = 0;
+        VOICE_HOLD = 0;
         RAINING = false;
     }
 }

@@ -34,7 +34,7 @@ nothing behind. Every static in the game was read; this is the list.
 | Weather lightning sub-step, rain-probe seed/wetness | weather.rs | `weather::reset` (`SUB`, `RAIN_SEED`, `RAIN_WET`) |
 | Mobs, arrows, knockback, dragon slain | mob.rs | `mob::reset_session` (`clear`, `reset`) |
 | Wolves parked in other dimensions | mob.rs | `mob::reset_session` (was not cleared by `clear`) |
-| Pack target, line-of-sight cache, hazard damage, spawn timer, generator, XP drops, death list, lure, spawn alternation, burn tick, rain flag | mob.rs | `mob::reset_session` |
+| Pack target, line-of-sight cache, hazard damage, spawn timer, generator, XP drops, death list, lure, spawn alternation, burn tick, idle-voice cooldown, rain flag | mob.rs | `mob::reset_session` |
 | Primed TNT, pending TNT, kick | tnt.rs | `tnt::reset_session` (`reset`) |
 | Bow draw state and held pull | bow.rs | `bow::reset` |
 | Redstone worked counter | redstone.rs | `redstone::reset` |
