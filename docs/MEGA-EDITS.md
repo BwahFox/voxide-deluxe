@@ -379,6 +379,32 @@ Two things this does **not** do yet:
   fix is a `write_compressed_in_place` in the SDK next to `write_in_place`
   (`write_in_place_inner` is private today).
 
+### End to end: the game itself wrote the Sprawl at 3 blocks
+
+The patch above was applied to `.psoxide/sdk/crates/psx-mc` and `save::plan`
+flipped to `write_compressed_in_place_with`, with `PACK_TABLES` as a 16 KiB
+static. Then a card holding the Sprawl **verbatim at 13 blocks** was booted on
+that disc and driven by pad pulses (PLAY GAME, one DOWN, OPEN, START, 4x
+DOWN, SAVE WORLD):
+
+| | before | after |
+| --- | ---: | ---: |
+| blocks on the card | 13 | **3** |
+| payload | 99,843 B | 99,813 B |
+| records | 19,681 | 19,675 |
+
+`save-inspect` reads the new file back through the SDK decoder — 3 blocks,
+99,813 B, a valid v27 header and edit section — so the chain finder's stream is
+what the shipping reader accepts. The six-record difference is the save's own
+coalescing pass (6 chunk-local boxes folded into larger ones), not the codec.
+
+The save's synchronous part is two no-poll spans in the route log, **0.453 s**
+(pack and encode) and **0.239 s** (the rest of the plan), after which the card
+frames pace as usual; the SDK scan would have spent ~3.5 s on the encode of
+this payload alone. The 13-block read before the save was a 7.6 s no-poll span on
+the load screen. Nothing was lost: the card had 2 free blocks and the in-place
+write needed none.
+
 ### The encoder's finder is the real blocker, and it has a measured fix
 
 The SDK encoder's match search is a linear scan of the whole 4 KB window at
