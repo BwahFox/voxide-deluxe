@@ -106,8 +106,9 @@ marker word, then the header count) and packs tighter:
 five-byte world boxes fits a **14-block** card file beside the one-block
 settings file (14 blocks hold 114,432 B; the non-edit sections take 6,178 B).
 `SAVE_CHUNKS` rises to 1,280 headers (a 640x640-block square). `BUF` and `JOB`
-grow to `MAX_PAYLOAD = 112,582 B`, about +163 KB of `.bss`; the render trades
-banked 382,648 B, so it fits.
+grow to `MAX_PAYLOAD = 112,582 B`, about +163 KB of `.bss` over 1.1.3; the render
+trades banked 382,648 B, so it fits. `BUF` later grows to 114,416 B so a recorded
+demo can use the whole card (`JOB` follows it to 133,012 B, +3,886 B).
 
 What changed is how that budget is spent. `card_representable()` used to require
 `n <= 4096`, which threw away most of the budget whenever the records were
@@ -993,8 +994,11 @@ cart) cost a further 2,992 B (46,776 B free). Keeping the hotbar and the bars
 above it built once per change instead of every frame then paid 2,544 B back:
 the shipping build then measured 49,320 B free. Naming tools by their material
 (a table of sixteen names, 224 B) settles it at **49,096 B** free with
-**47,208 B** of boot-overlay headroom, which is the `PGO_RAM_FLOOR` the Makefile
-carries.
+**47,208 B** of boot-overlay headroom. The 1.2.0 frame-cost ports fold in next
+(about even on RAM), then the whole-card demo scratch (3,886 B) and the cave
+wanderer (400 B): the shipping link lands at **47,272 B** free with **45,384 B**
+of boot-overlay headroom, and the lockstep variant the `PGO_RAM_FLOOR` is taken
+from measures 48,232 B, which is the value the Makefile carries.
 
 The wide-but-mechanical part was exactly that: every column mask, light tier,
 sky/pick/mob loop and the meshers now walk 128 planes. Two spots caught array

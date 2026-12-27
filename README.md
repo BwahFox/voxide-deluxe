@@ -37,8 +37,11 @@ store is. Cards written by a v27 development build convert once with
 
 The world is chunked and streamed. Chunks are 16x16x128 and recentre on the
 player as you walk, so it never runs out. Terrain comes from seeded fixed-point
-noise, which gives biomes, caves, ore banded by depth, lava pockets and a sea
-level, with trees scattered on top of that.
+noise, which gives biomes, ore banded by depth, lava pockets and a sea level,
+with trees scattered on top of that. Caves are carved afterwards by wanders:
+seeded mouths walk about a hundred blocks with a swelling middle, only eating
+stone, dirt and grass, meeting water ends them, and what they carve below y 9
+is lava.
 
 From there it is most of the survival loop: mining and placing, crafting,
 furnace smelting, hunger and health, farming, fluids that flow, fire that
@@ -491,7 +494,7 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
-**1.2.0**: the tall-world release. Chunks are 16x16x128 everywhere (generator, mesher, light, RLE, edit store, save), and the edit store holds 20,000 records across 2,560 home chunks instead of 4,096 across 256, so big builds are no longer trimmed by the budget; VOXS v28 packs the taller records into at most 14 of the card's 15 data blocks, reads v25/v26 and refuses the unreleased v27 (use `save-convert`), and world saves and demos carry a v2 payload codec that never costs a block. The title screen shows the skybox at a random time of day at a steady 60 fps instead of running a world, every bespoke screen wears the pause menu's panel and prompts, the memory card manager lists each world by its own name and file number (`WORLD 01`), signs face a way and paint their words on the board, rails and carts are drawn as rails and carts, a stack carried when a screen closes returns to its slot instead of vanishing, and the hotbar and bars are built once per change instead of every frame. Shipping link leaves 49,096 B free RAM with 47,208 B boot headroom.
+**1.2.0**: the tall-world release. Chunks are 16x16x128 everywhere (generator, mesher, light, RLE, edit store, save), and the edit store holds 20,000 records across 2,560 home chunks instead of 4,096 across 256, so big builds are no longer trimmed by the budget; VOXS v28 packs the taller records into at most 14 of the card's 15 data blocks, reads v25/v26 and refuses the unreleased v27 (use `save-convert`), and world saves and demos carry a v2 payload codec that never costs a block. The title screen shows the skybox at a random time of day at a steady 60 fps instead of running a world, every bespoke screen wears the pause menu's panel and prompts, the memory card manager lists each world by its own name and file number (`WORLD 01`), signs face a way and paint their words on the board, rails and carts are drawn as rails and carts, a stack carried when a screen closes returns to its slot instead of vanishing, caves are Alpha-style wanders instead of a noise band (tunnels that wind, turn and dead-end, with ore veins showing in the walls), demos may use the whole card (up to 14 blocks), and the hotbar and bars are built once per change instead of every frame. Shipping link leaves 47,272 B free RAM with 45,384 B boot headroom.
 
 **1.1.3**: furnace fuel is visible and removable (the fuel slot shows its item and smelts left; Cross takes it back, Square takes half; fuel kind is kept in the existing furnace pad byte, read as coal in older saves), smelting is 5 s an item again, Square places one item into an empty chest/furnace slot and the prompt says `PLACE/ONE`, chests store double stacks (up to 127 items per slot) and up to 24 chests can stand in a world (about 3x the old total chest capacity with the same VOXS v26 record layout), Triangle quick move tops up chest double stacks to 127 and fills a furnace input/fuel slot (or moves fuel back to the pack), placed furnaces use the furnace hotbar art on their side faces, a full movement-stick throw reaches D-pad sprint speed (outer saturation at 100 counts), and demo recording skips all simulation/streaming on pause frames and no longer latches Circle/Cross/Square pause-close tails out of gameplay only on the recording pass, so pausing during a take no longer desyncs playback.
 

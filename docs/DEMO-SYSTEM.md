@@ -399,12 +399,14 @@ written when it is strictly smaller than the verbatim form and decodes back
 byte-identical (`docs/MEGA-EDITS.md` has the sizes).
 
 Total `44 + input_len + sim_len + audio_len + snapshot_len` must fit
-`save::BUF` (`32,560 B`) and the chosen block budget. Use the exact card rule
-(`psx_mc::blocks_for(16 + total)`, with the existing 16-byte container
-allowance) when preflighting:
+`save::BUF` and the chosen block budget. `BUF` is sized for the largest demo the
+card can hold (`save::MAX_DEMO_LEN`, a 14-block file), so it never refuses a
+take the card would have room for; a world save still uses the same buffer. Use
+the exact card rule (`psx_mc::blocks_for(16 + total)`, with the existing 16-byte
+container allowance) when preflighting:
 
-- `chosen_blocks` is in `1..=4` (see below; four blocks are the `BUF`/card
-  practical ceiling for a single file that playback reads whole into `BUF`);
+- `chosen_blocks` is in `1..=demo::MAX_BLOCKS` (14: every data block of a
+  15-block card but the settings file's), clamped by the card's free blocks;
 - `audio_len <= 256 B`;
 - the file uses only the blocks its final length needs — the chosen allocation
   is a maximum budget, not zero-padded blocks.
@@ -470,9 +472,10 @@ snapshot's blocks once pruning runs, and the card gets those blocks back:
   `psx_mc::blocks_for(16 + total)`.
 - `min_blocks` is the smallest block count that fits `44 + snapshot_len + 256 B
   audio cap + a minimal input budget` (e.g. 64 B); `max_blocks` is
-  `min(4, free_blocks)` from the card.
+  `min(demo::MAX_BLOCKS, free_blocks)`, less one block when the card has no
+  settings file yet, so a demo cannot fill the last block.
 - Show a small allocation prompt on the pause/record dialog, e.g.
-  `RECORDING SIZE: 2 BLOCKS (MAX 4)`, `LEFT/RIGHT` to step
+  `RECORDING SIZE: 2 BLOCKS (MAX 14)`, `LEFT/RIGHT` to step
   `min_blocks..=max_blocks`, showing free card blocks and the resulting input
   budget; `Cross` starts, `Circle` backs out. Default is `min_blocks` (1 for
   normal worlds).
@@ -483,12 +486,15 @@ snapshot's blocks once pruning runs, and the card gets those blocks back:
   (clamped to `BUF`). Reserving the full snapshot size here guarantees the
   stop-time assembly always fits `BUF` and the chosen block budget even before
   pruning; pruning then shrinks the stored file/card blocks. A fresh-world
-  snapshot is roughly 0.6–1 KiB, so choosing 4 blocks leaves ~31 KiB for input,
-  roughly 4× the default one-block stream. A Castle Town snapshot (23,031 B)
-  under a 4-block budget still reserves its full size while recording and lets
+  snapshot is roughly 0.6–1 KiB, so one block leaves ~24 KiB for input and a
+  14-block take leaves ~106 KiB. A Castle Town snapshot (23,031 B) under a
+  one-block budget still reserves its full size while recording and lets
   pruning shrink the final file to the visited chunks afterwards.
-- Selecting more than 4 blocks would need either a larger scratch or writing
-  parts to the card during recording, which this format deliberately avoids.
+- The ceiling is the card, not the buffer: `BUF` is `save::MAX_DEMO_LEN` bytes,
+  so the player can spend every block but the settings file's on one long take
+  (a blank card works fine for demos; the game only needs the block for its
+  profile). Writing parts to the card during recording is still deliberately
+  avoided -- the take stays in RAM until the stop screen.
 
 ### `BUF` / `JOB` use
 
@@ -542,8 +548,9 @@ Add a `RECORD DEMO` row to the pause menu (near SAVE WORLD). Selecting it:
    Serialize the full snapshot into `JOB` scratch to learn its length/blocks,
    compute `min_blocks`/`max_blocks` from the real `psx_mc` block rule and free
    blocks, and prompt for the single-file block allocation
-   (`min_blocks..=max_blocks`, default `min_blocks`, max 4). If the card cannot
-   fit header + full snapshot + audio cap + minimal input even at 4 blocks, show
+   (`min_blocks..=max_blocks`, default `min_blocks`, max 14 or the card's free
+   blocks less the settings reserve). If the card cannot fit header + full
+   snapshot + audio cap + minimal input even at the largest size, show
    `MEMORY CARD FULL` / `WORLD TOO LARGE FOR DEMO` and refuse before recording.
    Otherwise preflight the selected block count and derive `input_cap` as above.
 3. Require a single-region (endless) world (`world_regions() < 2`) for this format; the
@@ -893,7 +900,8 @@ Add loading kinds/lines:
 
 ## RAM / size budget
 
-- No new big buffers: demo workspace is `save::BUF` (`32,560 B`) only; a
+- No new big buffers: demo workspace is `save::BUF` only -- `32,560 B` when
+  this was designed, now `114,416 B` so a take can use the whole card; a
   disc-loaded frozen layout revision uses the idle `save::JOB` scratch during
   playback (never during recording, where JOB holds the snapshot).
 - New statics are small: recording/playback state, decode cursor/previous
@@ -965,8 +973,9 @@ Add loading kinds/lines:
 ## Recommended defaults (locked unless changed)
 
 - Per-recording whole-file block budget selectable at start:
-  `min_blocks..=min(4, free_blocks)`, default `min_blocks` (1 for normal
-  worlds); actual file uses only the blocks it needs after snapshot pruning.
+  `min_blocks..=min(demo::MAX_BLOCKS, free_blocks)` (one block kept back when
+  the card has no settings file), default `min_blocks` (1 for normal worlds);
+  actual file uses only the blocks it needs after snapshot pruning.
 - Audio cap `256 B`, header `44 B`, `input_cap = selected block capacity -
   40 - 256 - full_snapshot_len`; full snapshot lives in idle `save::JOB` scratch
   while recording, input in `BUF`.
