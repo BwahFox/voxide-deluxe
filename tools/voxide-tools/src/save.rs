@@ -347,6 +347,19 @@ fn layout(version: u16) -> Result<Layout, String> {
     })
 }
 
+/// Where a world payload's edit section starts, for callers that want to hand
+/// the bytes to `Edits::read_packed` themselves.
+pub fn edits_offset_of(payload: &[u8]) -> Option<usize> {
+    if payload.len() < 6 || &payload[..4] != MAGIC {
+        return None;
+    }
+    let l = layout(get_u16(payload, 4)?).ok()?;
+    if !l.packed {
+        return None;
+    }
+    edits_offset(payload, &l)
+}
+
 /// Skip the chest/furnace sections and return the edits offset, or None.
 fn edits_offset(payload: &[u8], l: &Layout) -> Option<usize> {
     if payload.len() < l.hdr {
@@ -756,6 +769,85 @@ fn payload_meta(payload: &[u8]) -> (String, u8, u8) {
 }
 
 /// Inspect every (or one named) world on a raw memory-card image.
+/// Every world cell a card's world files set, keyed by `(dim, x, y, z)`.
+///
+/// The record *layout* is not part of this: a world written as 19,681 chunk
+/// boxes and the same world written as 19,675 larger ones must produce equal
+/// maps, because a save that changes the grouping is a repack and a save that
+/// changes the map has lost edits. Regions are not followed.
+pub fn world_cells(
+    image: &[u8],
+    filter: Option<&str>,
+) -> Result<Vec<(String, HashMap<(u8, i32, i32, i32), u8>)>, String> {
+    if image.len() != CARD_SIZE {
+        return Err(format!(
+            "card image is {} bytes; expected {CARD_SIZE}",
+            image.len()
+        ));
+    }
+    let mut dev = RamCard::from_image(image).map_err(mc_err)?;
+    let mut out = Vec::new();
+    for (name, _blocks) in list_files(&mut dev)? {
+        if let Some(f) = filter {
+            if name != f {
+                continue;
+            }
+        }
+        if !is_world_name(&name) {
+            continue;
+        }
+        let payload = read_file(&mut dev, &name)?;
+        let (_stats, l, version, split) = parse_world(&payload)?;
+        if split.is_some() {
+            return Err(format!("{name}: regions are not compared"));
+        }
+        if !l.packed {
+            return Err(format!("{name}: v{version} is not a packed edit section"));
+        }
+        let at = edits_offset(&payload, &l).ok_or(format!("{name}: no edits"))?;
+        let (parsed, _len) = parse_packed(&payload[at..])?;
+        out.push((name, parsed.cells));
+    }
+    Ok(out)
+}
+
+/// Cell-level differences between two cell maps: missing, added, changed.
+pub fn cell_diff(
+    a: &HashMap<(u8, i32, i32, i32), u8>,
+    b: &HashMap<(u8, i32, i32, i32), u8>,
+) -> (usize, usize, usize, Vec<(u8, i32, i32, i32, u8, u8)>) {
+    let mut missing = 0usize;
+    let mut added = 0usize;
+    let mut changed = 0usize;
+    let mut sample = Vec::new();
+    for (k, va) in a {
+        match b.get(k) {
+            None => {
+                missing += 1;
+                if sample.len() < 8 {
+                    sample.push((k.0, k.1, k.2, k.3, *va, 0));
+                }
+            }
+            Some(vb) if vb != va => {
+                changed += 1;
+                if sample.len() < 8 {
+                    sample.push((k.0, k.1, k.2, k.3, *va, *vb));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for (k, vb) in b {
+        if !a.contains_key(k) {
+            added += 1;
+            if sample.len() < 8 {
+                sample.push((k.0, k.1, k.2, k.3, 0, *vb));
+            }
+        }
+    }
+    (missing, added, changed, sample)
+}
+
 pub fn inspect_card(image: &[u8], filter: Option<&str>) -> Result<Vec<WorldReport>, String> {
     if image.len() != CARD_SIZE {
         return Err(format!(
