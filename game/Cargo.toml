@@ -64,6 +64,10 @@ tune-lab = []
 # clock as VOXIDE_LAB_DAY and moves the respawn point 7 blocks east and 5
 # north of the world spawn once, as sleeping in a bed would. Never ship.
 save-lab = []
+# Headless encoder timing only (main_menu -> cmp_lab): compresses 32 KiB with
+# no redundancy on the way into the title screen, so the route log's freeze is
+# the codec's worst case. Never ship.
+cmp-lab = []
 # save-lab plus a pulled card: the first save stops after its third card
 # frame as if the card were removed there. Never ship.
 save-pull = ["save-lab"]

@@ -5216,6 +5216,40 @@ fn menu_world_pump() -> u32 {
 /// vista dissolves into the fresh terrain without leaving the menu.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 #[inline(never)] // once, at boot: kept out of main() so the size attribute holds
+/// The encoder's worst case on the console: 32 KiB with no redundancy, encoded
+/// once on the way into the title screen. Every position scans the whole 4 KB
+/// window and finds nothing, so this is the slowest the codec can be; the
+/// freeze it makes in the route log is the number. A hundred-kilobyte payload
+/// costs this times 3.1.
+#[cfg(feature = "cmp-lab")]
+#[inline(never)]
+fn cmp_lab() {
+    const N: usize = 32 * 1024;
+    const DST: usize = N + N / 8 + 64;
+    static mut SRC: [u8; N] = [0; N];
+    static mut OUT: [u8; DST] = [0; DST];
+    unsafe {
+        let src = &mut *core::ptr::addr_of_mut!(SRC);
+        let mut x: u32 = 0x1234_5678;
+        let mut i = 0;
+        while i + 4 <= N {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            src[i..i + 4].copy_from_slice(&x.to_le_bytes());
+            i += 4;
+        }
+        let out = &mut *core::ptr::addr_of_mut!(OUT);
+        let _ = psx_mc::compress::compress(src, out);
+    }
+}
+
+/// Nothing when the lab is off; the call site stays one line.
+#[cfg(not(feature = "cmp-lab"))]
+#[inline(always)]
+fn cmp_lab() {}
+
+#[inline(never)]
 fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
     // The world loads FIRST, behind the plain bar, and the menu appears over a
     // COMPLETE vista. The previous design assembled the world behind the live
@@ -5227,6 +5261,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
     if PROFILE_SKIP_TITLE || POSE_TEST {
         return;
     }
+    cmp_lab();
     music::enter_title();
     unsafe {
         TITLE_LOAD = false;
