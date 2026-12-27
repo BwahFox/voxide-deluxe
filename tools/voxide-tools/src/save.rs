@@ -16,7 +16,7 @@ use psx_mc::{
 
 /// World card file name prefix (`BESLES-00000VOXIDE01`..`99`).
 const WORLD_PREFIX: &[u8] = b"BESLES-00000VOXIDE";
-/// File title written by the game.
+/// Fallback file title for a card whose file has no readable `SC` header.
 const WORLD_TITLE: &str = "VOXIDE DELUXE";
 const MAGIC: &[u8; 4] = b"VOXS";
 const REGION_MAGIC: &[u8; 4] = b"VOXR";
@@ -271,13 +271,34 @@ fn read_file(dev: &mut RamCard, name: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// The label the console's card manager lists `name` under, read back from the
+/// `SC` header in its first block. A world's title is its own name and file
+/// number (the game's `save::world_title`), so a repack keeps whatever label it
+/// finds rather than stamping a product code back over it.
+fn read_file_title(dev: &mut RamCard, name: &str) -> Option<String> {
+    let first = Card::new(CardRef(dev)).find(name.as_bytes()).ok()??;
+    let mut frame = [0u8; FRAME_SIZE];
+    let frame_off = first as u16 * psx_mc::FRAMES_PER_BLOCK as u16;
+    dev.read_frame(frame_off, &mut frame).ok()?;
+    if &frame[..2] != b"SC" {
+        return None;
+    }
+    let raw = &frame[4..4 + 64];
+    let end = raw
+        .iter()
+        .rposition(|&b| b != 0 && b != b' ')
+        .map_or(0, |i| i + 1);
+    Some(String::from_utf8_lossy(&raw[..end]).into_owned())
+}
+
 fn write_file(dev: &mut RamCard, name: &str, data: &[u8]) -> Result<(), String> {
     // Store compressed when the LZSS pass helps, exactly like the console's
     // save does: a repacked section is not smaller on the card unless the
     // bytes are squeezed, and the tool has no v2 encoder (the game keeps it).
+    let title = read_file_title(dev, name).unwrap_or_else(|| WORLD_TITLE.to_string());
     let mut scratch = vec![0u8; data.len()];
     Card::new(CardRef(dev))
-        .write_compressed_in_place(name, WORLD_TITLE, data, &mut scratch)
+        .write_compressed_in_place(name, &title, data, &mut scratch)
         .map_err(|e| format!("{name}: write failed: {}", mc_err(e)))
 }
 

@@ -74,9 +74,11 @@ changes, then read the document that owns the area you are changing.
      release is done.** Do not name a v26 for big changes while v25 is still
      in development; fold them into v25 and bump the format only after the
      stable release freezes v25.
-   - World files: `BESLES-00000VOXIDE01..99`, title `VOXIDE DELUXE`.
-     Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`. Card image:
-     raw 128 KiB `.mcd`/`.mcr` using the standard PS1 filesystem.
+   - World files: `BESLES-00000VOXIDE01..99`, card title = the world's own name
+     plus its two-digit file number (`save::world_title`), so the BIOS manager
+     lists worlds by name. Settings file: `BESLES-00000VOXSET1`, title
+     `VoXide Settings`. Card image: raw 128 KiB `.mcd`/`.mcr` using the standard
+     PS1 filesystem.
    - Shared saves/inventory must not use independently deletable card files
      (the BIOS may delete one and corrupt a linked world). The old
      shared-inventory prototype is parked on `wip/shared-inventory` and is not
