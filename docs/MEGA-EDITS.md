@@ -400,10 +400,25 @@ worst case — but "real" is the player's world, not the one you measured, and a
 world of unique records walks into the worst case.
 
 The hash chain is ~30× faster on real data and ~220× faster on the worst case,
-which turns those 72 s into roughly a third of a second, for the same bitstream
-(the decoder does not change, so the format does not change) and essentially the
-same ratio: the budget goes to plausible candidates instead of every byte in the
+which turns those 72 s into a fraction of a second, for the same bitstream (the
+decoder does not change, so the format does not change) and essentially the same
+ratio: the budget goes to plausible candidates instead of every byte in the
 window.
+
+Measured on the console, same 32 KiB, same buffers, two discs that differ only
+in the finder (`cmp-lab` against `cmp-lab-chain`, both in `game/src/main.rs`):
+
+| finder | console stall | stored |
+| --- | ---: | ---: |
+| SDK linear scan | 72.0 s | 36,864 B |
+| `game/src/fastlz.rs` hash chain | **1.27 s** | 36,864 B |
+
+56× on the console against 220× on the host: the chain walks 16 candidates
+instead of 4,096 bytes, but each step is now a random load from a 4 KB window
+and a 16 KB table, which the 1 KB data cache does not like. Even so, the
+worst-case 100 KB payload lands at ~3.9 s, inside the 10 s budget, and real
+stores are far cheaper per byte. This is the number that says compression can
+ship — on that finder.
 
 A shorter scan window is *not* a substitute, which is worth knowing before
 anyone tries it as the cheap option — the ratio collapses and the time does not
@@ -570,8 +585,9 @@ All of these were already tight on 1.1.3; the branch spends them on the store.
   `CardJob` staging path and both the fit and the refusal case).
 * The encoder's console cost is measured, not extrapolated: `--features
   cmp-lab` encodes 32 KiB of incompressible bytes at the title screen and the
-  route log shows **72.0 s** of no pad polling. Removing the call restores the
-  1.1.3 boot timeline, so the difference is the codec.
+  route log shows **72.0 s** of no pad polling; `--features cmp-lab-chain` runs
+  the same bytes through `src/fastlz.rs` and the stall is **1.27 s**. Removing
+  the call restores the 1.1.3 boot timeline, so the difference is the codec.
 * The emulator can snapshot the loaded world (`--save-state-at-tick 6500
   --save-state-out vast-loaded.pstate`) and resume it with `--savestate`: a
   check that otherwise needs ~4 billion instructions to reach the world takes
