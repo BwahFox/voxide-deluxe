@@ -790,6 +790,18 @@ pub(crate) fn start_recording_flow(
         return false;
     }
     let free = card.free;
+    // The snapshot packs the edit store. A store that does not fit the packed
+    // layout would be recorded without its edits, so refuse up front the way
+    // the save path does (after the same coalescing pass).
+    {
+        let edits = unsafe { &mut *core::ptr::addr_of_mut!(EDITS) };
+        edits.compact_blocks();
+        if !edits.card_representable() {
+            unsafe { OPT_MSG = "WORLD TOO LARGE FOR DEMO" };
+            sfx::blip();
+            return false;
+        }
+    }
     let snapshot_len = {
         let scratch = save::demo_snapshot_scratch();
         save::serialize_into(scratch, player, *day)

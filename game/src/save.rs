@@ -1123,6 +1123,8 @@ const JOB_FRAMES: usize = FORMAT_FRAMES + queue_frames(MAX_PAYLOAD) + 4;
 
 static mut JOB: CardJob<JOB_FRAMES> = CardJob::new();
 static mut PAYLOAD: usize = 0;
+/// A save refused before any card I/O because the edit store is too large.
+static mut REFUSE_SAVE: bool = false;
 /// The job is writing the assembled demo file in BUF, not a world save.
 static mut JOB_DEMO: bool = false;
 /// Demo slot picked by the current write plan (0xFF = none yet).
@@ -1155,6 +1157,8 @@ pub enum Outcome {
     Full,
     /// The card does not hold this world's other regions.
     WrongCard,
+    /// The RAM edit store is larger than the packed card layout can hold.
+    TooManyEdits,
     Removed,
     Failed,
     /// One demo file was written (never touches world slots/save counter).
@@ -1224,6 +1228,24 @@ fn start(p: &Player, day: u32, with_region: bool) {
         JOB_DEMO = false;
         DEMO_SLOT = 0xFF;
         DEMO_SAVED_SLOT = 0xFF;
+        // A huge edit store fits in RAM but not on the packed card layout.
+        // Coalesce the fragmented pieces first: AIR leaf decay and remodel
+        // splits can leave boxes a repack covers, and that is often the
+        // difference between fitting the card budget and not. Refuse before
+        // staging anything; the world stays untouched.
+        let edits = &mut *core::ptr::addr_of_mut!(crate::EDITS);
+        edits.compact_blocks();
+        let fit = edits.card_representable();
+        REFUSE_SAVE = !fit;
+        if !fit {
+            PAYLOAD = 0;
+            NEXT = TABLE;
+            REGION_LEN = 0;
+            WRONG_CARD = false;
+            WRITING = false;
+            JOB.begin();
+            return;
+        }
         PAYLOAD = serialize(p, day);
         NEXT = TABLE;
         REGION_LEN = 0;
@@ -1319,6 +1341,7 @@ fn fail(o: Outcome) -> Option<Outcome> {
         let demo = JOB_DEMO;
         let was_writing = WRITING;
         let slot = DEMO_SLOT;
+        REFUSE_SAVE = false;
         JOB.abort();
         WRITING = false;
         JOB_DEMO = false;
@@ -1344,6 +1367,9 @@ fn fail(o: Outcome) -> Option<Outcome> {
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 pub fn pump() -> Option<Outcome> {
+    if unsafe { REFUSE_SAVE } {
+        return fail(Outcome::TooManyEdits);
+    }
     let job = unsafe { &mut *core::ptr::addr_of_mut!(JOB) };
     let mut card = HardwareCard::new(Slot::One);
     let mut now = psx_rt::interrupts::vblank_count();

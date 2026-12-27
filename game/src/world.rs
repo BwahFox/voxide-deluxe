@@ -57,9 +57,9 @@ pub const CH: i32 = 64;
 const CWU: usize = 16;
 const CHU: usize = 64;
 const CHUNK_VOL: usize = CWU * CWU * CHU; // 16384
-pub const GRID: i32 = 5; // 5x5 loaded ring (~80 blocks)
-const GRIDU: usize = 5;
-const NCHUNKS: usize = GRIDU * GRIDU; // 25  GRID fits RAM but boots slow -- needs a screen.
+pub const GRID: i32 = 3; // 3x3 loaded ring (~48 blocks); render ring is 3x3
+const GRIDU: usize = 3;
+const NCHUNKS: usize = GRIDU * GRIDU; // 9
 const MAX_FACES: usize = 3000; // headroom: meshing the sea floor (faces vs water) adds faces/chunk
 
 // Blocks are stored as per-column runs (world/rle.rs). They were 7-bit packed,
@@ -217,7 +217,7 @@ const NO_SLOT: u16 = u16::MAX;
 const ARENA_PER_SLOT: usize = if cfg!(feature = "ram-stress") {
     500
 } else {
-    1224
+    1150
 };
 const ARENA_FACES: usize = POOL * ARENA_PER_SLOT;
 static mut ARENA_F: [u32; ARENA_FACES] = [0; ARENA_FACES];
@@ -262,7 +262,7 @@ static mut POOL_PLANE_BOUNDS: [[u32; PL_TOTAL]; POOL] = [[0; PL_TOTAL]; POOL];
 // starve a fence or door. 192/chunk holds the Greenvale fields (104 ripe wheat
 // plus ~26 fence/torch entries in the busiest chunk) with headroom; a player
 // tiling a whole 16x16 chunk with 256 plants still hits the ceiling.
-const MAX_PLANTS: usize = 192;
+const MAX_PLANTS: usize = 96;
 static mut POOL_PLANTS: [[u32; MAX_PLANTS]; POOL] = [[0; MAX_PLANTS]; POOL];
 static mut POOL_NPLANT: [u16; POOL] = [0; POOL];
 static mut MESH_PLANTS: [u32; MAX_PLANTS] = [0; MAX_PLANTS];

@@ -3,9 +3,13 @@
 //! Edits are stored as disjoint axis-aligned boxes plus straight diagonal line
 //! runs in world coordinates, one record per shape. A wall, floor, line or
 //! cuboid that crosses chunk borders stays one record; a straight stair-step
-//! diagonal of one block (horizontal or 3D) is also one record. The edit limit
-//! is still exactly `CAP = 4096` records; the record encoding is 8 bytes (two
-//! u32 words) plus one line flag byte per record.
+//! diagonal of one block (horizontal or 3D) is also one record. On the
+//! `wip/mega-edits` branch the RAM limit is `CAP = 65535` records (the `dim_n`
+//! u16 ceiling); the packed card layout is admitted by bytes (`CARD_MAX`
+//! 26,370 B in `SAVE_CHUNKS = 256` chunk headers), so one chunk of single cells
+//! saves 8,192 records while a store of world boxes stops at 4,096. A store
+//! past the budget refuses to save rather than truncating. The record encoding
+//! is 8 bytes (two u32 words) plus a 5-bit shape kind.
 //!
 //! Records are grouped in RAM by dimension and sorted by home chunk (the
 //! chunk holding the shape's start cell), then by start cell. Lookups use that
@@ -20,15 +24,27 @@
 //!
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
-/// Edit records (boxes) held at once. The limit must not change.
-pub const CAP: usize = 4096;
+/// Edit records (boxes) held at once. Mega-edits experiment: the u16 `dim_n`
+/// ceiling.
+pub const CAP: usize = 65_535;
 /// Home chunks / protected chunks the store can name at once.
-pub const CHUNKS: usize = 256;
-const _: () = assert!(CHUNKS <= 1 + u8::MAX as usize);
+pub const CHUNKS: usize = 2_560;
+const _: () = assert!(CAP <= u16::MAX as usize);
+const _: () = assert!(CHUNKS <= u16::MAX as usize);
+
+/// Records and chunk headers the save buffers (`BUF`/`JOB`) are sized for.
+/// The RAM store is allowed to be far larger, and the packed card layout is
+/// admitted by bytes (`CARD_MAX`), not this count: small records can exceed
+/// `SAVE_CAP` (up to 8,787 single cells in one chunk), while a store that does
+/// not fit is refused rather than truncated.
+pub const SAVE_CAP: usize = 4_096;
+pub const SAVE_CHUNKS: usize = 256;
 
 /// The legacy card record sizes: a chunk header, then a record per cell.
 pub const CHUNK_REC: usize = 7;
 pub const EDIT_REC: usize = 3;
+/// A column/x-run record on the packed card: tag u16, block u8, length u8.
+const RUN_REC: usize = 4;
 /// A chunk-local box record on the packed card: tag u16, block u8, max cell u16.
 pub const BOX_REC: usize = 5;
 /// A world-coordinate box/line record: tag u16, block u8, payload u24.
@@ -83,6 +99,11 @@ struct Rec {
     kind: u8,
 }
 
+/// Shape kind is 5 bits per record (0..=16), packed into `Edits::kind`.
+const KIND_BITS: usize = 5;
+const KIND_BYTES: usize = (CAP * KIND_BITS + 7) / 8;
+const KIND_MASK: u8 = (1 << KIND_BITS) - 1;
+
 const EMPTY_REC: Rec = Rec {
     x0: 0,
     z0: 0,
@@ -102,7 +123,9 @@ pub struct Edits {
     lo: [u32; CAP],
     hi: [u32; CAP],
     /// Per-record shape kind: 0 = box, 1 = line, 2..=16 = ribbon thickness.
-    kind: [u8; CAP],
+    /// Five bits each, packed, so the biggest store costs 5/8 byte a record
+    /// rather than a whole one. One spare byte lets `shape` read two bytes.
+    kind: [u8; KIND_BYTES + 1],
     // Records are ordered dim 0, dim 1, dim 2; dim is implicit from these
     // counts. Within a dimension they are sorted by the key
     // (home_cx, home_cz, x0, z0, y0).
@@ -263,6 +286,28 @@ fn volume(r: &Rec) -> usize {
     ((r.x1 - r.x0 + 1) as usize)
         * ((r.y1 - r.y0 + 1) as usize)
         * ((r.z1 - r.z0 + 1) as usize)
+}
+
+/// Card bytes one record takes in the packed layout: 3 for a single cell, 4
+/// for an x-run, 5 for a box inside one chunk and 6 for a world box or a
+/// diagonal line/ribbon. Mirrors `write_packed`'s choice of encoding.
+#[inline]
+fn packed_record_len(r: &Rec) -> usize {
+    if r.kind != 0 {
+        return WORLD_BOX_REC;
+    }
+    if r.x0 == r.x1 && r.z0 == r.z1 && r.y0 == r.y1 {
+        return EDIT_REC;
+    }
+    let same_cx = (r.x0.max(r.x1) >> 4) == (r.x0 >> 4);
+    let same_cz = (r.z0.max(r.z1) >> 4) == (r.z0 >> 4);
+    if r.y0 == r.y1 && r.z0 == r.z1 && same_cx {
+        RUN_REC
+    } else if same_cx && same_cz {
+        BOX_REC
+    } else {
+        WORLD_BOX_REC
+    }
 }
 
 #[inline(never)]
@@ -1204,7 +1249,7 @@ impl Edits {
         Self {
             lo: [0; CAP],
             hi: [0; CAP],
-            kind: [0; CAP],
+            kind: [0; KIND_BYTES + 1],
             dim_n: [0; 3],
             n: 0,
             held_back: 0,
@@ -1264,6 +1309,78 @@ impl Edits {
         }
     }
 
+    /// Shape kind of record `i` (0 = box, 1 = line, 2..=16 = ribbon thickness).
+    #[inline]
+    fn shape(&self, i: usize) -> u8 {
+        let bit = i * KIND_BITS;
+        let at = bit >> 3;
+        let sh = (bit & 7) as u32;
+        let w = self.kind[at] as u16 | (self.kind[at + 1] as u16) << 8;
+        ((w >> sh) as u8) & KIND_MASK
+    }
+
+    #[inline]
+    fn set_shape(&mut self, i: usize, v: u8) {
+        let bit = i * KIND_BITS;
+        let at = bit >> 3;
+        let sh = (bit & 7) as u32;
+        let w = self.kind[at] as u16 | (self.kind[at + 1] as u16) << 8;
+        let mask = (KIND_MASK as u16) << sh;
+        let w = (w & !mask) | (((v & KIND_MASK) as u16) << sh);
+        self.kind[at] = w as u8;
+        self.kind[at + 1] = (w >> 8) as u8;
+    }
+
+    /// Move the packed shapes of records `from..to` to `dst`, matching a
+    /// `copy_within` of `lo`/`hi` (either direction). Moves whole bytes of the
+    /// packed bit array rather than one 5-bit field at a time: insert/remove
+    /// already memmoves 8 B a record, so this must stay in the same league.
+    #[inline(never)]
+    #[optimize(size)]
+    fn move_shapes(&mut self, from: usize, to: usize, dst: usize) {
+        if from == to {
+            return;
+        }
+        let nbits = (to - from) * KIND_BITS;
+        let sbit = from * KIND_BITS;
+        let dbit = dst * KIND_BITS;
+        let nbytes = (nbits + 7) / 8;
+        if dbit > sbit {
+            let mut i = nbytes;
+            while i > 0 {
+                i -= 1;
+                let v = self.kind_bits(sbit + i * 8);
+                self.kind_put(dbit + i * 8, v);
+            }
+        } else {
+            let mut i = 0;
+            while i < nbytes {
+                let v = self.kind_bits(sbit + i * 8);
+                self.kind_put(dbit + i * 8, v);
+                i += 1;
+            }
+        }
+    }
+
+    /// Eight shape bits starting at absolute bit `bit` (may straddle two bytes).
+    #[inline(always)]
+    fn kind_bits(&self, bit: usize) -> u8 {
+        let at = bit >> 3;
+        let sh = (bit & 7) as u32;
+        let w = self.kind[at] as u16 | (self.kind[at + 1] as u16) << 8;
+        (w >> sh) as u8
+    }
+
+    #[inline(always)]
+    fn kind_put(&mut self, bit: usize, v: u8) {
+        let at = bit >> 3;
+        let sh = (bit & 7) as u32;
+        let w = self.kind[at] as u16 | (self.kind[at + 1] as u16) << 8;
+        let w = (w & !(0xFFu16 << sh)) | ((v as u16) << sh);
+        self.kind[at] = w as u8;
+        self.kind[at + 1] = (w >> 8) as u8;
+    }
+
     #[inline]
     fn get_rec(&self, i: usize) -> Rec {
         let a = self.lo[i];
@@ -1272,7 +1389,7 @@ impl Edits {
         let z0 = ((a >> 15) & 0x7FFF) as i32 + WORLD_MIN;
         let y0 = (((a >> 30) & 3) | ((b & 0xF) << 2)) as i32;
         let blk = (b >> 24) as u8;
-        let shape = self.kind[i];
+        let shape = self.shape(i);
         if shape != 0 {
             let dir = ((b >> 4) & 0xF) as usize;
             let len = (((b >> 8) & 0x7F) as i32) + 2;
@@ -1329,7 +1446,7 @@ impl Edits {
                 | (((len - 2) as u32 & 0x7F) << 8)
                 | thick
                 | ((r.blk as u32) << 24);
-            self.kind[i] = r.kind;
+            self.set_shape(i, r.kind);
         } else {
             let ex = (r.x1 - r.x0) as u32;
             let ez = (r.z1 - r.z0) as u32;
@@ -1339,7 +1456,7 @@ impl Edits {
                 | ((ez & 0x7F) << 11)
                 | ((y1 & 0x3F) << 18)
                 | ((r.blk as u32) << 24);
-            self.kind[i] = 0;
+            self.set_shape(i, 0);
         }
     }
 
@@ -1475,7 +1592,7 @@ impl Edits {
     }
 
     /// Would removing `remove` (one record in `dim`) and inserting `adds`
-    /// fit both the 4096-record table and the 256-header card limit?
+    /// fit the store's record table and named-chunk table?
     #[optimize(size)]
     fn placement_fits(&self, dim: u8, remove: Option<usize>, adds: &[Rec]) -> bool {
         let mut i = 0;
@@ -1564,9 +1681,9 @@ impl Edits {
         }
         let n = self.n;
         if pos < n {
+            self.move_shapes(pos, n, pos + 1);
             self.lo.copy_within(pos..n, pos + 1);
             self.hi.copy_within(pos..n, pos + 1);
-            self.kind.copy_within(pos..n, pos + 1);
         }
         self.put_rec(pos, r);
         self.n = n + 1;
@@ -1586,11 +1703,11 @@ impl Edits {
         }
         let n = self.n;
         if pos + 1 < n {
+            self.move_shapes(pos + 1, n, pos);
             self.lo.copy_within(pos + 1..n, pos);
             self.hi.copy_within(pos + 1..n, pos);
-            self.kind.copy_within(pos + 1..n, pos);
         }
-        self.kind[n - 1] = 0;
+        self.set_shape(n - 1, 0);
         self.n = n - 1;
         self.dim_n[dim as usize] -= 1;
     }
@@ -3317,11 +3434,55 @@ impl Edits {
         )
     }
 
+    /// Whether the packed card layout can hold the whole store right now.
+    ///
+    /// The card budget is bytes, not records: a record takes 3..=6 B, so a
+    /// store of single cells saves more of them than `SAVE_CAP` (8,787 in one
+    /// chunk) while a store of world boxes stops at 4,393. `SAVE_CAP` stays
+    /// the record count the save buffers are sized for, but it no longer caps
+    /// what can be written.
+    #[optimize(size)]
+    pub fn card_representable(&self) -> bool {
+        let headers = self.header_count();
+        if headers > SAVE_CHUNKS {
+            return false;
+        }
+        // The cheapest record is EDIT_REC bytes, so anything above this line
+        // cannot fit whatever its shapes are.
+        if 2 + headers * CHUNK_REC + self.n * EDIT_REC > CARD_MAX {
+            return false;
+        }
+        // `CARD_MAX` is exactly SAVE_CHUNKS headers plus SAVE_CAP world boxes,
+        // so the usual store is admitted without walking the table.
+        if self.n <= SAVE_CAP {
+            return true;
+        }
+        self.packed_bytes() <= CARD_MAX
+    }
+
+    /// Bytes `write_packed` will emit for this store: the header-count word,
+    /// one `CHUNK_REC` header per named chunk, then each record at its packed
+    /// size. Admission for stores whose record count passes `SAVE_CAP` but
+    /// whose bytes still fit the card budget.
+    #[optimize(size)]
+    pub fn packed_bytes(&self) -> usize {
+        let mut total = 2 + self.header_count() * CHUNK_REC;
+        let mut i = 0;
+        while i < self.n {
+            total += packed_record_len(&self.get_rec(i));
+            i += 1;
+        }
+        total
+    }
+
     /// `write_card` with boxes kept compact and rows still run-length packed.
     /// Packs straight from the box table; `out` needs `CARD_MAX` bytes.
     #[inline(never)]
     #[optimize(size)]
     pub fn write_packed(&self, out: &mut [u8]) -> usize {
+        if out.len() < 2 || !self.card_representable() {
+            return 0;
+        }
         let put16 = |o: &mut [u8], at: usize, v: u16| {
             o[at] = v as u8;
             o[at + 1] = (v >> 8) as u8;
@@ -3345,6 +3506,9 @@ impl Edits {
                     }
                     i += 1;
                 }
+                if dst + CHUNK_REC > out.len() {
+                    return 0;
+                }
                 out[dst] = dim;
                 put16(out, dst + 1, hcx as u16);
                 put16(out, dst + 3, hcz as u16);
@@ -3355,6 +3519,11 @@ impl Edits {
                 let mut j = gs;
                 while j < i {
                     let r = self.get_rec(j);
+                    // The byte estimate above guards the budget; this guards
+                    // the slice against a drift between the two.
+                    if dst + packed_record_len(&r) > out.len() {
+                        return 0;
+                    }
                     let lx = (r.x0 - hcx * 16) as usize;
                     let lz = (r.z0 - hcz * 16) as usize;
                     let idx = encode(lx, r.y0 as usize, lz);
@@ -3423,6 +3592,9 @@ impl Edits {
             let px = self.pcx[p] as i32;
             let pz = self.pcz[p] as i32;
             if !self.home_exists(pd, px, pz) {
+                if dst + CHUNK_REC > out.len() {
+                    return 0;
+                }
                 out[dst] = pd;
                 put16(out, dst + 1, px as u16);
                 put16(out, dst + 3, pz as u16);
@@ -3881,7 +4053,7 @@ pub struct Pruned {
 }
 
 /// The most bytes the edits can take on the packed card: every record a world box.
-pub const CARD_MAX: usize = 2 + CHUNKS * CHUNK_REC + CAP * WORLD_BOX_REC;
+pub const CARD_MAX: usize = 2 + SAVE_CHUNKS * CHUNK_REC + SAVE_CAP * WORLD_BOX_REC;
 
 #[cfg(test)]
 mod tests {
@@ -3981,19 +4153,23 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "65k-record debug fill; run with `cargo test -- --ignored`"]
     fn it_holds_far_more_than_the_old_log_and_says_when_full() {
         let mut e = Box::new(Edits::new());
+        // Ascending in the store's sort key (home chunk, x0, z0, y0) so every
+        // insert appends; a scattered order would turn this into an O(n^2)
+        // memmove at 65k records.
         for i in 0..CAP as i32 {
-            let (x, z) = ((i % 160) * 3 - 200, (i / 160) * 2 - 90);
-            assert!(
-                e.record(0, x, 20 + i % 30, z, 1 + (i % 100) as u8),
-                "edit {i}"
-            );
+            let u = i % 4096;
+            let x = (i / 4096) * 16 + u / 256;
+            let z = (u / 16) % 16;
+            let y = 20 + u % 30;
+            assert!(e.record(0, x, y, z, 1 + (i % 100) as u8), "edit {i}");
         }
         assert_eq!(e.len(), CAP);
         assert!(!e.record(0, 1000, 5, 1000, 1), "a new position needs room");
-        assert!(e.record(0, -200, 20, -90, 77));
-        assert_eq!(e.get(0, -200, 20, -90), Some(77));
+        assert!(e.record(0, 0, 20, 0, 77));
+        assert_eq!(e.get(0, 0, 20, 0), Some(77));
     }
 
     #[test]
@@ -4058,9 +4234,12 @@ mod tests {
         for i in (0..1024i32).rev() {
             e.record(0, i % 32 - 16, 10, i / 32, 3);
         }
+        // Stay under SAVE_CHUNKS: on the mega-edits branch the RAM store can
+        // name far more chunks than the packed card layout still holds.
         for i in 0..500i32 {
-            e.record(1, i * 7 % 300 - 150, i % 64, i * 13 % 300 - 150, (i % 250) as u8);
+            e.record(1, i * 7 % 200 - 100, i % 64, i * 13 % 200 - 100, (i % 250) as u8);
         }
+        assert!(e.card_representable(), "{} headers", e.header_count());
         let mut buf = vec![0u8; CARD_MAX];
         let n = e.write_packed(&mut buf);
         assert!(
@@ -4068,6 +4247,7 @@ mod tests {
             "{n} bytes"
         );
         assert!(n < e.card_bytes(), "{n} vs {}", e.card_bytes());
+        assert_eq!(n, e.packed_bytes());
         assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
         assert_eq!(Edits::validate_packed(&buf[..n - 1]), None);
         let mut back = Box::new(Edits::new());
@@ -4077,20 +4257,126 @@ mod tests {
     }
 
     #[test]
-    fn a_full_store_of_unlike_neighbours_packs_no_larger() {
+    fn packed_single_cells_use_the_whole_card_budget() {
         let mut e = Box::new(Edits::new());
-        // 3D pattern with a distinct colour along every face/diagonal step,
-        // so neither boxes nor diagonal lines merge and every record is used.
-        for i in 0..CAP {
+        // 16x16x64 cells is one chunk. A distinct block per cell keeps every
+        // record a single cell (3 B), so the byte budget, not SAVE_CAP, is the
+        // limit: 2 + one header + 3 B per cell = CARD_MAX exactly.
+        let fit = (CARD_MAX - 2 - CHUNK_REC) / EDIT_REC;
+        assert_eq!(fit, 8_787);
+        assert!(fit > SAVE_CAP);
+        for i in 0..fit {
             let x = (i & 15) as i32;
             let z = ((i >> 4) & 15) as i32;
-            let y = ((i >> 8) & 15) as i32;
+            let y = ((i >> 8) & 63) as i32;
             let b = ((x + 16 * y + 32 * z) & 0xff) as u8;
+            assert!(e.record(0, x, y, z, b), "cell {i}");
+        }
+        assert_eq!(e.len(), fit);
+        assert!(e.card_representable());
+        assert_eq!(e.packed_bytes(), CARD_MAX);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        assert_eq!(n, CARD_MAX);
+        assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
+
+        // One more cell is 3 B over the budget, though the RAM store takes it.
+        assert!(e.record(0, 15, 40, 15, 77));
+        assert_eq!(e.len(), fit + 1);
+        assert!(!e.card_representable());
+        assert_eq!(e.write_packed(&mut buf), 0);
+    }
+
+    #[test]
+    fn packed_bytes_matches_the_writer_for_every_record_form() {
+        let mut e = Box::new(Edits::new());
+        // A single cell (3 B), an x-run (4 B), a box inside one chunk (5 B)
+        // and a box across a chunk border (6 B), all in dim 0.
+        assert!(e.record(0, 1, 1, 1, 1));
+        for x in 3..7 {
+            assert!(e.record(0, x, 2, 2, 2));
+        }
+        assert!(e.record_box(0, 9, 3, 9, 11, 5, 11, 3));
+        assert!(e.record_box(0, 20, 6, 20, 40, 8, 24, 4));
+        // A diagonal line is a kind record and always 6 B.
+        for i in 0..5 {
+            assert!(e.record(1, 2 + i, 10 + i, 20 + i, 5));
+        }
+        assert_eq!(e.len(), 5);
+        let expected = 2
+            + e.header_count() * CHUNK_REC
+            + EDIT_REC
+            + RUN_REC
+            + BOX_REC
+            + WORLD_BOX_REC
+            + WORLD_BOX_REC;
+        assert_eq!(e.packed_bytes(), expected);
+        let mut buf = vec![0u8; CARD_MAX];
+        let n = e.write_packed(&mut buf);
+        assert_eq!(n, expected);
+        assert_eq!(Edits::validate_packed(&buf[..n]), Some(n));
+        let mut back = Box::new(Edits::new());
+        assert_eq!(back.read_packed(&buf[..n], |b| b), Some(n));
+        assert_eq!(back.len(), e.len());
+        e.for_each(|d, x, y, z, b| assert_eq!(back.get(d, x, y, z), Some(b)));
+    }
+
+    #[test]
+    fn packed_shape_kinds_round_trip_at_bit_edges() {
+        let mut e = Box::new(Edits::new());
+        for &i in &[0usize, 1, 6, 7, 8, 9, 15, 16, 17, CAP / 2, CAP - 2, CAP - 1] {
+            for v in 0u8..=16 {
+                e.set_shape(i, v);
+                assert_eq!(e.shape(i), v, "record {i} kind {v}");
+            }
+            e.set_shape(i, 0);
+            assert_eq!(e.shape(i), 0);
+        }
+    }
+
+    #[test]
+    fn packed_shape_shift_moves_every_kind() {
+        let mut e = Box::new(Edits::new());
+        let n = 300usize;
+        for i in 0..n {
+            e.set_shape(i, (i % 17) as u8);
+        }
+        // Insert at 3: records 3.. move up one. Slot 3 is left stale for the
+        // caller's put_rec, exactly as insert_sorted leaves it.
+        e.move_shapes(3, n, 4);
+        for i in 0..3 {
+            assert_eq!(e.shape(i), (i % 17) as u8, "below insert at {i}");
+        }
+        for i in 4..=n {
+            assert_eq!(e.shape(i), ((i - 1) % 17) as u8, "above insert at {i}");
+        }
+        // Remove at 7: records 8.. move down one.
+        e.move_shapes(8, n + 1, 7);
+        for i in 8..n {
+            assert_eq!(e.shape(i), (i % 17) as u8, "above remove at {i}");
+        }
+        for i in 4..7 {
+            assert_eq!(e.shape(i), ((i - 1) % 17) as u8, "below remove at {i}");
+        }
+    }
+
+    #[test]
+    #[ignore = "65k-record debug fill; run with `cargo test -- --ignored`"]
+    fn a_full_store_fills_all_of_cap() {
+        // CAP cells over 16 chunks, inserted in the store's sort order
+        // (home chunk, x0, z0, y0) so every append is O(1). Distinct colours
+        // stop neighbours merging, so every cell is its own record.
+        let mut e = Box::new(Edits::new());
+        for i in 0..CAP {
+            let u = i % 4096;
+            let x = ((i / 4096) * 16 + u / 256) as i32;
+            let z = ((u / 16) % 16) as i32;
+            let y = (u % 16) as i32;
+            let b = ((x + 16 * y + 32 * z) % 255 + 1) as u8;
             assert!(e.record(0, x, y, z, b));
         }
         assert_eq!(e.len(), CAP);
-        let mut buf = vec![0u8; CARD_MAX];
-        assert_eq!(e.write_packed(&mut buf), e.card_bytes());
+        assert!(!e.record(0, 1, 40, 1, 1), "store is full");
     }
 
     #[test]

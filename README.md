@@ -20,6 +20,12 @@ floor, fence line or filled cuboid of one block becomes one axis-aligned box
 realistic build can hold tens of thousands of placed cells. Remember to reset
 chunks once you are done with any builds in them.
 
+The `wip/mega-edits` experiment raises the in-RAM store to 65,535 records at
+the cost of draw distance and render pools. The card write budget is unchanged
+and is now spent in bytes: 8,192 single-cell edits across 256 chunks (8,787 in
+one chunk) fit, or 4,096 world boxes, and anything past that refuses to save
+with `WORLD EDIT LIMIT - NOT SAVED`. See `docs/MEGA-EDITS.md`.
+
 ## Technical details
 
 The world is chunked and streamed. Chunks are 16x16x64 and recentre on the

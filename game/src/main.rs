@@ -226,7 +226,7 @@ fn sync_screen_mode() {
 // cut, the fog ramp and the meshed ring (world::RENDER_R) together.
 const DRAW_BLOCKS: i32 = match option_env!("VOXIDE_DRAW_BLOCKS") {
     Some(s) => parse_const_i32(s),
-    None => 20,
+    None => 16,
 };
 const _: () = assert!(
     DRAW_BLOCKS >= 8 && DRAW_BLOCKS <= 32,
@@ -1084,7 +1084,7 @@ static mut RESPAWN_BX: i32 = SPAWN_BX;
 static mut RESPAWN_BZ: i32 = SPAWN_BZ;
 
 const OT_LEN: usize = 1024;
-const MAX_QUADS: usize = 1536;
+const MAX_QUADS: usize = 512;
 const RECIP_LEN: usize = (FAR_Z + 1) as usize; // 1/z table for the perspective divide
                                                // Profiling toggles (ship = all false; const-folded, zero runtime cost). Flip one
                                                // to true and read `cmd_log fills=N` from `make smoke` as a CPU dynamometer:
@@ -1530,7 +1530,7 @@ const EMPTY_GOURAUD_TRI: TriTexturedGouraud = TriTexturedGouraud {
 /// Close greedy faces are expanded into block-sized, clipped triangle cells.
 /// Four maximum-size visible faces can all take the slow path without dropping
 /// geometry; in normal play the high-water mark is far below this.
-const MAX_NEAR_TRIS: usize = 1536;
+const MAX_NEAR_TRIS: usize = 512;
 static mut NEAR_TRIS: [[TriTexturedGouraud; MAX_NEAR_TRIS]; RENDER_ARENAS] = [
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
@@ -1572,7 +1572,7 @@ const AO_BAND: usize = 4;
 /// Separate packet pool for the AO faces: a Gouraud textured quad is 13 data
 /// words against the flat one's 9, so the two cannot share an array. Faces past
 /// this cap draw flat rather than not at all.
-const MAX_AO_QUADS: usize = 384; // 1024 -> 896 signs -> 768 -> 640 boxed edits -> 384 world boxes; overflow draws flat
+const MAX_AO_QUADS: usize = 32; // 1024 -> ... -> 32: max edit-store branch; overflow draws flat
 static mut AO_QUADS: [[QuadTexturedGouraud; MAX_AO_QUADS]; RENDER_ARENAS] = [
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
@@ -6724,6 +6724,7 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
                 save::Outcome::CardChanged => CARD_CHANGED,
                 save::Outcome::Full => "MEMORY CARD FULL",
                 save::Outcome::WrongCard => "WRONG CARD FOR THIS WORLD",
+                save::Outcome::TooManyEdits => "WORLD EDIT LIMIT - NOT SAVED",
                 save::Outcome::Removed => "CARD REMOVED - NOT SAVED",
                 save::Outcome::Failed => "SAVE FAILED - CHECK THE CARD",
             };
@@ -10294,12 +10295,12 @@ const CROSS_PLANTS: bool = true; // false = old cube rendering (A/B knob)
 /// Inside this squared distance a plant draws both diagonals; past it, one.
 /// 8 blocks -- beyond that a cross sprite is a few pixels wide.
 const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
-const MAX_PLANT_QUADS: usize = 256; // quads a frame across plants, shapes and dust
+const MAX_PLANT_QUADS: usize = 32; // quads a frame across plants, shapes and dust
 /// Quads kept back from the cross-sprite plants for shaped blocks and dust: a
 /// meadow's tufts, drawn first in chunk order, must not starve a door. Leaves
-/// 192 for cross plants.
-const SHAPE_RESERVE: usize = 64;
-/// Cross-sprite plants get their own 192-quad budget; the other 64 stay
+/// 16 for cross plants.
+const SHAPE_RESERVE: usize = 16;
+/// Cross-sprite plants get their own 16-quad budget; the other 16 stay
 /// available for shaped blocks and drops even when they were emitted first.
 const CROSS_PLANT_QUADS: usize = MAX_PLANT_QUADS - SHAPE_RESERVE;
 /// Adaptive cross-sprite distance: when the cross-plant quads get near their
@@ -10309,8 +10310,8 @@ const CROSS_PLANT_QUADS: usize = MAX_PLANT_QUADS - SHAPE_RESERVE;
 /// scale is a Q8 factor of the linear far radius (256 = full PLANT_SPRITE_FAR).
 const PLANT_SCALE_MAX: u16 = 256;
 const PLANT_SCALE_MIN: u16 = 64;
-const PLANT_HIGH_WATER: usize = 188; // ~98% of the 192 cross-plant budget
-const PLANT_LOW_WATER: usize = 120; // ~62% -- a wide hysteresis band
+const PLANT_HIGH_WATER: usize = CROSS_PLANT_QUADS - CROSS_PLANT_QUADS / 50; // ~98% of the cross-plant budget
+const PLANT_LOW_WATER: usize = CROSS_PLANT_QUADS * 62 / 100; // ~62% -- a wide hysteresis band
 const PLANT_RELAX_FRAMES: u16 = 60; // grow one step only after ~2 s below low
 static mut PLANT_SCALE: u16 = PLANT_SCALE_MAX;
 static mut PLANT_RELAX: u16 = 0;
@@ -14715,9 +14716,9 @@ fn menu_scroll_hint(font: &FontAtlas, n: usize, vis: usize, start: usize, x: i16
 // first packet built ends up first in the chain, which is the painter order
 // the immediate-mode code had.
 // 7168, was 8192: the tail of each arena was headroom, and the RAM ceiling
-// wanted it back when the settings card landed. ui_alloc drops a primitive,
-// not the frame, if this ever binds.
-const UI_WORDS: usize = 7168;
+// wanted it back when the settings card landed. The mega-edits branch takes
+// it to 3072; ui_alloc drops a primitive, not the frame, if this ever binds.
+const UI_WORDS: usize = 3072;
 const UI_MAX_PACKETS: usize = 1536;
 static mut UI_POOL: [[u32; UI_WORDS]; RENDER_ARENAS] = [[0; UI_WORDS]; RENDER_ARENAS];
 static mut UI_POOL_N: usize = 0;

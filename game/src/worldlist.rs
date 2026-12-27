@@ -505,7 +505,7 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry) {
     put_dec(&mut l2, &mut n2, (e.day / DAY_LEN) as usize);
     put_bytes(&mut l2, &mut n2, b"  EDITS ");
     put_dec(&mut l2, &mut n2, e.edits as usize);
-    put_bytes(&mut l2, &mut n2, b"/4096  ");
+    put_bytes(&mut l2, &mut n2, b"  ");
     put_bytes(
         &mut l2,
         &mut n2,
