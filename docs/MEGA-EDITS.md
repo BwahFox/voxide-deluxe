@@ -166,7 +166,8 @@ appearing only once the packed size is known.
 Measured on the showcase through the PSoXide frontend, before and after: the
 old build stopped flipping for 665 consecutive vblanks (11 s) right after
 SAVE and then showed the bar; the new one has no gap longer than a few vblanks
-anywhere in the save. The remaining ~120 s of the save is the card itself — 14
+anywhere in the save (53 non-flipping ticks in the whole save, the longest run
+16, all in the first 80). The remaining ~120 s of the save is the card itself — 14
 blocks of 64 frames each with the 8-vblank commit wait — and that part draws
 through its own job, one frame per frame, as it always has.
 
@@ -179,12 +180,24 @@ looks exactly like a crash, which is the complaint the saving screen earned.
 
 `save::load` now wraps the card in `PacedCard`, a `psx_mc::Block` that forwards
 every `read_frame` to the hardware and reports progress after it, at most every
-3 vblanks (the same `PREP_DRAW_VBLANKS` the packing bar uses), so the caller
-draws the loading screen and flips while the drive works. The bar is sized from
-the block chain of the file being read (`Card::find` + `Card::chain`, a score of
-frames) before the read proper, and re-sized for a region file if the world
-carries one. Reporting every third vblank rather than every frame keeps the read
-close to its old speed: the flip, not the transfer, would otherwise dominate.
+6 vblanks (`PACE_DRAW_VBLANKS`), so the caller draws the loading screen while the
+drive works. The bar is sized from the block chain of the file being read
+(`Card::find` + `Card::chain`, a score of frames) before the read proper, and
+re-sized for a region file if the world carries one. One repaint in six rather
+than one per frame keeps the read at its old speed: a frame read is about a
+display period already, so every repaint costs the read the time it takes.
+
+Measured on the 13-block showcase: the 600-vblank load screen used to hold **one
+pixel-identical frame** for the whole read (consecutive captures at 3400, 3500,
+3600, 3700 and 3800 all compare 0 pixels different). It now repaints ~10 times a
+second, so the block turns and the bar climbs 0 to 100% across the read, and the
+total load time is unchanged. The route log's flip column is not usable as the
+measure here — it reports 0 for stretches that provably redraw — so this was
+checked by comparing captures.
+
+What is left still after the read is a ~150-vblank burst at the start of
+`world::reload`, before its first progress callback (the initial ring). That is
+generation, not the card, and both builds have it.
 
 A store that still does not fit is refused **before any card I/O**:
 
