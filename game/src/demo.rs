@@ -624,6 +624,28 @@ pub fn scale_stick_outer(x: i16, y: i16, deadzone: i16, outer: i16) -> (i16, i16
     )
 }
 
+/// Stretch a deadzone-scaled movement vector to a full push while the sprint
+/// latch is engaged.
+///
+/// Sprint is a 1.3x multiplier on the input's *magnitude*, so a partial stick
+/// push made a latched sprint slower than a plain D-pad walk (below ~72% of
+/// the raw throw). Snapping the direction to 127 makes the latch mean full
+/// speed on every heading and leaves the unlatched analogue push as the
+/// walking control. `(0, 0)` stays neutral, so a latch cannot start moving by
+/// itself.
+#[inline]
+pub fn stick_full(x: i16, y: i16) -> (i16, i16) {
+    let (fx, fy) = (x as i32, y as i32);
+    let magnitude = isqrt_u32((fx * fx + fy * fy) as u32) as i32;
+    if magnitude == 0 || magnitude >= 127 {
+        return (x, y);
+    }
+    (
+        ((fx * 127) / magnitude) as i16,
+        ((fy * 127) / magnitude) as i16,
+    )
+}
+
 /// First-octant angle table: atan(i / 128) in 1/256-turn units (0..32).
 const OCT: [u8; 129] = [
     0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5,

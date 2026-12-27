@@ -49,6 +49,26 @@ fn decode_all(events: &[u8], sim: &[u8], frames: u32, ticks: u32) -> Vec<FrameSt
 }
 
 #[test]
+fn sprint_latch_snaps_a_partial_push_to_full_speed() {
+    // A latched sprint is full speed at any deflection: before this, the raw
+    // magnitude was multiplied by 1.3x, so a push inside the 60..100 window
+    // came out at or below plain walking speed.
+    assert_eq!(stick_full(127, 0), (127, 0));
+    assert_eq!(stick_full(80, 0), (127, 0));
+    assert_eq!(stick_full(0, 60), (0, 127));
+    assert_eq!(stick_full(-40, 0), (-127, 0));
+    // Neutral stays neutral, so a latch cannot start the player moving.
+    assert_eq!(stick_full(0, 0), (0, 0));
+    // Snapping preserves the heading at the full diagonal (90 counts an axis,
+    // 127 of radial magnitude -- the same vector a D-pad diagonal sends).
+    let (x, y) = stick_full(60, 60);
+    assert_eq!((x, y), (90, 90));
+    assert_eq!(encode_stick(x, y).0, encode_stick(127, 127).0);
+    // Already-full vectors pass through untouched (no drift on re-entry).
+    assert_eq!(stick_full(90, 90), (90, 90));
+}
+
+#[test]
 fn stick_codec_round_trips_and_scales_like_psx_pad() {
     assert_eq!(encode_stick(0, 0), (0, 0));
     assert_eq!(decode_stick(0, 0), (0, 0));

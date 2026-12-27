@@ -8522,6 +8522,16 @@ fn update_player(
         player.sprint_latch = false;
     }
     let sprinting = !sneaking && player.sprint_latch && fwd_now && !bow::drawing();
+    // Sprint means full speed: the latch snaps a partial stick push out to the
+    // full 127 magnitude, so "sprinting" can no longer come out slower than a
+    // D-pad walk (the raw push is a 60..100 window after the deadzone). Analogue
+    // deflection stays the walking control. Demo replay keeps its recorded
+    // magnitudes, so every take still reports the speed table as recorded.
+    if sprinting && !semantic {
+        let full = demo::stick_full(forward as i16, strafe as i16);
+        forward = full.0 as i32;
+        strafe = full.1 as i32;
+    }
     // Full speed for the medium, Q8 units a tick.
     let wet_now = in_water_body(player.x, player.y, player.z);
     let mut speed = if player.fly {
