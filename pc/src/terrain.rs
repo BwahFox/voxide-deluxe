@@ -19,7 +19,8 @@ pub const CHU: usize = 128;
 pub const CHUNK_VOL: usize = CWU * CWU * CHU;
 pub const CHUNK_AREA: usize = CWU * CWU;
 
-const SEA: i32 = 28;
+/// Sea level: the generator's water surface, and what a map render tints.
+pub const SEA: i32 = 28;
 const LAVA_Y: i32 = 9;
 const CAVE_TOP: i32 = 40;
 pub const SEED: i32 = 0x5D2C;

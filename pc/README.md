@@ -348,6 +348,37 @@ voxide-map-editor --shot preview.ppm --seed 0 --frames 2
 `--save` writes the card and exits, which makes scripted or batch map creation
 possible too.
 
+## Terrain inspector
+
+`voxide-terrain` looks at what the world generator actually produces, without
+the PS1 draw distance, the fog wall or the chunk streamer. It calls
+`terrain::height_at`/`biome_at` — the same functions the game generates with —
+and colours every column with the block `gen_column` really places on top, so
+what you see is the seed's world and not an artist's impression of it:
+
+```bash
+# Top-down shaded relief over 1024x1024 blocks, plus buildability numbers.
+pc/target/release/voxide-terrain map /tmp/terrain.png --seed 0 --blocks 1024
+
+# A 3D still from any camera; --radius is the only cost.
+pc/target/release/voxide-terrain view /tmp/terrain-3d.png --seed 0 \
+    --from -700,420,700 --look 0,30,0 --radius 1024 --size 1920x1080
+```
+
+`map` prints three numbers that make "easier to build on" measurable instead of
+felt: the mean/median/p95 height step between adjacent columns, and the share of
+8x8 footprints whose whole patch sits within three blocks of level.
+
+`view` is a software rasteriser, so it needs no window, no GPU and no driver —
+it runs over ssh, in a build log, or headless, and produces the same pixels
+every time. The far plane is whatever you ask for: `--radius 1024` samples
+2049x2049 columns (about a second), `--radius 2048` samples four times that.
+Useful extras: `--haze F` / `--haze-from F` control the distance wash (0.35 and
+0.55 by default, `--haze 0` removes it), `--fov DEG` sets the field of view, and
+`--flat` / `--sky` inspect those world types.
+
+Both share `--seed`, and `map` also takes `--origin X,Z` and `--scale PX`.
+
 ## Example world generator
 
 `pc/examples/kingdoms.rs` builds the showcase world shipped as
@@ -376,6 +407,10 @@ voxide-pc [--card PATH] [--scale N|auto] [--window WxH] [--fullscreen|--windowed
 voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
           [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
           [--mouse-sensitivity PCT] [--res N]
+
+voxide-terrain map OUT.png [--seed N] [--blocks N] [--scale PX] [--origin X,Z] [--flat|--sky]
+voxide-terrain view OUT.png --from X,Y,Z --look X,Y,Z [--seed N] [--radius N]
+                [--size WxH] [--fov DEG] [--haze F] [--haze-from F] [--flat|--sky]
 
 voxide-pc card new PATH                     create a formatted 128 KiB PS1 card
 voxide-pc card list PATH                    list files on a PS1 card image
