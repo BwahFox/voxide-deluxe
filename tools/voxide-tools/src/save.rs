@@ -21,19 +21,23 @@ const WORLD_TITLE: &str = "VOXIDE DELUXE";
 const MAGIC: &[u8; 4] = b"VOXS";
 const REGION_MAGIC: &[u8; 4] = b"VOXR";
 const REGION_HDR: usize = 12;
-const MAX_VERSION: u16 = 26;
+const MAX_VERSION: u16 = 27;
 const BLOCK_KINDS: usize = 128;
 const TAMED_CAP: usize = 4;
 const MAX_CHESTS: usize = 24;
 const MAX_FURNACES: usize = 8;
 const CHUNK_REC: usize = 7;
+const CHUNK_REC_V27: usize = 5;
+const SMALL_BOX_REC: usize = 5;
+const EXT_REC: usize = 7;
+const EXT_MARK: u8 = 0xFF;
 const RUN: u16 = 0x8000;
 const BOX: u16 = 0x4000;
 const WBOX: u16 = RUN | BOX;
 const PROTECTED: u16 = 0x8000;
 const LINE_MARK: u32 = 0xF;
 const RIBBON_MARK: u32 = 0x1;
-const CHUNKS: usize = 256;
+const CHUNKS: usize = 2_560;
 const FILES: usize = 6;
 const REGIONS_MAX: usize = 4;
 const REGION_NAMES: [[&str; 2]; FILES] = [
@@ -443,20 +447,43 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
     let validated = crate::edits::Edits::validate_packed(src)
         .ok_or_else(|| "validate_packed rejected the edit section".to_string())?;
     let mut parsed = ParsedEdits::default();
-    let chunks = get_u16(src, 0).ok_or("short edit section")? as usize;
+    let v27 = src.len() >= 2 && src[0] == 0xFF && src[1] == 0xFF;
+    let (chunks, mut at) = if v27 {
+        (get_u16(src, 2).ok_or("short edit section")? as usize, 4usize)
+    } else {
+        (get_u16(src, 0).ok_or("short edit section")? as usize, 2usize)
+    };
     if chunks > CHUNKS {
         return Err(format!("{chunks} chunk headers (max {CHUNKS})"));
     }
-    let mut at = 2usize;
     let mut c = 0usize;
     while c < chunks {
-        let dim = *src.get(at).ok_or("short chunk header")?;
-        let cx = get_u16(src, at + 1).ok_or("short chunk header")? as i16 as i32;
-        let cz = get_u16(src, at + 3).ok_or("short chunk header")? as i16 as i32;
-        let raw = get_u16(src, at + 5).ok_or("short chunk header")?;
-        let records = (raw & !PROTECTED) as usize;
-        let protected = raw & PROTECTED != 0;
-        at += CHUNK_REC;
+        let (dim, cx, cz, records, protected);
+        if v27 {
+            let b0 = *src.get(at).ok_or("short chunk header")?;
+            let b1 = *src.get(at + 1).ok_or("short chunk header")?;
+            let b2 = *src.get(at + 2).ok_or("short chunk header")?;
+            let raw = get_u16(src, at + 3).ok_or("short chunk header")?;
+            let ux = (b0 as u32 >> 2) | ((b1 as u32 & 0x1F) << 6);
+            let uz = ((b1 as u32 >> 5) & 0x07) | ((b2 as u32) << 3);
+            if ux >= 2048 || uz >= 2048 {
+                return Err(format!("bad chunk header {ux}/{uz}"));
+            }
+            dim = b0 & 0x03;
+            cx = ux as i32 - 1024;
+            cz = uz as i32 - 1024;
+            records = (raw & !PROTECTED) as usize;
+            protected = raw & PROTECTED != 0;
+            at += CHUNK_REC_V27;
+        } else {
+            dim = *src.get(at).ok_or("short chunk header")?;
+            cx = get_u16(src, at + 1).ok_or("short chunk header")? as i16 as i32;
+            cz = get_u16(src, at + 3).ok_or("short chunk header")? as i16 as i32;
+            let raw = get_u16(src, at + 5).ok_or("short chunk header")?;
+            records = (raw & !PROTECTED) as usize;
+            protected = raw & PROTECTED != 0;
+            at += CHUNK_REC;
+        }
         if dim > 2 {
             return Err(format!("bad dimension {dim}"));
         }
@@ -472,12 +499,52 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
         let mut r = 0usize;
         while r < records {
             let tag = get_u16(src, at).ok_or("short record tag")?;
-            let blk = *src.get(at + 2).ok_or("short record block")?;
+            let blk0 = *src.get(at + 2).ok_or("short record block")?;
             if tag & WBOX == WBOX {
-                let v = *src.get(at + 3).ok_or("short world record")? as u32
-                    | ((*src.get(at + 4).ok_or("short world record")? as u32) << 8)
-                    | ((*src.get(at + 5).ok_or("short world record")? as u32) << 16);
-                at += 6;
+                // Normalise every world record to the legacy 24-bit payload:
+                // box (marker 0) extents + top y, or line/ribbon marker,
+                // direction, length and thickness. v27 stores the block in
+                // the payload of its 7-byte form.
+                let y0l = ((tag >> 8) & 0x3F) as u32;
+                let (blk, v) = if v27 && blk0 == EXT_MARK {
+                    let raw = *src.get(at + 3).ok_or("short world record")? as u32
+                        | ((*src.get(at + 4).ok_or("short world record")? as u32) << 8)
+                        | ((*src.get(at + 5).ok_or("short world record")? as u32) << 16)
+                        | ((*src.get(at + 6).ok_or("short world record")? as u32) << 24);
+                    at += EXT_REC;
+                    let mark = raw >> 28;
+                    if mark == 0 {
+                        (
+                            (raw >> 20) as u8,
+                            (raw & 0x7F) | (((raw >> 7) & 0x7F) << 7) | (((raw >> 14) & 0x3F) << 14),
+                        )
+                    } else if mark == LINE_MARK || mark == RIBBON_MARK {
+                        (
+                            (raw >> 11) as u8,
+                            (mark << 20)
+                                | (((raw >> 19) & 0xF) << 7)
+                                | (((raw >> 0) & 0xF) << 16)
+                                | ((raw >> 4) & 0x7F),
+                        )
+                    } else {
+                        return Err(format!("unknown v27 world-record shape 0x{mark:X}"));
+                    }
+                } else if v27 {
+                    let p = get_u16(src, at + 3).ok_or("short world box")? as u32;
+                    at += SMALL_BOX_REC;
+                    (
+                        blk0,
+                        (p & 0x3F)
+                            | (((p >> 6) & 0x3F) << 7)
+                            | ((y0l + ((p >> 12) & 0xF)) << 14),
+                    )
+                } else {
+                    let v = *src.get(at + 3).ok_or("short world record")? as u32
+                        | ((*src.get(at + 4).ok_or("short world record")? as u32) << 8)
+                        | ((*src.get(at + 5).ok_or("short world record")? as u32) << 16);
+                    at += 6;
+                    (blk0, v)
+                };
                 let lx = (tag & 15) as i32;
                 let lz = ((tag >> 4) & 15) as i32;
                 let y0 = ((tag >> 8) & 0x3F) as i32;
@@ -565,12 +632,12 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
                 let len = 1 + *src.get(at + 3).ok_or("short run record")? as usize;
                 let first = (tag & !RUN) as usize;
                 at += 4;
-                count_record(&mut parsed, dim, blk, RecordKind::Run, &mut chunk_records);
+                count_record(&mut parsed, dim, blk0, RecordKind::Run, &mut chunk_records);
                 let mut idx = first;
                 let end = first + len;
                 while idx < end {
                     let (lx, y, lz) = decode_cell(idx as u16);
-                    add_cell(&mut parsed, dim, cx * 16 + lx as i32, y as i32, cz * 16 + lz as i32, blk, false)?;
+                    add_cell(&mut parsed, dim, cx * 16 + lx as i32, y as i32, cz * 16 + lz as i32, blk0, false)?;
                     idx += 1;
                 }
             } else if tag & BOX != 0 {
@@ -582,7 +649,7 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
                 if x0l > x1l || y0 > y1 || z0l > z1l {
                     return Err("reversed local box".to_string());
                 }
-                count_record(&mut parsed, dim, blk, RecordKind::LocalBox, &mut chunk_records);
+                count_record(&mut parsed, dim, blk0, RecordKind::LocalBox, &mut chunk_records);
                 add_box_cells(
                     &mut parsed,
                     dim,
@@ -592,13 +659,13 @@ fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
                     cx * 16 + x1l as i32,
                     y1 as i32,
                     cz * 16 + z1l as i32,
-                    blk,
+                    blk0,
                 )?;
             } else {
                 at += 3;
                 let (lx, y, lz) = decode_cell(tag);
-                count_record(&mut parsed, dim, blk, RecordKind::Single, &mut chunk_records);
-                add_cell(&mut parsed, dim, cx * 16 + lx as i32, y as i32, cz * 16 + lz as i32, blk, false)?;
+                count_record(&mut parsed, dim, blk0, RecordKind::Single, &mut chunk_records);
+                add_cell(&mut parsed, dim, cx * 16 + lx as i32, y as i32, cz * 16 + lz as i32, blk0, false)?;
             }
             r += 1;
         }
@@ -1110,17 +1177,15 @@ fn encode_packed(parsed: &ParsedEdits, boxes: &[OutBox]) -> Result<Vec<u8>, Stri
     if headers > CHUNKS {
         return Err(format!("repack needs {headers} headers (max {CHUNKS})"));
     }
-    let mut out = vec![0u8; 2];
-    out[0..2].copy_from_slice(&(headers as u16).to_le_bytes());
+    // v27: marker word, header count, 5-byte chunk headers.
+    let mut out = vec![0xFFu8, 0xFFu8, 0, 0];
+    out[2..4].copy_from_slice(&(headers as u16).to_le_bytes());
     for ((dim, hcx, hcz), recs) in &groups {
-        out.push(*dim);
-        out.extend_from_slice(&(*hcx as i16).to_le_bytes());
-        out.extend_from_slice(&(*hcz as i16).to_le_bytes());
         let mut count = recs.len() as u16;
         if parsed.protected.contains(&(*dim, *hcx, *hcz)) {
             count |= PROTECTED;
         }
-        out.extend_from_slice(&count.to_le_bytes());
+        push_v27_header(&mut out, *dim, *hcx, *hcz, count)?;
         for rec in recs {
             match rec {
                 OutputShape::Box(b) => encode_box(&mut out, *dim, *hcx, *hcz, b)?,
@@ -1129,12 +1194,31 @@ fn encode_packed(parsed: &ParsedEdits, boxes: &[OutBox]) -> Result<Vec<u8>, Stri
         }
     }
     for (dim, cx, cz) in protected_only {
-        out.push(dim);
-        out.extend_from_slice(&(cx as i16).to_le_bytes());
-        out.extend_from_slice(&(cz as i16).to_le_bytes());
-        out.extend_from_slice(&PROTECTED.to_le_bytes());
+        push_v27_header(&mut out, dim, cx, cz, PROTECTED)?;
     }
     Ok(out)
+}
+
+/// A v27 chunk header: dim, chunk x/z biased by 1024 (11 bits each) and the
+/// record count with the protected flag on top.
+fn push_v27_header(
+    out: &mut Vec<u8>,
+    dim: u8,
+    cx: i32,
+    cz: i32,
+    count: u16,
+) -> Result<(), String> {
+    let ux = cx + 1024;
+    let uz = cz + 1024;
+    if !(0..2048).contains(&ux) || !(0..2048).contains(&uz) {
+        return Err(format!("chunk ({cx}, {cz}) outside the v27 header range"));
+    }
+    let (ux, uz) = (ux as u32, uz as u32);
+    out.push(dim | ((ux as u8 & 0x3F) << 2));
+    out.push(((ux >> 6) as u8 & 0x1F) | ((uz as u8 & 0x07) << 5));
+    out.push((uz >> 3) as u8);
+    out.extend_from_slice(&count.to_le_bytes());
+    Ok(())
 }
 
 #[derive(Copy, Clone)]
@@ -1174,6 +1258,19 @@ fn encode_box(
         out.extend_from_slice(&(idx | BOX).to_le_bytes());
         out.push(b.blk);
         out.extend_from_slice(&hi.to_le_bytes());
+    } else if (b.x1 - b.x0) <= 63
+        && (b.z1 - b.z0) <= 63
+        && (b.y1 - b.y0) <= 15
+        && b.blk != EXT_MARK
+    {
+        // Five-byte world box: extents and height, block in its own byte.
+        let v = (b.x1 - b.x0) as u32
+            | (((b.z1 - b.z0) as u32) << 6)
+            | (((b.y1 - b.y0) as u32) << 12);
+        out.extend_from_slice(&(idx | WBOX).to_le_bytes());
+        out.push(b.blk);
+        out.push(v as u8);
+        out.push((v >> 8) as u8);
     } else {
         let ex = (b.x1 - b.x0) as u32;
         let ez = (b.z1 - b.z0) as u32;
@@ -1181,12 +1278,13 @@ fn encode_box(
         if ex > MAX_EXT as u32 || ez > MAX_EXT as u32 || y1 > 63 {
             return Err("box out of encoding range".to_string());
         }
-        let v = ex | (ez << 7) | (y1 << 14);
+        let v = ex | (ez << 7) | (y1 << 14) | ((b.blk as u32) << 20);
         out.extend_from_slice(&(idx | WBOX).to_le_bytes());
-        out.push(b.blk);
+        out.push(EXT_MARK);
         out.push(v as u8);
         out.push((v >> 8) as u8);
         out.push((v >> 16) as u8);
+        out.push((v >> 24) as u8);
     }
     Ok(())
 }
@@ -1206,19 +1304,21 @@ fn encode_line(
     let idx = cell_idx(lx, l.y0 as usize, lz);
     let mark = if l.kind >= 2 { RIBBON_MARK } else { LINE_MARK };
     let thick = if l.kind >= 2 {
-        ((l.kind as u32 - 1) & 0xF) << 7
+        (l.kind as u32 - 1) & 0xF
     } else {
         0
     };
-    let v = (mark << 20)
-        | thick
-        | ((l.dir as u32 & 0xF) << 16)
-        | (((l.len - 2) as u32) & 0x7F);
+    let v = (mark << 28)
+        | (thick << 19)
+        | ((l.blk as u32) << 11)
+        | (((l.len - 2) as u32 & 0x7F) << 4)
+        | (l.dir as u32 & 0xF);
     out.extend_from_slice(&(idx | WBOX).to_le_bytes());
-    out.push(l.blk);
+    out.push(EXT_MARK);
     out.push(v as u8);
     out.push((v >> 8) as u8);
     out.push((v >> 16) as u8);
+    out.push((v >> 24) as u8);
     Ok(())
 }
 
@@ -1313,7 +1413,7 @@ fn vacuum_file(dev: &mut RamCard, name: &str, blocks: u16) -> Result<Option<Vacu
             }
         };
         let (new_parsed, new_len) = parse_packed(&new_edits)?;
-        let new_payload = replace_main_edits(
+        let mut new_payload = replace_main_edits(
             &payload,
             &l,
             at,
@@ -1321,6 +1421,12 @@ fn vacuum_file(dev: &mut RamCard, name: &str, blocks: u16) -> Result<Option<Vacu
             &new_edits,
             new_parsed.stats.records,
         )?;
+        // The repacked section is the self-describing v27 form. v25/v26 share
+        // the v27 payload layout, so name the file v27; v24 keeps its version
+        // because its chest records are laid out differently.
+        if (25..27).contains(&version) {
+            put_u16(&mut new_payload, 4, 27);
+        }
         let want_blocks = (new_payload.len() + 16 + 8191) / 8192;
         let _ = blocks;
         if want_blocks > DATA_BLOCKS {

@@ -29,10 +29,10 @@ use psx_mc::{
 
 /// Payload magic. A new layout bumps VERSION and teaches `layout` where its
 /// sections moved. Since 1.1.0 (VOXS v26) the reader keeps the current format
-/// plus the previous two: v26 reads v25 and v24. v26 keeps the v25 layout and
-/// adds the sloped-rail block states.
+/// plus the previous two: v27 reads v26, v25 and v24. v27 changes only the
+/// packed edit section's encoding (edits.rs).
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 26;
+const VERSION: u16 = 27;
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -182,8 +182,11 @@ pub(crate) const DEMO_TITLE: &str = "VOXIDE DEMO";
 // diagonals, and thickness 2..16 in payload bits 7..10).
 // Version 25 stores the slot inventory and 27-slot chests.
 // Version 26 keeps the v25 layout and adds the sloped-rail block-state palette
-// ids (233..238). The reader keeps the current format plus the previous two:
-// v26 reads v25 and v24; older saves go through docs/SAVE-CONVERSION.md.
+// ids (233..238).
+// Version 27 rewrites the packed edit section (edits.rs): a self-describing
+// marker, 5-byte chunk headers and 5-byte world boxes, so a 20,000-record
+// store fits one 14-block card file. The reader still parses v24..=v26
+// packed sections; older saves go through docs/SAVE-CONVERSION.md.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;
@@ -245,6 +248,7 @@ pub fn set_world(regions: u8) {
         EDITS.held_back = 0;
         CUR_SLOT = None;
         TARGET = 0;
+        SLOW_SAVE = false;
         CUR_NAME = *b"WORLD   ";
     }
 }
@@ -1125,6 +1129,18 @@ static mut JOB: CardJob<JOB_FRAMES> = CardJob::new();
 static mut PAYLOAD: usize = 0;
 /// A save refused before any card I/O because the edit store is too large.
 static mut REFUSE_SAVE: bool = false;
+/// The staged payload is big enough that the card write will take minutes;
+/// the saving screen says so instead of looking hung.
+static mut SLOW_SAVE: bool = false;
+/// Past this many payload bytes a save is about 900 card frames of commits,
+/// i.e. around a minute and a half at eight vblanks a frame.
+const SLOW_SAVE_BYTES: usize = 60_000;
+
+/// Does the save under way need the "large world" warning?
+#[optimize(size)]
+pub fn slow_save() -> bool {
+    unsafe { SLOW_SAVE }
+}
 /// The job is writing the assembled demo file in BUF, not a world save.
 static mut JOB_DEMO: bool = false;
 /// Demo slot picked by the current write plan (0xFF = none yet).
@@ -1187,6 +1203,7 @@ pub(crate) fn begin_demo_write(payload_len: usize) -> bool {
     }
     unsafe {
         PAYLOAD = payload_len;
+        SLOW_SAVE = payload_len >= SLOW_SAVE_BYTES;
         JOB_DEMO = true;
         DEMO_SLOT = 0xFF;
         DEMO_SAVED_SLOT = 0xFF;
@@ -1239,6 +1256,7 @@ fn start(p: &Player, day: u32, with_region: bool) {
         REFUSE_SAVE = !fit;
         if !fit {
             PAYLOAD = 0;
+            SLOW_SAVE = false;
             NEXT = TABLE;
             REGION_LEN = 0;
             WRONG_CARD = false;
@@ -1247,6 +1265,7 @@ fn start(p: &Player, day: u32, with_region: bool) {
             return;
         }
         PAYLOAD = serialize(p, day);
+        SLOW_SAVE = PAYLOAD >= SLOW_SAVE_BYTES;
         NEXT = TABLE;
         REGION_LEN = 0;
         if REGIONS > 1 && with_region {
@@ -1523,7 +1542,8 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     };
     let target_name = world_name(target);
     let target_name = world_name_str(&target_name);
-    let blocks = |len: usize| (len + 256).div_ceil(8192);
+    // Exact block count: the first block of a file holds less than the rest.
+    let blocks = crate::demo::blocks_for_len;
     // Check before staging anything: replacing a world reuses its old chain,
     // so only the blocks beyond what each file already owns are new.
     let mut need = blocks(main.len()).saturating_sub(listed_blocks(&list, n, target_name));
@@ -1531,7 +1551,14 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
         let s = next[region] as usize - 1;
         need += blocks(part.len()).saturating_sub(listed_blocks(&list, n, REGION_NAMES[region][s]));
     }
-    if psx_mc::DATA_BLOCKS - used < need {
+    // A card without a settings file must still have room for it after this
+    // save; otherwise a 14-block world would leave the profile homeless.
+    let reserve = if listed_blocks(&list, n, crate::SETTINGS_FILE) == 0 {
+        1
+    } else {
+        0
+    };
+    if psx_mc::DATA_BLOCKS < used + need + reserve {
         return Err(McError::NoSpace);
     }
     let icon = crate::card_icon::grass_block();

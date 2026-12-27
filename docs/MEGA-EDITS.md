@@ -19,17 +19,18 @@ restored: five times the records and **375,936 B less `.bss`** than 1.1.3.
 | Named home/protected chunks (`CHUNKS`) | 256 | **2,560** |
 | Record RAM | 8 B + 1 B kind = 9 B | 8 B + 5/8 B kind = **8.625 B** |
 | Edit-store `.bss` | 38,144 B | **185,835 B** |
-| Records per card save | 4,096 (boxes) | **4,096 boxes / 8,192 single cells** by byte budget |
-| Chunk headers per card save | 256 | 256 (unchanged) |
-| `.text` | 797,496 B | 794,668 B |
-| `.data` | 93,064 B | 92,968 B |
-| `.bss` | 1,094,160 B | **718,224 B** |
-| Boot-overlay headroom | 872 B | **382,648 B** |
+| Records per card save | 4,096 (boxes) | **20,000 small boxes / 35,461 single cells** by byte budget |
+| Chunk headers per card save | 256 | **1,280** |
+| `.text` | 797,496 B | 796,468 B |
+| `.data` | 93,064 B | 93,576 B |
+| `.bss` | 1,094,160 B | **883,136 B** |
+| Boot-overlay headroom | 872 B | **223,512 B** |
 
-The store is 4.9x 1.1.3's for +147,691 B, and the render trades below pay that
-back nearly three times over. `__bss_end` is `0x801980E8`; the boot overlay ends
-at `0x8019B448`, 382,648 B below `BOOT_RUN_END` (`0x801F8B00`). Both
-`make compile` gates (cache, inline) pass and the `no64` scan is clean.
+The store is 4.9x 1.1.3's for +147,691 B, and the v27 save buffers (`BUF` and
+`JOB`, both `CARD_MAX`-sized) add +164,912 B on top; the render trades below
+still pay for both. `__bss_end` is `0x801C0E88`; the boot overlay ends at
+`0x801C41E8`, 223,512 B below `BOOT_RUN_END` (`0x801FAB00`). Both `make
+compile` gates (cache, inline) pass and the `no64` scan is clean.
 
 ## Where the RAM came from
 
@@ -78,28 +79,41 @@ budget, not the u16, is what limits a save.
 
 ## Save behaviour
 
-The card layout is untouched in size and shape (VOXS v26, 6 B world records,
-`CARD_MAX = 2 + 256*7 + 4096*6 = 26,370 B`, 256 chunk headers). `BUF` and `JOB`
-keep their 1.1.3 sizes, so raising the save cap would have cost roughly 2.4x its
-size in RAM (both buffers hold a copy).
+The card format is VOXS v27. The edit section is self-describing (a `0xFFFF`
+marker word, then the header count) and packs tighter:
+
+* chunk header 5 B (dim 2 bits, chunk x/z biased by 1,024 in 11 bits each,
+  count 15 bits with the protected flag on top), up from 7 B;
+* single cell 3 B, x-run 4 B, chunk-local box 5 B (unchanged);
+* world box 5 B when its extents are <= 63 and its height <= 15: tag, the
+  block's full byte, then 6+6+4 bits of extents and height;
+* 7 B only for the hard cases (extents over 63, height over 15, every line and
+  ribbon): `0xFF` marker, then a u32 with the block and a shape nibble.
+
+`CARD_MAX = 4 + 1,280*5 + 20,000*5 = 106,404 B`, so a store of `CAP = 20,000`
+five-byte world boxes fits a **14-block** card file beside the one-block
+settings file (14 blocks hold 114,432 B; the non-edit sections take 6,178 B).
+`SAVE_CHUNKS` rises to 1,280 headers (a 640x640-block square). `BUF` and `JOB`
+grow to `MAX_PAYLOAD = 112,582 B`, about +163 KB of `.bss`; the render trades
+banked 382,648 B, so it fits.
 
 What changed is how that budget is spent. `card_representable()` used to require
-`n <= 4096`, which threw away most of the 26,370 B whenever the records were
-small (a single cell is 3 B on the card, a world box 6 B). It now admits by
-exact packed bytes (`Edits::packed_bytes()`), with an O(1) fast path for the old
-all-boxes case:
+`n <= 4096`, which threw away most of the budget whenever the records were
+small (a single cell is 3 B on the card, a world box 5 B). It now admits by
+exact packed bytes (`Edits::packed_bytes()`), with an O(1) fast path for stores
+of 4,096 records or fewer:
 
-| cheapest form | B/rec | 1 chunk header | 256 headers |
-| --- | ---: | ---: | ---: |
-| single cell (`EDIT_REC`) | 3 | 8,787 | 8,192 |
-| x-run (`RUN_REC`) | 4 | 6,590 | 6,144 |
-| chunk-local box (`BOX_REC`) | 5 | 5,272 | 4,915 |
-| world box / line / ribbon | 6 | 4,393 | 4,096 |
+| form | B/rec | 1 header | 3 headers | 14-block budget |
+| --- | ---: | ---: | ---: | ---: |
+| single cell (`EDIT_REC`) | 3 | 35,461 | 35,461 | 35,461 |
+| x-run (`RUN_REC`) | 4 | 26,596 | 26,595 | 26,595 |
+| chunk-local box (`BOX_REC`) | 5 | 21,276 | 21,275 | 21,275 |
+| small world box (`SMALL_BOX_REC`) | 5 | 21,276 | 21,275 | 20,000 (`CAP`) |
+| extended line/box (`EXT_REC`) | 7 | 15,197 | 15,196 | 15,196 |
 
-So a build of small edits saves **2x** the records in the same card budget, and
-a boxed build gains a few when it names few chunks (4,393 world boxes in one
-chunk against 4,096 before), because the header allowance no longer has to be
-spent to admit them.
+So a build of single cells still saves far more than `CAP` records, a full
+`CAP` store of small world boxes fits exactly, and only stores dominated by
+extended records (long lines, ribbons, huge boxes) stop at ~15,200.
 
 `save::start` also runs `Edits::compact_blocks()` *before* the fit test (the
 same pass `serialize_into` already ran): AIR leaf decay and remodel splits can
@@ -118,15 +132,10 @@ A store that still does not fit is refused **before any card I/O**:
   `save::Outcome::TooManyEdits`, shown as `WORLD EDIT LIMIT - NOT SAVED`
   (hardware-test outcome code 10).
 
-The whole 20,000-record store still does not fit the card in the worst case:
-8,192 single cells are 26,370 B, but 20,000 separate cells are 60 KB and
-20,000 world boxes are 120 KB, i.e. 2-4x the card's edit budget. The store is
-RAM headroom, not a promise that everything in it can be written. (The 65,535
-draft was 1.6x-3.2x a whole 120 KiB card.) A v27 card layout would be the next
-step; the cheap version is **8-byte world records** by storing home-chunk-
-relative x0/z0 (chunk index + 4+4 local bits instead of 15+15 world bits),
-which frees 10 bits a record and could also shrink the existing payload by
-~13%. That is a rewrite of the sort/merge/pack paths, not a constant.
+`save::plan` now preflights exact file sizes with `demo::blocks_for_len` (the
+first card block holds less than the rest) and reserves one block for the
+settings file when the card has none, so a 14-block world cannot leave the
+profile homeless.
 
 ## Height (deferred, with the numbers)
 
@@ -163,9 +172,9 @@ nowhere to go in a 3 B single cell. Every other form has slack: a run length
 is at most 15 (same-chunk x), box `hi` bits 14..15 are unused, plain world
 boxes leave payload bits 20..23 free, and line/ribbon bits 11..15 are unused.
 So a single cell at `y >= 64` can be written as a zero-length run (4 B) while
-the other forms stay their current size; the cheapest-save table shifts to
-6,590 cells in one chunk / 6,144 across 256 headers. That is a VOXS v27
-change (the branch already refuses incompatible stores rather than truncating).
+the other forms stay their current size. That would be the next format bump
+(v28, since v27 is the card squeeze); the branch already refuses incompatible
+stores rather than truncating.
 
 ## What it costs in play
 
@@ -198,29 +207,33 @@ All of these were already tight on 1.1.3; the branch spends them on the store.
   `tools/host-tests/.cargo/config.toml` and `tools/voxide-tools/.cargo/config.toml`
   set `RUST_MIN_STACK = 32 MiB`; the PS1 build only ever uses the static. New
   tests cover the packed 5-bit kind at byte boundaries, both directions of the
-  packed shift, the byte budget (`packed_single_cells_use_the_whole_card_budget`
-  fills one chunk to exactly `CARD_MAX` and refuses the next cell, about 8 s in
-  a debug build) and that the estimator equals the writer for the 3/4/5/6 B
-  record forms.
+  packed shift, the byte budget (`packed_cap_of_world_boxes_fills_the_card_budget`
+  fills `CAP` five-byte world boxes across `SAVE_CHUNKS` headers to exactly
+  `CARD_MAX`, about 5 s in a debug build) and that the estimator equals the
+  writer for the 3/4/5/7 B record forms. The v27 round-trip tests check both
+  the small-box and extended-record paths and the old v24..=v26 sections still
+  load.
 * `make compile PGO_VARIANT=hot=500`: link, cache gate, inline gate and `no64`
   pass. The PGO layout is stale by design (code changed); regenerate with
   `make pgo-order` before this ever merges.
 * PSoXide emulator (pinned emulator, no BIOS): boots to the title from the
   branch disc; the World list reads the card; the 4,096-record / 256-header
   `VASTX25` example save loads and the world renders.
-* In-game refusal check (emulator, loaded `VASTX25`, run on the 65,535 draft): the
-  pause menu read `EDITS FREE 61439 / 65535`, confirming all 4,096 card records
-  loaded into the larger RAM store. Mining one block moved it to `61438` (one
-  more record), and SAVE WORLD then showed `WORLD EDIT LIMIT - NOT SAVED`. The
-  card file's mtime and hash were unchanged, so the refusal happens before any
-  card I/O. The same path runs at 20,000; only `CAP` and the two display
-  numbers changed.
+* In-game refusal check (emulator, loaded `VASTX25`, run on the 65,535 draft
+  with the v26 card layout): the pause menu read `EDITS FREE 61439 / 65535`,
+  confirming all 4,096 card records loaded into the larger RAM store. Mining
+  one block moved it to `61438` (one more record), and SAVE WORLD then showed
+  `WORLD EDIT LIMIT - NOT SAVED`. The card file's mtime and hash were unchanged,
+  so the refusal happens before any card I/O. The same path runs at 20,000;
+  only `CAP` and the two display numbers changed.
 * In-game acceptance check (emulator, a playable `VASTX25` payload whose edit
-  section is replaced by 8,192 single cells, exactly `CARD_MAX` = 26,370 B,
-  run on the 65,535 draft): the world loaded and SAVE WORLD reported `SAVED`.
-  The card still inspects as 8,192 records / 256 headers / 26,370 B, so the
-  whole byte budget was written. The old `n <= SAVE_CAP` rule would have
-  refused this store.
+  section is replaced by 8,192 single cells, exactly the v26 `CARD_MAX` =
+  26,370 B, run on the 65,535 draft): the world loaded and SAVE WORLD reported
+  `SAVED`. The card still inspected as 8,192 records / 256 headers / 26,370 B,
+  so the whole byte budget was written. The old `n <= SAVE_CAP` rule would
+  have refused this store. These two checks predate v27; the v27 writer needs
+  its own emulator save/load of a ~20,000-record store on a card copy (planned
+  next).
 * The emulator can snapshot the loaded world (`--save-state-at-tick 6500
   --save-state-out vast-loaded.pstate`) and resume it with `--savestate`: a
   check that otherwise needs ~4 billion instructions to reach the world takes
@@ -242,6 +255,6 @@ All of these were already tight on 1.1.3; the branch spends them on the store.
   now derive from `CROSS_PLANT_QUADS`.
 * The World list prints the record count only (`EDITS n`): a fixed `/4096`
   denominator would be wrong now that the card budget is bytes and a save can
-  hold 8,192 single cells.
+  hold 35,461 single cells.
 * Do not raise `SAVE_CAP` while chasing RAM: `BUF` and `JOB` both hold
   `CARD_MAX`, so every save byte costs about 2.4 B of `.bss`.

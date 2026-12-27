@@ -876,6 +876,7 @@ fn save_recording_behind_screen(fb: &mut screen::Screen, font: &FontAtlas) -> sa
     }
     settle_gpu();
     loading::set_kind(loading::Kind::DemoSave);
+    loading::set_slow_save(save::slow_save());
     loop {
         loading::draw(
             font,

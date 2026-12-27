@@ -6341,6 +6341,7 @@ pub(crate) fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
     if !unsafe { SAVING_SCREEN } {
         settle_gpu();
         loading::set_kind(loading::Kind::Save);
+        loading::set_slow_save(save::slow_save());
         unsafe { SAVING_SCREEN = true };
     }
     loading::draw(

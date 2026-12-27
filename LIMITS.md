@@ -89,10 +89,12 @@ coordinates: 4,096 records across at most 256 home chunks, 8 B per record (x/z 1
 offset, 7-bit extents, y0/y1 6-bit, block u8; dimension implicit in sorted runs). A single
 cell, line, wall, floor, roof or filled cuboid of one block is one record, even across
 chunk borders, up to 128 cells (8 chunks) per horizontal axis and x/z ±16,384 blocks.
-Overwriting a cell splits its box around it. A save (VOXS v26; same layout as v25, reads and migrates v25/v24) writes packed
-records: single cell 3 B, x-run 4 B, chunk-local box 5 B, world box/line/ribbon
-6 B. Older saves go through `docs/SAVE-CONVERSION.md`; adjacent same-block v21
-boxes merge into one world box on load. When the store
+Overwriting a cell splits its box around it. A save (VOXS v27; reads and
+migrates v26/v25/v24) writes packed records: single cell 3 B, x-run 4 B,
+chunk-local box 5 B, small world box 5 B, and a 7 B extended record for long
+lines, ribbons and oversized boxes; chunk headers are 5 B and a save may name
+1,280 of them. Older saves go through `docs/SAVE-CONVERSION.md`; adjacent
+same-block v21 boxes merge into one world box on load. When the store
 is full an edit that needs a new or split record is refused and the toast WORLD EDIT LIMIT
 shows; a blast logs its craters only if all of them fit, so a crater never comes back half
 filled. On chunk regeneration `sync_chunk` drops matching cells inside that chunk (clipping
@@ -110,12 +112,13 @@ The `wip/mega-edits` experiment raises the in-RAM store to 20,000 records
 across 2,560 chunk names and packs the shape kind to 5 bits a record. It pays
 for the extra RAM from the render side (draw distance, world quads, AO) and
 keeps 1.1.3's plant density: 128 plant-pool quads and 192 per-chunk
-plant/shape entries. The card budget itself is unchanged (`CARD_MAX` 26,370 B,
-256 chunk headers) but is now spent in bytes rather than records: 8,192
-single-cell edits in 256 chunks (8,787 in one chunk), a store of world boxes
-4,096, and anything over the budget gets an explicit `WORLD EDIT LIMIT - NOT
-SAVED`. A coalescing pass runs before the check, so fragmented pieces are
-repacked first.
+plant/shape entries. VOXS v27 spends 14 of the card's 15 data blocks on a world
+and keeps one for the settings file: `CARD_MAX` 106,404 B over 1,280 five-byte
+chunk headers. That holds 35,461 single-cell edits, a full 20,000-record store
+of small world boxes, or about 15,200 extended (7 B) records; anything over the
+budget gets an explicit `WORLD EDIT LIMIT - NOT SAVED`. The wider `BUF`/`JOB`
+costs about 163 KB of `.bss`, paid from the banked render trades. A coalescing
+pass runs before the check, so fragmented pieces are repacked first.
 Details and the RAM trades are in `docs/MEGA-EDITS.md`.
 
 ## Redstone

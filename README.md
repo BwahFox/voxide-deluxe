@@ -23,11 +23,12 @@ chunks once you are done with any builds in them.
 The `wip/mega-edits` experiment raises the in-RAM store to 20,000 records
 (five times 1.1.3) at the cost of draw distance, world-quad/AO pools and some UI
 space. Plants are back to 128 quad slots (from 256) and 192 per-chunk entries
-(unchanged), which is enough that fields and gardens look normal again. The card
-write budget is unchanged and
-is now spent in bytes: 8,192 single-cell edits across 256 chunks (8,787 in one
-chunk) fit, or 4,096 world boxes, and anything past that refuses to save with
-`WORLD EDIT LIMIT - NOT SAVED`. See `docs/MEGA-EDITS.md`.
+(unchanged), which is enough that fields and gardens look normal again. VOXS
+v27 squeezes the card so a world takes 14 of the 15 data blocks and the
+settings file keeps the last: 35,461 single-cell edits, a full 20,000-record
+store of small world boxes, or about 15,200 long lines/ribbons fit, and anything
+past that refuses to save with `WORLD EDIT LIMIT - NOT SAVED`. Large saves take
+a minute or more, and the saving screen now says so. See `docs/MEGA-EDITS.md`.
 
 ## Technical details
 
