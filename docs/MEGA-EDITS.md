@@ -359,25 +359,23 @@ a card read per world. On the frontend that is a 4.3 s no-poll stall for the
 13-block Sprawl and under a second for the 2-block one — the list gets faster
 in proportion to the file, not just the save.
 
-Two things this does **not** do yet:
+What is still open, in the order it matters:
 
 * **It does not buy records.** `save::start` preflights
   `blocks_for_len(payload)` on the *uncompressed* payload and reserves blocks
   for the settings file, so the card budget is still spent as if nothing
   compressed. Compression today buys time and headroom (a sprawling world that
-  used 13 blocks now leaves 13 free), not a bigger `CAP`. Turning the win into
-  capacity means encoding before the preflight — which is the staged encoder
-  again, not a new format.
-* **It is not in-place, and that is a regression today.** `write_compressed`
-  goes through `write_inner`, which allocates the *whole* new file before
-  releasing the old one, unlike the `write_in_place` the save path used. A card
-  whose world already fills it has no second copy of room, so a 14-block world
-  that re-saves fine today would now be refused with `MEMORY CARD FULL`. Any
-  compressed replacement is only 2–3 blocks, so this disappears the moment the
-  world is stored compressed — but the *first* save on an already-full card
-  fails, which makes this build a measurement build, not a shippable one. The
-  fix is a `write_compressed_in_place` in the SDK next to `write_in_place`
-  (`write_in_place_inner` is private today).
+  used 13 blocks now leaves 11 free), not a bigger `CAP`. Turning the win into
+  capacity means encoding once into `PACKED` *before* the preflight and staging
+  those bytes — the staged encoder shape, not a new format. That is the one
+  change that would let `CAP` spend the ~160 KB of free RAM it currently cannot
+  use for anything storable.
+* **`SLOW_SAVE` keys on the wrong number.** It warns whenever the *uncompressed*
+  payload passes 60,000 B, so a compressed save that takes 0.7 s still tells the
+  player it may be slow. It should key on the stored bytes (or on records).
+* **The shipping build needs the fork.** Until `psx-mc` carries the patch, this
+  branch's own save path is the copy-first `write_compressed`, which a full card
+  refuses. See "Both changes belong in the fork" below.
 
 ### End to end: the game itself wrote the Sprawl at 3 blocks
 
@@ -395,8 +393,8 @@ DOWN, SAVE WORLD):
 
 `save-inspect` reads the new file back through the SDK decoder — 3 blocks,
 99,813 B, a valid v27 header and edit section — so the chain finder's stream is
-what the shipping reader accepts. The six-record difference is the save's own
-coalescing pass (6 chunk-local boxes folded into larger ones), not the codec.
+what the shipping reader accepts. The file is 6 records smaller, and that part
+is *not* the codec: it is `sync_chunk`'s base-match drop, checked below.
 
 The save's synchronous part is two no-poll spans in the route log, **0.453 s**
 (pack and encode) and **0.239 s** (the rest of the plan), after which the card
@@ -404,6 +402,38 @@ frames pace as usual; the SDK scan would have spent ~3.5 s on the encode of
 this payload alone. The 13-block read before the save was a 7.6 s no-poll span on
 the load screen. Nothing was lost: the card had 2 free blocks and the in-place
 write needed none.
+
+#### Nothing was lost in the six records
+
+A smaller file is only good news if the world is the same. Checked four ways,
+with `tools/voxide-tools`' `save-diff` and `cells_dump`:
+
+| check | result |
+| --- | --- |
+| cell diff, plain card vs saved card | 354 missing, **0 added, 0 changed** |
+| the missing cells, grouped | 3 stone slabs 10x1x11 at y=3, 3 air pockets (3x3x1, 3x3x1, 2x3x1) — 6 records |
+| `Edits::read_packed` vs the tools' independent parser, on the plain card | **596,861 cells both** |
+| load -> `write_packed` -> reload, on the host | **596,861 cells, 99,344 B both ways** |
+
+So the loss is 6 whole records dropped *before* the writer, and the writer
+itself round-trips losslessly. `world.rs::replay_edits` says why, on the frame a
+chunk completes:
+
+```rust
+EDITS.sync_chunk(dim, cx, cz, |cell, b| bstate::migrate(b) != rget(s, cell as usize));
+```
+
+An edit is discarded only when it equals the block the generator just produced
+in memory, and `for_chunk` then applies everything that survived. Dropping a
+cell that equals the base cannot change the chunk, so the three stone slabs
+inside generated stone and the three air pockets in generated air were already
+no-ops. That is the invariant; it needs no generator parity to hold, because the
+comparison is against the terrain actually in memory.
+
+Confirmed visually as well: the plain card and the saved card loaded with the
+same inputs, screenshots at ticks 2600/2800/3000, and the terrain band differs
+by **0 pixels** — the only deltas are drifting clouds, the held-item arm and one
+mob that wandered in, none of which a save stores.
 
 ### The encoder's finder is the real blocker, and it has a measured fix
 
