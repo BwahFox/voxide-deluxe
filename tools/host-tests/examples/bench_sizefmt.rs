@@ -41,6 +41,153 @@ fn random_bytes(n: usize) -> Vec<u8> {
     out
 }
 
+/// The SDK encoder with the search window as a parameter, so the ratio/time
+/// trade of a shorter scan can be measured without touching the codec. The
+/// decoder still accepts 4096, so a smaller encoder window is format-neutral;
+/// at 4096 this must produce byte-identical output to `psx_mc::compress`.
+fn compress_window(src: &[u8], dst: &mut [u8], window: usize) -> Option<usize> {
+    let mut pos = 0usize;
+    let mut push = |dst: &mut [u8], pos: &mut usize, b: u8| -> Option<()> {
+        if *pos == dst.len() {
+            return None;
+        }
+        dst[*pos] = b;
+        *pos += 1;
+        Some(())
+    };
+    let mut i = 0;
+    while i < src.len() {
+        let flag_pos = pos;
+        push(dst, &mut pos, 0)?;
+        let mut flag = 0u8;
+        let mut bit = 0;
+        while bit < 8 && i < src.len() {
+            let start = i.saturating_sub(window);
+            let max_len = 18.min(src.len() - i);
+            let mut best_len = 0;
+            let mut best_dist = 0;
+            let mut j = start;
+            while j < i {
+                let mut l = 0;
+                while l < max_len && src[j + l] == src[i + l] {
+                    l += 1;
+                }
+                if l > best_len {
+                    best_len = l;
+                    best_dist = i - j;
+                    if l == max_len {
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if best_len >= 3 {
+                let token = (((best_dist - 1) as u16) << 4) | (best_len - 3) as u16;
+                push(dst, &mut pos, (token >> 8) as u8)?;
+                push(dst, &mut pos, token as u8)?;
+                i += best_len;
+            } else {
+                flag |= 1 << bit;
+                push(dst, &mut pos, src[i])?;
+                i += 1;
+            }
+            bit += 1;
+        }
+        dst[flag_pos] = flag;
+    }
+    Some(pos)
+}
+
+/// The same bitstream through a hash-chain finder instead of the linear scan.
+/// `head[h]` is the newest position hashing to `h`, `prev[i]` chains older ones;
+/// each position follows at most `limit` candidates. This is the classic LZSS
+/// match finder: two orders of magnitude less work, and usually *better*
+/// matches than the exhaustive scan because the budget goes to plausible
+/// candidates instead of every byte in the window.
+fn compress_chain(src: &[u8], dst: &mut [u8], limit: usize) -> Option<usize> {
+    const WIN: usize = 4096;
+    const HASH: usize = 4096;
+    let mut head = vec![usize::MAX; HASH];
+    let mut prev = vec![usize::MAX; WIN];
+    let mut pos = 0usize;
+    let mut put = |dst: &mut [u8], pos: &mut usize, b: u8| -> Option<()> {
+        if *pos == dst.len() {
+            return None;
+        }
+        dst[*pos] = b;
+        *pos += 1;
+        Some(())
+    };
+    let mut i = 0usize;
+    while i < src.len() {
+        let flag_pos = pos;
+        put(dst, &mut pos, 0)?;
+        let mut flag = 0u8;
+        let mut bit = 0;
+        while bit < 8 && i < src.len() {
+            let max_len = 18.min(src.len() - i);
+            let mut best_len = 0;
+            let mut best_dist = 0;
+            if max_len >= 3 {
+                let h = (((src[i] as usize) << 5) ^ (src[i + 1] as usize) ^ ((src[i + 2] as usize) << 10))
+                    & (HASH - 1);
+                let mut cand = head[h];
+                let mut taken = 0;
+                while cand != usize::MAX && taken < limit {
+                    let dist = i - cand;
+                    if dist > WIN {
+                        break;
+                    }
+                    let mut l = 0;
+                    while l < max_len && src[cand + l] == src[i + l] {
+                        l += 1;
+                    }
+                    if l > best_len {
+                        best_len = l;
+                        best_dist = dist;
+                        if l == max_len {
+                            break;
+                        }
+                    }
+                    cand = prev[cand & (WIN - 1)];
+                    taken += 1;
+                }
+            }
+            if best_len >= 3 {
+                let token = (((best_dist - 1) as u16) << 4) | (best_len - 3) as u16;
+                put(dst, &mut pos, (token >> 8) as u8)?;
+                put(dst, &mut pos, token as u8)?;
+                for k in 0..best_len {
+                    if i + k + 2 < src.len() {
+                        let h = (((src[i + k] as usize) << 5)
+                            ^ (src[i + k + 1] as usize)
+                            ^ ((src[i + k + 2] as usize) << 10))
+                            & (HASH - 1);
+                        prev[(i + k) & (WIN - 1)] = head[h];
+                        head[h] = i + k;
+                    }
+                }
+                i += best_len;
+            } else {
+                if i + 2 < src.len() {
+                    let h = (((src[i] as usize) << 5)
+                        ^ (src[i + 1] as usize)
+                        ^ ((src[i + 2] as usize) << 10))
+                        & (HASH - 1);
+                    prev[i & (WIN - 1)] = head[h];
+                    head[h] = i;
+                }
+                flag |= 1 << bit;
+                put(dst, &mut pos, src[i])?;
+                i += 1;
+            }
+            bit += 1;
+        }
+        dst[flag_pos] = flag;
+    }
+    Some(pos)
+}
+
 fn main() {
     let path = std::env::args().nth(1).expect("usage: bench_size <save.voxs> | --random [bytes]");
     if path == "--random" {
@@ -56,6 +203,16 @@ fn main() {
         println!("incompressible {n} B -> {got} B ({:.1}%)", 100.0 * got as f64 / n as f64);
         println!("encode time (host release): {enc:?}");
         println!("host MB/s: {:.1}", n as f64 / 1e6 / enc.as_secs_f64());
+        for limit in [4usize, 16] {
+            let t = std::time::Instant::now();
+            let got = compress_chain(&src, &mut out, limit).expect("compress");
+            let e = t.elapsed();
+            println!(
+                "hash chain limit {limit:2}: {got} B, {:?} ({:.1} MB/s)",
+                e,
+                n as f64 / 1e6 / e.as_secs_f64()
+            );
+        }
         return;
     }
     let bytes = std::fs::read(&path).expect("read save");
@@ -91,6 +248,47 @@ fn main() {
         whole,
         100.0 * whole as f64 / bytes.len() as f64
     );
+    if std::env::args().any(|a| a == "--window") {
+        println!("window sweep (same bitstream, shorter search):");
+        for w in [4096usize, 2048, 1024, 512, 256, 128] {
+            let t = std::time::Instant::now();
+            let n = compress_window(&bytes, &mut out, w).expect("compress");
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            let same = w != 4096 || out[..n] == out[..whole];
+            println!(
+                "  window {w:4}: {n:6} B ({:5.1}%)  {ms:7.1} ms{}",
+                100.0 * n as f64 / bytes.len() as f64,
+                if w == 4096 && same { "  (identical to the SDK codec)" } else { "" }
+            );
+        }
+    }
+    if std::env::args().any(|a| a == "--chain") {
+        println!("hash-chain finder on the whole payload:");
+        for limit in [4usize, 16, 64] {
+            let t = std::time::Instant::now();
+            let n = compress_chain(&bytes, &mut out, limit).expect("compress");
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            let mut back = vec![0u8; bytes.len()];
+            let mut i = 0usize;
+            let got = psx_mc::compress::decompress_from(
+                || {
+                    if i == n {
+                        None
+                    } else {
+                        i += 1;
+                        Some(out[i - 1])
+                    }
+                },
+                &mut back,
+            );
+            let ok = got == Some(bytes.len()) && back == bytes;
+            println!(
+                "  limit {limit:3}: {n:6} B ({:5.1}%)  {ms:6.2} ms  round trip {}",
+                100.0 * n as f64 / bytes.len() as f64,
+                if ok { "identical" } else { "BROKEN" }
+            );
+        }
+    }
     let mut out2 = vec![0u8; section.len() * 2 + 4096];
     let ed = psx_mc::compress::compress(section, &mut out2).expect("compress");
     println!(

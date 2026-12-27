@@ -369,6 +369,41 @@ Two things this does **not** do yet:
   refused. The fix is a `write_compressed_in_place` in the SDK next to
   `write_in_place` (`write_in_place_inner` is private today).
 
+### The encoder's finder is the real blocker, and it has a measured fix
+
+The SDK encoder's match search is a linear scan of the whole 4 KB window at
+every position. On the showcase that is cheap because long matches skip most
+positions, but a world whose records share little has no such luck: every
+position scans 4096 bytes and finds nothing. Host release, 100 KB:
+
+| payload | linear scan | hash chain (16 candidates) |
+| --- | ---: | ---: |
+| Great Sprawl | 24 ms → 15,976 B (16.0%) | **0.78 ms** → 16,166 B (16.2%) |
+| incompressible (`--random`) | **419 ms** → 112,470 B | **1.9 ms** → 112,470 B |
+
+Scaled to a 33 MHz R3000 with a 1 KB data cache, 419 ms of host scan is a
+freeze of tens of seconds — past anything that can be called a slow save. The
+hash chain is ~30× faster on real data and ~220× faster on the worst case, for
+the same bitstream (the decoder does not change, so the format does not change)
+and essentially the same ratio: the budget goes to plausible candidates instead
+of every byte in the window.
+
+A shorter scan window is *not* a substitute, which is worth knowing before
+anyone tries it as the cheap option — the ratio collapses and the time does not
+improve, because fewer matches means more positions to scan:
+
+| encoder window | ratio | host time |
+| --- | ---: | ---: |
+| 4096 | 16.0% | 16.6 ms |
+| 1024 | 24.3% | 11.9 ms |
+| 256 | 67.7% | 13.3 ms |
+
+Both finders are measured by `bench_sizefmt --window` and `--chain`; the chain
+one is a prototype in that example, not in the SDK. Shipping it means replacing
+`longest_match` and adding `head`/`prev` tables (~32 KB of `.bss` for absolute
+positions, halved with ring indices) — the encoder's only real RAM cost, and one
+that the staged-sink rewrite above would pay for out of the buffer it removes.
+
 The gate needs `psx-gate.toml` to hold one `psx-mc/compress` exception
 (`kind = "feature"`, rule 2). That file is the SDK's sanctioned per-program
 escape and keeps `make psoxide` valid; editing `.psoxide/sdk/profile.toml`
