@@ -250,6 +250,53 @@ remainder on alleys and lamps; `sprawl_map` renders a top-down PPM of the
 edited columns.
 
 
+## What a world file costs, and what compression would buy
+
+Measured on the Great Sprawl with `tools/host-tests/examples/bench_sizefmt.rs`
+(`cargo run --release --example bench_sizefmt -- save.voxs`):
+
+| | |
+| --- | ---: |
+| payload | 99,843 B |
+| edit section | 99,344 B (**99.5%** of the file) |
+| header, player, signs, vehicles | 499 B |
+| per record | 5 B (19,681 records, 1,280 named chunks) |
+| per cell | 0.17 B (596,861 cells) |
+
+The edit section is the file. Everything else a world carries — player, time,
+signs, vehicles, chests, seed — is under 0.5% of a big save, so size work is
+edit-record work and nothing else.
+
+`psx_mc::compress` (the LZSS the card already knows how to read back, behind
+the SDK's `compress` feature) takes that section from 99,344 B to **15,870 B
+(16.0%)**, byte-identical on the round trip, and the whole payload from 99,843
+to 15,976 B. The records are highly redundant — the same kinds, coordinates
+that step by one, repeated chunk headers — which is exactly what a 4 KB-window
+LZSS eats.
+
+That is the single largest lever available for card capacity:
+
+* **Blocks.** The 13-block showcase would be ~3 blocks, and the full 14-block
+  budget (106,404 B of edits) would hold roughly **600 KB of packed records** —
+  six times the cells, or the same world plus room for height, regions and
+  whatever the next feature wants.
+* **RAM.** `JOB` is a `CardJob<JOB_FRAMES>` sized to stage the whole payload,
+  ~112 KB of `.bss`. A compressed file is a sixth of that, so the staging
+  buffer could shrink to ~19 KB and hand ~90 KB back to the game.
+* **What it costs.** The encoder is the open question: the SDK's `compress` is
+  a naive O(n·window) scan that takes 22 ms on the host for this section, so
+  the PS1 estimate is a second or two — fine for a save if it runs through the
+  same packing bar (`save::begin_with` already paces exactly this kind of
+  work), but it should be measured on the frontend before it is promised, and
+  a hash-chain finder is the obvious fallback. The decoder is already the read
+  path (`Card::read` decompresses into the caller's buffer with no scratch).
+
+The one structural snag is that `Card::write_compressed` wants a scratch buffer
+as large as the payload, because the container header needs the compressed
+length before the first frame is staged. The clean fix is a staging sink: the
+job builds files as frames through `Card<Staged>`, so an encoder that emits into
+the stage instead of a scratch array needs no payload-sized buffer at all.
+
 ## Height (deferred, with the numbers)
 
 The world is 64 blocks tall (`CHU`); raising it does **not** raise terrain, so
