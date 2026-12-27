@@ -353,6 +353,12 @@ paced frames and feeds them straight to the decoder, so decompression is spread
 across the same bar the read draws. The still stretch that is left after the bar
 fills is the post-parse store walk described above, unchanged.
 
+One more win falls out for free: `save::worlds()` reads the **whole world file**
+to pick the name, day and edit count out of its header, so the WORLDS list pays
+a card read per world. On the frontend that is a 4.3 s no-poll stall for the
+13-block Sprawl and under a second for the 2-block one — the list gets faster
+in proportion to the file, not just the save.
+
 Two things this does **not** do yet:
 
 * **It does not buy records.** `save::start` preflights
