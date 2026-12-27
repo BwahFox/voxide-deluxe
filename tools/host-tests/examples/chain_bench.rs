@@ -1,4 +1,4 @@
-#[path = "/home/emily/.build/voxide-deluxe/game/src/fastlz.rs"]
+#[path = "../../../game/src/fastlz.rs"]
 mod fastlz;
 use std::time::Instant;
 
