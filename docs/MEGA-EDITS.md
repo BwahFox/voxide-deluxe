@@ -448,7 +448,45 @@ then the gap between the route tick where `port1_polls` stops and the row where
 it resumes is the encode, in `cpu_tick`. Deleting that one call restores the
 1.1.3 boot timeline, which is the control.
 
-### Both changes have to happen upstream
+### The patch, ready to apply
+
+`docs/sdk/psx-mc-lzss-chain.patch` carries both changes against `psx-mc` at the
+pinned revision, applied at the fork root (`git apply`):
+
+* **`compress_with(src, dst, &mut Tables)`** — the hash-chain finder. `Tables`
+  is 16 KiB of `u16` rings; the token loop moved into a private `encode` shared
+  with the existing scan through a small `Finder` trait, so both finders emit
+  the same bitstream and `compress` keeps its signature and behaviour.
+* **`Card::write_compressed_with`**, **`Card::write_compressed_in_place`** and
+  **`Card::write_compressed_in_place_with`**. The in-place pair is the one a
+  crowded card needs: the copy-first path allocates the whole new file before
+  releasing the old, and a card with no free block refuses it — which is
+  precisely the case compression exists for.
+* **Two crate tests**: both finders decode identically and stay within a quarter
+  of the scan's stored size, and a compressed in-place re-save succeeds on a
+  card with zero free blocks where `write_compressed` fails.
+
+On the game side the write becomes three lines in `save::plan`: keep a
+`psx_mc::compress::Tables` static, and call
+
+```rust
+card.write_compressed_in_place_with(target_name, FILE_TITLE, main, scratch, tables)?;
+```
+
+`game/src/fastlz.rs` is the reference implementation and the console lab until
+then; after the pin bump the lab can call the SDK's `compress_with` and the
+module goes away.
+
+Checked against the pinned tree, not just reasoned about: the patch applied to
+`.psoxide/sdk/crates/psx-mc` with no fuzz, `cargo test -p psx-mc --features
+compress` ran **62 passed** in 0.16 s (the two new ones included), the two
+`tools/host-tests` suites that touch compression still passed against it, and
+the PS1 build of `game` with `save::plan` flipped to
+`write_compressed_in_place_with` completed with cache-gate and inline-gate both
+`PASS`. The pinned tree was then restored byte for byte. `docs/sdk/README.md`
+has the apply/verify/bump steps.
+
+### Both changes belong in the fork
 
 Two pieces belong inside `psx-mc` itself, not in this game:
 
@@ -458,10 +496,10 @@ Two pieces belong inside `psx-mc` itself, not in this game:
   encoder has nowhere to put its output. `write_compressed_in_place` is the same
   gap seen from the other side (the in-place caveat above).
 
-`.psoxide/` is hydrated from the pinned fork and is not tracked here, so that
-work belongs on `BwahFox/PSoXide` (`voxide-opt`) followed by a lock bump. What
-this branch carries is everything around it: the v27 store, the card plan, the
-paced screens, the warning, and the numbers that say what the SDK has to do.
+`.psoxide/` is hydrated from the pin and is not tracked here, so the change
+lands on `BwahFox/PSoXide` (`voxide-opt`) followed by a lock bump; this branch
+carries everything around it: the v27 store, the card plan, the paced screens,
+the warning, and the numbers that say what the fork has to do.
 
 The staged write itself is proved on the host instead: `tools/host-tests/
 tests/staged_compressed_write.rs` plans a `Card::write_compressed` into a
