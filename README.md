@@ -23,19 +23,23 @@ chunks once you are done with any builds in them.
 The `wip/mega-edits` experiment raises the in-RAM store to 20,000 records
 (five times 1.1.3) at the cost of draw distance, world-quad/AO pools and some UI
 space. Plants are back to 128 quad slots (from 256) and 192 per-chunk entries
-(unchanged), which is enough that fields and gardens look normal again. VOXS
-v27 squeezes the card so a world takes 14 of the 15 data blocks and the
-settings file keeps the last: 35,461 single-cell edits, a full 20,000-record
-store of small world boxes, or about 15,200 long lines/ribbons fit, and anything
-past that refuses to save with `WORLD EDIT LIMIT - NOT SAVED`. World files are
-stored through the game's own codec, which folds the repetitive edit records
-into a fraction of their size: the 600,000-cell Great Sprawl writes back as a
-single block instead of thirteen, so the card budget is no longer what limits a
-save - the 20,000-record store is. See `docs/MEGA-EDITS.md`.
+(unchanged), which is enough that fields and gardens look normal again. Chunks
+are 128 blocks tall (was 64), so there is room to build high; terrain keeps its
+old profile, and a save reads the older v26/v25 formats. VOXS v28 squeezes the
+card so a world takes at most 14 of the 15 data blocks and the settings file
+keeps the last: 35,461 single-cell edits, a full 20,000-record store of small
+world boxes, or about 15,200 long lines/ribbons fit, and anything past that
+refuses to save with `WORLD EDIT LIMIT - NOT SAVED`. World files are stored
+through the game's own codec, which folds the repetitive edit records into a
+fraction of their size: the 600,000-cell Great Sprawl writes back as a single
+block instead of thirteen, so the card budget is no longer what limits a save -
+the 20,000-record store is. Cards written by a v27 development build convert
+once with `save-convert` (see `docs/SAVE-CONVERSION.md`). See
+`docs/MEGA-EDITS.md`.
 
 ## Technical details
 
-The world is chunked and streamed. Chunks are 16x16x64 and recentre on the
+The world is chunked and streamed. Chunks are 16x16x128 and recentre on the
 player as you walk, so it never runs out. Terrain comes from seeded fixed-point
 noise, which gives biomes, caves, ore banded by depth, lava pockets and a sea
 level, with trees scattered on top of that.

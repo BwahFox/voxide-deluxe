@@ -786,11 +786,14 @@ the number the packed bytes actually take:
   block keeps the plain saving screen. The record-count estimate still shows the
   warning while a 12k+ record store is being packed.
 * Link cost: `SAVE_TABLES` +16,384 B `.bss` (`PACKED` was already there, 24 KiB).
-  The shipping variant leaves **124,104 B** free RAM and passes both gates.
+  The shipping variant left **124,104 B** free RAM before the 128-tall change
+  and passes both gates; height alone leaves **65,528 B** (see below), and the
+  DEMO7 v24 demo exception takes another 13,440 B.
 
 Host, on real payloads (`codec-v2`): the Sprawl 99,843 -> **7,603 B** (7,920 B
 is one block, so 317 B spare) and the synthetic 20,000-record world
-106,753 -> **4,421 B**, both one block.
+106,753 -> **4,421 B**, both one block. After the 128-tall change the same
+Sprawl payload is 100,631 -> **7,815 B**, still one block (105 B spare).
 
 ### End to end: the console wrote the Sprawl at one block
 
@@ -926,44 +929,90 @@ Loading a card demo costs a **250-tick** read plus a **107-tick** disc layout
 read; the attract CD demo costs **243 + 157**. The card read, not the decoder,
 is the wait: decompression is noise next to the PS1 card protocol.
 
-## Height (deferred, with the numbers)
+## Height 128
 
-The world is 64 blocks tall (`CHU`); raising it does **not** raise terrain, so
-the extra rows are one air run per column. The costs are:
+The world is 128 blocks tall: `CH`/`CHU` are 128 (was 64). Terrain generation
+still produces the old profile, so the new rows are one air run per column --
+this buys headroom for builds (and for a later terrain pass), not taller
+mountains.
 
-* **Edit records.** `y0` and `y1` are 6 bits each. 65..128 rows need 7 each, so
-  the record needs two more bits. The cheapest home is the byte-packed kind
-  stream (5 bits a record, three unused at the end): widen it to 7 bits, which
-  takes a record from `8.625` to `8.875` B (`+5,000 B` at `CAP = 20,000`; the
-  65,535 draft would have paid `+16,382 B`).
-* **Mesher masks.** `Mask64` is `[u32; 2]`; 128 rows need `[u32; 4]`. The
-  CHU-sized statics (`FMASK`, `FMASK_BITS`, `Y_COLS`, `SPEC`, `COL_MESH`,
-  `COL_SEE`) grow by `+11,776 B` (`Mask96` would be `+5,760 B`, but it buys
-  only 65..96 rows, so 128 is the better trade).
-* **RLE arena.** No new `.bss`: each column gains one `(AIR, n)` pair (512 B a
-  chunk), which fits the existing 6,016 B `BLK_BUDGET` headroom.
+Measured from the shipping `hot=500` link (SDK 15fa85b5 plus the local `psx-mc`
+fork), it costs **58,576 B**: the branch had 124,104 B free before and leaves
+**65,528 B** free with 63,640 B of boot-overlay headroom after. Where it goes:
 
-So 128 high adds about `16,776 B` at `CAP = 20,000`: 11,776 of masks plus 5,000
-of record width, both of which fit inside the 382,648 B the render trades
-banked. Height no longer competes with the edit store at all. The first draft
-did: at 65,535 the boot overlay had 2,488 B free, so 128 high would have meant
-dropping `CAP` to about 62,600 to pay for it. Height 96 would have cost
-`+22,142 B` there; at 20,000 it saves ~5 KB against 128 and buys 32 fewer rows,
-so 128 is still the better trade.
+* **Scratch.** `CHUNK_VOL` doubles (16,384 -> 32,768), so `MESH_SCRATCH` and
+  `GEN_SCRATCH` each double: +32,768 B, and `SPEC` doubles (+2,048 B).
+* **Masks.** `Mask64` becomes a game-local `Mask128([u32; 4])` with the same
+  API (the SDK type is untouched). `FMASK`, `FMASK_BITS`, `Y_COLS`,
+  `COL_MESH` and `COL_SEE` all double: +11,264 B.
+* **Edit records.** `y0`/`y1` need 7 bits each (`MAX_Y = 128`). The byte-packed
+  kind stream goes from 5 bits to 7 (`Y0_HI` bit 5, `Y1_HI` bit 6), so a record
+  goes from 8.625 to 8.875 B: about +5,000 B at `CAP = 20,000`.
+* **Plane bounds** widen from 7-bit fields to four bytes (shifts 0/8/16/24), the
+  light tiers hold four words, and the face word is repacked for a 7-bit `ly`:
+  `lx` 0..3, `ly` 4..10, `lz` 11..14, direction 15..17, block 18..24, `w-1`
+  25..28, `h-1` 29..31. The plant/source packings use the same split (`x` 4,
+  `y` 7, `z` 4). Together with the wider decoders this is about 7.7 KB.
+* The **RLE arena** needs no new `.bss`: a column gains one `(AIR, n)` pair
+  (512 B a chunk), inside the existing `BLK_BUDGET` headroom.
 
-The remaining work is mechanical but wide: every `Mask64` that covers a column
-becomes a 128-bit set (`plane`, `bits`, `COL_MESH`/`COL_SEE`, `rset_mask`), the
-meshers walk 128 planes, and light/sky/pick/mob loops change from 64 to `CHU`.
+Height no longer competes with the edit store: at the 65,535-record draft, 128
+high would have meant dropping `CAP` to about 62,600 to pay for it.
 
-The card form moves too, but only in one place. The 16-bit cell tag is
-`y << 8 | z << 4 | x` with the record type in bits 14..15, so 7-bit `y0` has
-nowhere to go in a 3 B single cell. Every other form has slack: a run length
-is at most 15 (same-chunk x), box `hi` bits 14..15 are unused, plain world
-boxes leave payload bits 20..23 free, and line/ribbon bits 11..15 are unused.
-So a single cell at `y >= 64` can be written as a zero-length run (4 B) while
-the other forms stay their current size. That would be the next format bump
-(v28, since v27 is the card squeeze); the branch already refuses incompatible
-stores rather than truncating.
+### The DEMO7 v24 exception costs 13,440 B
+
+Rejecting v24 in `save::readable` lets the linker drop the whole 0.9.x demo
+inventory path. The demo-only exception for Greenvale makes it live again:
+`legacy::inventory_input` (3,228 B), `legacy::draw_inventory` (1,288 B),
+`legacy::tab_list` (788 B), `legacy::load_v24` (844 B) and `hand::decide`
+(1,308 B), plus the strings and read-only tables that path needs. Measured by
+building the same tree with `demo_snapshot`
+forced to `false`: free RAM **65,528 -> 52,088 B**, boot-overlay headroom
+63,640 -> 50,200 B. The price is paid knowingly: it is what keeps the
+hand-recorded Greenvale demo playing, and 52 KB is still far above anything the
+1.1.x line shipped with. Retiring DEMO7 would reclaim the 13 KB.
+
+The wide-but-mechanical part was exactly that: every column mask, light tier,
+sky/pick/mob loop and the meshers now walk 128 planes. Two spots caught array
+literals turning into 1024 B stack temporaries under the scratchpad guard
+(`clear_light` and the column-mask reset); they use `core::ptr::write_bytes`
+instead.
+
+### The packed card form (v28)
+
+A 3 B single cell is `y << 8 | z << 4 | x` with the record type in bits 14..15,
+which has nowhere to put a 7-bit `y`, so the packed form moves:
+
+* The section opens with `V28_MARK = 0xFFFE` (an impossible legacy chunk count),
+  then the real one. `V27_MARK` sections are no longer read; a v27 card goes
+  through `save-convert` (see `docs/SAVE-CONVERSION.md`).
+* A single cell at `y >= 64` is written as a **zero-length run** (4 B).
+* Runs carry `y0` bit 6 in length-byte bit 7 (the length is at most 8, so the
+  upper bits were free).
+* Chunk-local boxes carry `y0`/`y1` bit 6 in tag bits 14/15.
+* Small world boxes stay `y1 < 64`; an extended world box is 8 B
+  (`EXT_BOX_REC_V28`) with a fifth payload byte for both high bits.
+* Line and ribbon records carry `y0` bit 6 in payload bit 23 (thickness stays in
+  bits 19..22; bits 24..27 are zero).
+
+`walk_packed`, `validate_packed` and `prune_packed_in_place` understand v28
+only, and the reader window is v25/v26/v28 (`save::readable`).
+
+### Proven
+
+* `tools/host-tests` `blocks` suite, including
+  `packed_records_round_trip_above_y_63`, the blast-capacity fill at 128 high
+  and the light tier tests.
+* The v27 Sprawl card (1 block, 19,657 records) converts with
+  `save-convert` to v28: 19,848 records, **595,853 cells identical** (the tool
+  compares the cell maps before writing) and 0 protected chunks.
+* The converted card boots on the branch disc, the World list names it, it
+  loads, and the world renders with 128-high chunks.
+* In-game edits above y 63 -- a box straddling y 64, a box wholly above it, an
+  x-run above 63, and a single glass block in the top row at y 127 -- save to
+  the card and read back as v28 with every cell present.
+* The game's own writer keeps the Sprawl at **1 block** at 128 high (100,631 B
+  raw -> 7,815 B stored, 105 B spare in the block).
 
 ## What it costs in play
 
@@ -1020,9 +1069,18 @@ All of these were already tight on 1.1.3; the branch spends them on the store.
   26,370 B, run on the 65,535 draft): the world loaded and SAVE WORLD reported
   `SAVED`. The card still inspected as 8,192 records / 256 headers / 26,370 B,
   so the whole byte budget was written. The old `n <= SAVE_CAP` rule would
-  have refused this store. These two checks predate v27; the v27 writer needs
-  its own emulator save/load of a ~20,000-record store on a card copy (planned
-  next).
+  have refused this store.
+* The v28 writer is proved in the game, above `y` 63 as well as below it. A
+  card copy of the Sprawl (19,851 records, 595,853 cells) was loaded, then the
+  build placed twelve cells through `world::set` *and* `record_edit` -- glass
+  at `y` 127 (the top row, a zero-length run), three stone at `y` 100..102, a
+  2x2x2 cobble box at `y` 70..71 -- and SAVE WORLD wrote it back: the card held
+  the same 19,851 records with 595,865 cells in 100,146 B, still one block.
+  Loading that card and saving again round-tripped to the same 595,865 cells
+  with all twelve above-`y`-63 cells present (a cell-by-cell diff of the two
+  cards: 0 missing, 0 added, 0 changed). `world::set` alone is not enough to
+  make an edit persist: the save only carries records, so anything placed
+  directly still needs `record_edit`.
 * The compressed card path is proved twice: in the game (`WORLDS` lists
   `1: SPRAWL  2 BLOCKS`, the world loads, `save-inspect` reports the same 19,681
   records / 596,861 cells for the compressed and plain cards) and on the host

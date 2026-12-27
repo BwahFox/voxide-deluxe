@@ -85,19 +85,20 @@ small helper over the existing 24-drop pool; no new save fields or buffers.
 ## World edits
 
 Edits are kept (edits.rs) as disjoint axis-aligned boxes of one block each in world
-coordinates: 4,096 records across at most 256 home chunks, 8 B per record (x/z 15-bit
-offset, 7-bit extents, y0/y1 6-bit, block u8; dimension implicit in sorted runs). A single
-cell, line, wall, floor, roof or filled cuboid of one block is one record, even across
-chunk borders, up to 128 cells (8 chunks) per horizontal axis and x/z ±16,384 blocks.
-Overwriting a cell splits its box around it. A save (VOXS v27; reads and
-migrates v26/v25/v24) writes packed records: single cell 3 B, x-run 4 B,
-chunk-local box 5 B, small world box 5 B, and a 7 B extended record for long
-lines, ribbons and oversized boxes; chunk headers are 5 B and a save may name
-1,280 of them. Older saves go through `docs/SAVE-CONVERSION.md`; adjacent
-same-block v21 boxes merge into one world box on load. When the store
-is full an edit that needs a new or split record is refused and the toast WORLD EDIT LIMIT
-shows; a blast logs its craters only if all of them fit, so a crater never comes back half
-filled. On chunk regeneration `sync_chunk` drops matching cells inside that chunk (clipping
+coordinates: 4,096 records (`wip/mega-edits`: 20,000) across at most 256 home chunks
+(2,560), 8 B per record (x/z 15-bit offset, 7-bit extents, block u8; dimension implicit
+in sorted runs) plus a 7-bit kind stream that also carries the y0/y1 high bit for the
+128-tall chunks. A single cell, line, wall, floor, roof or filled cuboid of one block is
+one record, even across chunk borders, up to 128 cells (8 chunks) per horizontal axis
+and x/z ±16,384 blocks. Overwriting a cell splits its box around it. A save
+(VOXS v28; reads and migrates v26/v25, not the unreleased v27) writes packed records:
+single cell 3 B (4 B as a zero-length run at y >= 64), x-run 4 B, chunk-local box 5 B,
+small world box 5 B, a 7 B extended record for lines and ribbons, and an 8 B one for
+oversized world boxes; chunk headers are 5 B and a save may name 1,280 of them. Older saves go through
+`docs/SAVE-CONVERSION.md`; adjacent same-block v21 boxes merge into one world box on
+load. When the store is full an edit that needs a new or split record is refused and
+the toast WORLD EDIT LIMIT shows; a blast logs its craters only if all of them fit, so
+a crater never comes back half filled. On chunk regeneration `sync_chunk` drops matching cells inside that chunk (clipping
 a cross-chunk box if needed); `clear_chunk` clips boxes to the rest of the world and is
 atomic if the split cannot fit.
 
