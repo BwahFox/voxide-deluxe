@@ -889,7 +889,11 @@ branch disc in the PSoXide frontend:
 * a card whose file names and header slots disagree lists all four as
   `BAD DEMO` and refuses to rename them, which is the guard working;
 * the title attract started and played a **compressed CD demo** on its own
-  (route tick ~32000), so the CD path decodes v3 with no card involved.
+  (route tick ~32000), so the CD path decodes v3 with no card involved;
+* a card built from the **old v2 (verbatim) demos** - header codec byte 0 - still
+  lists all four (`CASTLETN 1128 2B`, `METROPOL 1778 3B`, ...) and Cross plays
+  the first: Castle Town with the `DEMO` HUD on the current disc, so a v2 file
+  reads as `CODEC_NONE` exactly as designed.
 
 Loading a card demo costs a **250-tick** read plus a **107-tick** disc layout
 read; the attract CD demo costs **243 + 157**. The card read, not the decoder,
