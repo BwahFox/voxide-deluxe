@@ -12,14 +12,21 @@ pub const FLAG_TIME_LOCK: u8 = 16;
 /// (VOXS snapshot); later versions must not re-stock it from a changed
 /// creative layout.
 pub const FLAG_CREATIVE_INV: u8 = 32;
+/// 1.3 terrain: the retuned "Alpha" surface generator. Absent means the 1.2
+/// generator, which is what every world saved before 1.3 was built with --
+/// so an old card loads as Classic without any conversion. New worlds set
+/// this bit by default.
+pub const FLAG_ALPHA: u8 = 64;
 /// All flags this build understands (older loaders masked with 7).
-pub const FLAG_MASK: u8 = FLAG_CREATIVE | FLAG_FLAT | FLAG_PEACEFUL | FLAG_SKY | FLAG_TIME_LOCK | FLAG_CREATIVE_INV;
+pub const FLAG_MASK: u8 =
+    FLAG_CREATIVE | FLAG_FLAT | FLAG_PEACEFUL | FLAG_SKY | FLAG_TIME_LOCK | FLAG_CREATIVE_INV | FLAG_ALPHA;
 
 static mut CREATIVE: bool = false;
 static mut FLAT: bool = false;
 static mut PEACEFUL: bool = false;
 static mut SKY: bool = false;
 static mut TIME_LOCK: bool = false;
+static mut ALPHA: bool = false;
 static mut CREATIVE_INV: bool = false;
 
 /// Creative mode: flight, no damage or hunger, instant mining, unlimited
@@ -67,6 +74,12 @@ pub fn sky() -> bool {
     unsafe { SKY }
 }
 
+/// 1.3 surface generator ("Alpha terrain") rather than the 1.2 one.
+#[inline]
+pub fn alpha() -> bool {
+    unsafe { ALPHA }
+}
+
 /// Time-of-day lock: the world clock does not advance on its own.
 #[inline]
 pub fn time_locked() -> bool {
@@ -79,6 +92,10 @@ pub fn set_creative(on: bool) {
 
 pub fn set_peaceful(on: bool) {
     unsafe { PEACEFUL = on };
+}
+
+pub fn set_alpha(on: bool) {
+    unsafe { ALPHA = on };
 }
 
 pub fn set_flat(on: bool) {
@@ -110,6 +127,7 @@ pub fn flags() -> u8 {
         | (sky() as u8) * FLAG_SKY
         | (time_locked() as u8) * FLAG_TIME_LOCK
         | (creative_inv() as u8) * FLAG_CREATIVE_INV
+        | (alpha() as u8) * FLAG_ALPHA
 }
 
 pub fn apply_flags(flags: u8) {
@@ -123,6 +141,7 @@ pub fn apply_flags(flags: u8) {
         }
         TIME_LOCK = flags & FLAG_TIME_LOCK != 0;
         CREATIVE_INV = flags & FLAG_CREATIVE_INV != 0;
+        ALPHA = flags & FLAG_ALPHA != 0;
     }
 }
 

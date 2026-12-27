@@ -35,7 +35,10 @@ pub struct WorldCreate {
 const MODES: [(u8, &str); 2] = [(0, "ENDLESS"), (1, "128 X 128")];
 const GAME_MODES: [&str; 2] = ["SURVIVAL", "CREATIVE"];
 const DIFFICULTIES: [&str; 2] = ["NORMAL", "PEACEFUL"];
-const WORLD_TYPES: [&str; 3] = ["NORMAL", "FLAT", "SKY ISLANDS"];
+/// 1.3's terrain rows: ALPHA is the retuned generator and the default for new
+/// worlds; CLASSIC is 1.2's, kept so old cards load the terrain they were
+/// saved with (and anyone can still pick it).
+const WORLD_TYPES: [&str; 4] = ["ALPHA", "CLASSIC", "FLAT", "SKY ISLANDS"];
 
 #[optimize(size)]
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
@@ -522,9 +525,11 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                         if difficulty == 1 {
                             flags |= mode::FLAG_PEACEFUL;
                         }
-                        if world_type == 1 {
-                            flags |= mode::FLAG_FLAT;
+                        if world_type == 0 {
+                            flags |= mode::FLAG_ALPHA;
                         } else if world_type == 2 {
+                            flags |= mode::FLAG_FLAT;
+                        } else if world_type == 3 {
                             flags |= mode::FLAG_SKY;
                         }
                         return Some(WorldCreate {
@@ -591,8 +596,10 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry, notice: bool) {
         put_bytes(&mut l1, &mut n1, b"FLAT");
     } else if e.flags & mode::FLAG_SKY != 0 {
         put_bytes(&mut l1, &mut n1, b"SKY ISLANDS");
+    } else if e.flags & mode::FLAG_ALPHA != 0 {
+        put_bytes(&mut l1, &mut n1, b"ALPHA WORLD");
     } else {
-        put_bytes(&mut l1, &mut n1, b"NORMAL WORLD");
+        put_bytes(&mut l1, &mut n1, b"CLASSIC WORLD");
     }
     put_bytes(&mut l1, &mut n1, b"  ");
     put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_PEACEFUL != 0 { b"PEACEFUL" } else { b"NORMAL" });
