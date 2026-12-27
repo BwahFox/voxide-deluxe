@@ -404,6 +404,12 @@ one is a prototype in that example, not in the SDK. Shipping it means replacing
 positions, halved with ring indices) — the encoder's only real RAM cost, and one
 that the staged-sink rewrite above would pay for out of the buffer it removes.
 
+One player-facing wrinkle: `SLOW_SAVE` still decides on the *uncompressed* payload
+size (`SLOW_SAVE_BYTES = 60_000`), so a world that now writes in a few seconds
+still gets the "saving may take a minute or more" warning. If this ships, the
+warning should key on what the save will actually do — the record count, or the
+stored size once that is known.
+
 The gate needs `psx-gate.toml` to hold one `psx-mc/compress` exception
 (`kind = "feature"`, rule 2). That file is the SDK's sanctioned per-program
 escape and keeps `make psoxide` valid; editing `.psoxide/sdk/profile.toml`
