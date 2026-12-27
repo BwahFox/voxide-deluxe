@@ -31,11 +31,12 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.2 (demo pacing/menu-close replay, startup jump fix, PC-port merge) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism, quick move, furnace texture/UI) | 2,760 B (`psoxide-pgo ram`; 872 B boot-overlay headroom; cache/inline gates pass) |
 
-The `wip/mega-edits` experiment (not for release) trades most of this headroom
-and much of the render budget for a 65,535-record edit store: 12,568 B against
-the same reference and 2,488 B of boot-overlay headroom, with a 3x3 loaded
-chunk ring, 512 world quads and 32 AO quads. See `docs/MEGA-EDITS.md` for the
-full budget and the save-cap behaviour.
+The `wip/mega-edits` experiment (not for release) spends draw distance and the
+world-quad/AO/UI pools on a 20,000-record edit store, restoring most of 1.1.3's
+plant density (128 plant quads vs 256; 192 per-chunk entries unchanged): `.bss`
+is 718,224 B (375,936 B below 1.1.3) with 382,648 B of boot-overlay headroom, a
+3x3 loaded chunk ring, 512 world quads and 32 AO quads. See
+`docs/MEGA-EDITS.md` for the full budget and the save-cap behaviour.
 
 The diagnostic receipts/gate disc adds state blocks and helper code on top of
 the shipping image; its build uses `GATE_PGO_VARIANT=hot=250` (less inlining
@@ -105,9 +106,11 @@ tool-item reserve (217..232), so no old world-cell or inventory stack id moved.
 No new pool, buffer or save section is added: rail state is the existing block
 byte in the edit store and save payload.
 
-The `wip/mega-edits` experiment raises the in-RAM store to 65,535 records
-(the `dim_n` u16 ceiling) across 2,560 chunk names and packs the shape kind to
-5 bits a record. The card budget itself is unchanged (`CARD_MAX` 26,370 B,
+The `wip/mega-edits` experiment raises the in-RAM store to 20,000 records
+across 2,560 chunk names and packs the shape kind to 5 bits a record. It pays
+for the extra RAM from the render side (draw distance, world quads, AO) and
+keeps 1.1.3's plant density: 128 plant-pool quads and 192 per-chunk
+plant/shape entries. The card budget itself is unchanged (`CARD_MAX` 26,370 B,
 256 chunk headers) but is now spent in bytes rather than records: 8,192
 single-cell edits in 256 chunks (8,787 in one chunk), a store of world boxes
 4,096, and anything over the budget gets an explicit `WORLD EDIT LIMIT - NOT

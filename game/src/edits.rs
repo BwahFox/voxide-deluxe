@@ -4,12 +4,12 @@
 //! runs in world coordinates, one record per shape. A wall, floor, line or
 //! cuboid that crosses chunk borders stays one record; a straight stair-step
 //! diagonal of one block (horizontal or 3D) is also one record. On the
-//! `wip/mega-edits` branch the RAM limit is `CAP = 65535` records (the `dim_n`
-//! u16 ceiling); the packed card layout is admitted by bytes (`CARD_MAX`
-//! 26,370 B in `SAVE_CHUNKS = 256` chunk headers), so one chunk of single cells
-//! saves 8,192 records while a store of world boxes stops at 4,096. A store
-//! past the budget refuses to save rather than truncating. The record encoding
-//! is 8 bytes (two u32 words) plus a 5-bit shape kind.
+//! `wip/mega-edits` branch the RAM limit is `CAP = 20000` records (five times
+//! 1.1.3's 4,096, with a ~186 KB store); the packed card layout is admitted by
+//! bytes (`CARD_MAX` 26,370 B in `SAVE_CHUNKS = 256` chunk headers), so one
+//! chunk of single cells saves 8,192 records while a store of world boxes stops
+//! at 4,096. A store past the budget refuses to save rather than truncating.
+//! The record encoding is 8 bytes (two u32 words) plus a 5-bit shape kind.
 //!
 //! Records are grouped in RAM by dimension and sorted by home chunk (the
 //! chunk holding the shape's start cell), then by start cell. Lookups use that
@@ -24,9 +24,9 @@
 //!
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
-/// Edit records (boxes) held at once. Mega-edits experiment: the u16 `dim_n`
-/// ceiling.
-pub const CAP: usize = 65_535;
+/// Edit records (boxes) held at once: five times 1.1.3's 4,096. The card
+/// budget, not this, is what limits a save (see `SAVE_CAP` / `CARD_MAX`).
+pub const CAP: usize = 20_000;
 /// Home chunks / protected chunks the store can name at once.
 pub const CHUNKS: usize = 2_560;
 const _: () = assert!(CAP <= u16::MAX as usize);

@@ -20,11 +20,14 @@ floor, fence line or filled cuboid of one block becomes one axis-aligned box
 realistic build can hold tens of thousands of placed cells. Remember to reset
 chunks once you are done with any builds in them.
 
-The `wip/mega-edits` experiment raises the in-RAM store to 65,535 records at
-the cost of draw distance and render pools. The card write budget is unchanged
-and is now spent in bytes: 8,192 single-cell edits across 256 chunks (8,787 in
-one chunk) fit, or 4,096 world boxes, and anything past that refuses to save
-with `WORLD EDIT LIMIT - NOT SAVED`. See `docs/MEGA-EDITS.md`.
+The `wip/mega-edits` experiment raises the in-RAM store to 20,000 records
+(five times 1.1.3) at the cost of draw distance, world-quad/AO pools and some UI
+space. Plants are back to 128 quad slots (from 256) and 192 per-chunk entries
+(unchanged), which is enough that fields and gardens look normal again. The card
+write budget is unchanged and
+is now spent in bytes: 8,192 single-cell edits across 256 chunks (8,787 in one
+chunk) fit, or 4,096 world boxes, and anything past that refuses to save with
+`WORLD EDIT LIMIT - NOT SAVED`. See `docs/MEGA-EDITS.md`.
 
 ## Technical details
 

@@ -7,26 +7,29 @@ sacrificed to the store.
 
 ## Result
 
+Two passes were built. The first raised `CAP` to 65,535 (the `dim_n` u16
+ceiling, a 578,576 B store) by cutting the renderer to the bone; it linked
+with 2,488 B of boot headroom but a meadow rendered as bare dirt. The second,
+and the one this doc describes, is `CAP = 20,000` with 1.1.3's plant density
+restored: five times the records and **375,936 B less `.bss`** than 1.1.3.
+
 | | 1.1.3 | mega-edits |
 | --- | ---: | ---: |
-| RAM records (`edits::CAP`) | 4,096 | **65,535** (u16 ceiling) |
+| RAM records (`edits::CAP`) | 4,096 | **20,000** |
 | Named home/protected chunks (`CHUNKS`) | 256 | **2,560** |
 | Record RAM | 8 B + 1 B kind = 9 B | 8 B + 5/8 B kind = **8.625 B** |
-| Edit-store `.bss` | 38,144 B | **578,576 B** |
+| Edit-store `.bss` | 38,144 B | **185,835 B** |
 | Records per card save | 4,096 (boxes) | **4,096 boxes / 8,192 single cells** by byte budget |
 | Chunk headers per card save | 256 | 256 (unchanged) |
-| `.text` | 797,496 B | 794,768 B |
+| `.text` | 797,496 B | 794,668 B |
 | `.data` | 93,064 B | 92,968 B |
-| `.bss` | 1,094,160 B | 1,098,288 B |
-| Boot-overlay headroom | 872 B | **2,488 B** |
+| `.bss` | 1,094,160 B | **718,224 B** |
+| Boot-overlay headroom | 872 B | **382,648 B** |
 
-That is **16x** the records for **+4,128 B** of total `.bss`. Everything else
-came from other tables.
-
-`__bss_end` is `0x801F4DE8`, leaving 12,568 B below the `0x801F7F00` line
-`LIMITS.md` uses as the free-RAM reference. The boot overlay is the tighter
-side: it ends at `0x801F8148`, only 2,488 B below `BOOT_RUN_END` (`0x801F8B00`).
-Both `make compile` gates (cache, inline) pass and the `no64` scan is clean.
+The store is 4.9x 1.1.3's for +147,691 B, and the render trades below pay that
+back nearly three times over. `__bss_end` is `0x801980E8`; the boot overlay ends
+at `0x8019B448`, 382,648 B below `BOOT_RUN_END` (`0x801F8B00`). Both
+`make compile` gates (cache, inline) pass and the `no64` scan is clean.
 
 ## Where the RAM came from
 
@@ -39,16 +42,23 @@ These are the measured steps, not estimates. Each row is a build that linked.
 | `CHUNKS` 8,000 (first draft) -> 2,560 home/protected-chunk tables | 27,200 B vs the 8,000 draft (1.1.3 held 256) |
 | World quads 1536 -> 512, near tris 1536 -> 512 | 180,224 B |
 | AO quads 384 -> 32 | 39,424 B |
-| Plant quads 256 -> 32, max plants/chunk 192 -> 96 | 23,552 B |
+| Plant quads 256 -> 128, max plants/chunk 192 -> 192 | 11,648 B (23,552 B at the first draft's 32/96) |
 | `UI_POOL` 7168 -> 3072 words | 32,768 B |
 | Face arena 1224 -> 1150 faces/slot | 4,440 B |
-| 5-bit packed shape kind (was one byte per record) | 24,574 B at 65,535 |
+| 5-bit packed shape kind (was one byte per record) | 7,499 B at 20,000 (24,574 B at 65,535) |
 | Draw distance 20 -> 16 blocks (`DRAW_BLOCKS`; `RENDER_R` 2 -> 1) | mesh ring, plant and AO pools sized from it |
 
 The load-bearing ones are the draw distance and the chunk ring. At
 `DRAW_BLOCKS = 16` the render ring is 3x3 chunks, so the fifth ring of loaded
 chunks was never drawn; cutting `GRID` to 3 removed the whole 4-chunk-wide
 margin. It also drops `BLK` (the RLE arena, 6,016 B per chunk) by 96 KB.
+
+Against 1.1.3 the books balance like this: the store costs +147,691 B and
+`CHUNKS` costs +11,520 B, plants give back 11,648 B, the rows above free about
+380 KB, and the draw-distance cut frees more indirectly because the face arena,
+plant pool and plane bounds are sized from the loaded ring's slot count
+(26 -> 10 slots). Measured net: `-375,936 B` of `.bss` and 2,828 B less
+`.text`.
 
 ## How the store is laid out
 
@@ -62,8 +72,9 @@ kind; only four places touched the array directly, so the change is small. The
 cost is a few extra ALU ops per record read (the PS1 has no data cache) and an
 8-bit-at-a-time block move when records shift on insert/remove.
 
-`dim_n` is `[u16; 3]`, which is what pins `CAP` at 65,535. Going past it needs
-a wider dimension counter and more RAM; there is no cheaper ceiling nearby.
+`dim_n` is `[u16; 3]`, which caps the store at 65,535 records; the first draft
+used that ceiling. At 20,000 the store sits deliberately below it: the card
+budget, not the u16, is what limits a save.
 
 ## Save behaviour
 
@@ -107,13 +118,15 @@ A store that still does not fit is refused **before any card I/O**:
   `save::Outcome::TooManyEdits`, shown as `WORLD EDIT LIMIT - NOT SAVED`
   (hardware-test outcome code 10).
 
-The whole 65,535-record store does not fit even in the best case: 8,787 single
-cells are about 26 KB, but 65,535 is 192-384 KB, i.e. 1.6x-3.2x a whole 120 KiB
-card. A v27 card layout would be the next step; the cheap version is **8-byte
-world records** by storing home-chunk-relative x0/z0 (chunk index + 4+4 local
-bits instead of 15+15 world bits), which frees 10 bits a record and could also
-shrink the existing payload by ~13%. That is a rewrite of the sort/merge/pack
-paths, not a constant.
+The whole 20,000-record store still does not fit the card in the worst case:
+8,192 single cells are 26,370 B, but 20,000 separate cells are 60 KB and
+20,000 world boxes are 120 KB, i.e. 2-4x the card's edit budget. The store is
+RAM headroom, not a promise that everything in it can be written. (The 65,535
+draft was 1.6x-3.2x a whole 120 KiB card.) A v27 card layout would be the next
+step; the cheap version is **8-byte world records** by storing home-chunk-
+relative x0/z0 (chunk index + 4+4 local bits instead of 15+15 world bits),
+which frees 10 bits a record and could also shrink the existing payload by
+~13%. That is a rewrite of the sort/merge/pack paths, not a constant.
 
 ## Height (deferred, with the numbers)
 
@@ -123,7 +136,8 @@ the extra rows are one air run per column. The costs are:
 * **Edit records.** `y0` and `y1` are 6 bits each. 65..128 rows need 7 each, so
   the record needs two more bits. The cheapest home is the byte-packed kind
   stream (5 bits a record, three unused at the end): widen it to 7 bits, which
-  takes a record from `8.625` to `8.875` B (`+16,382 B` at `CAP = 65,535`).
+  takes a record from `8.625` to `8.875` B (`+5,000 B` at `CAP = 20,000`; the
+  65,535 draft would have paid `+16,382 B`).
 * **Mesher masks.** `Mask64` is `[u32; 2]`; 128 rows need `[u32; 4]`. The
   CHU-sized statics (`FMASK`, `FMASK_BITS`, `Y_COLS`, `SPEC`, `COL_MESH`,
   `COL_SEE`) grow by `+11,776 B` (`Mask96` would be `+5,760 B`, but it buys
@@ -131,13 +145,13 @@ the extra rows are one air run per column. The costs are:
 * **RLE arena.** No new `.bss`: each column gains one `(AIR, n)` pair (512 B a
   chunk), which fits the existing 6,016 B `BLK_BUDGET` headroom.
 
-So 128 high adds about `28,158 B` if the store stayed at 65,535. The boot
-overlay has 2,488 B free, so `CAP` must come down to about 62,600 to pay for
-it; at `CAP = 62,000` the total edit store is actually 3.2 KB smaller than
-today (5.7 KB of boot headroom), while keeping about 15x the 1.1.3 records and
-doubling the build height. Height 96 would need `+22,142 B` and `CAP` ~63,300,
-so the extra 6 KB for 128 buys the full range; there is no useful cheaper stop
-between 64 and 128.
+So 128 high adds about `16,776 B` at `CAP = 20,000`: 11,776 of masks plus 5,000
+of record width, both of which fit inside the 382,648 B the render trades
+banked. Height no longer competes with the edit store at all. The first draft
+did: at 65,535 the boot overlay had 2,488 B free, so 128 high would have meant
+dropping `CAP` to about 62,600 to pay for it. Height 96 would have cost
+`+22,142 B` there; at 20,000 it saves ~5 KB against 128 and buys 32 fewer rows,
+so 128 is still the better trade.
 
 The remaining work is mechanical but wide: every `Mask64` that covers a column
 becomes a 128-bit set (`plane`, `bits`, `COL_MESH`/`COL_SEE`, `rset_mask`), the
@@ -157,8 +171,9 @@ change (the branch already refuses incompatible stores rather than truncating).
 
 All of these were already tight on 1.1.3; the branch spends them on the store.
 
-* 512 world quads and 512 near tris per frame (from 1536 each), 32 AO quads
-  (from 384), 32 plant quads and 96 plants a chunk (from 256/192).
+* 512 world quads and 512 near tris per frame (from 1536 each) and 32 AO quads
+  (from 384). Plants are back to 128 quads and 192 plants a chunk (from
+  256/192 in 1.1.3), because at 32 quads a meadow rendered as bare dirt.
 * 1150 face-arena entries per chunk slot (from 1224).
 * 3072 UI words per arena (from 7168); the UI already skips a packet that does
   not fit.
@@ -167,6 +182,10 @@ All of these were already tight on 1.1.3; the branch spends them on the store.
 * The title screen, terrain and attract demo render in the PSoXide emulator, but
   this is not a playable-quality configuration: geometry past the caps is
   dropped, not drawn.
+* On the castle-town example world (2,328 local + 1,387 world boxes, 53.6 cells
+  a record) the visible leftovers are AO flicker on shaped blocks and walls or
+  ceilings dropping out at grazing angles. Fields and gardens look normal with
+  plants back at 128/192.
 
 ## Validation
 
@@ -189,17 +208,19 @@ All of these were already tight on 1.1.3; the branch spends them on the store.
 * PSoXide emulator (pinned emulator, no BIOS): boots to the title from the
   branch disc; the World list reads the card; the 4,096-record / 256-header
   `VASTX25` example save loads and the world renders.
-* In-game refusal check (emulator, loaded `VASTX25`): the pause menu reads
-  `EDITS FREE 61439 / 65535`, confirming all 4,096 card records loaded into the
-  larger RAM store. Mining one block moves it to `61438` (one more record), and
-  SAVE WORLD then shows `WORLD EDIT LIMIT - NOT SAVED`. The card file's mtime
-  and hash are unchanged, so the refusal happens before any card I/O.
+* In-game refusal check (emulator, loaded `VASTX25`, run on the 65,535 draft): the
+  pause menu read `EDITS FREE 61439 / 65535`, confirming all 4,096 card records
+  loaded into the larger RAM store. Mining one block moved it to `61438` (one
+  more record), and SAVE WORLD then showed `WORLD EDIT LIMIT - NOT SAVED`. The
+  card file's mtime and hash were unchanged, so the refusal happens before any
+  card I/O. The same path runs at 20,000; only `CAP` and the two display
+  numbers changed.
 * In-game acceptance check (emulator, a playable `VASTX25` payload whose edit
-  section is replaced by 8,192 single cells, exactly `CARD_MAX` = 26,370 B):
-  the world loads, the pause menu reads `EDITS FREE 57343 / 65535` and SAVE
-  WORLD runs its progress screen and reports `SAVED`. The card still inspects
-  as 8,192 records / 256 headers / 26,370 B, so the whole byte budget was
-  written. The old `n <= SAVE_CAP` rule would have refused this store.
+  section is replaced by 8,192 single cells, exactly `CARD_MAX` = 26,370 B,
+  run on the 65,535 draft): the world loaded and SAVE WORLD reported `SAVED`.
+  The card still inspects as 8,192 records / 256 headers / 26,370 B, so the
+  whole byte budget was written. The old `n <= SAVE_CAP` rule would have
+  refused this store.
 * The emulator can snapshot the loaded world (`--save-state-at-tick 6500
   --save-state-out vast-loaded.pstate`) and resume it with `--savestate`: a
   check that otherwise needs ~4 billion instructions to reach the world takes
@@ -215,7 +236,8 @@ All of these were already tight on 1.1.3; the branch spends them on the store.
   `BOOT_STACK_OVERRIDE` (0x5400) below `BOOT_RUN_END`. A `.bss` byte costs a
   boot-overlay byte, so measure `BOOT_RUN_END - __boot_end`, not just the
   region size. At 40,960 records with a 5x5 ring the overlay missed by 168 B;
-  at 65,535 with the 3x3 ring it has 2,488 B.
+  at 65,535 with the 3x3 ring it had 2,488 B; at 20,000 with plants restored
+  it has 382,648 B.
 * `MAX_PLANTS`/`PLANT_HIGH_WATER` were hardcoded against 192; the watermarks
   now derive from `CROSS_PLANT_QUADS`.
 * The World list prints the record count only (`EDITS n`): a fixed `/4096`

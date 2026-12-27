@@ -262,7 +262,7 @@ static mut POOL_PLANE_BOUNDS: [[u32; PL_TOTAL]; POOL] = [[0; PL_TOTAL]; POOL];
 // starve a fence or door. 192/chunk holds the Greenvale fields (104 ripe wheat
 // plus ~26 fence/torch entries in the busiest chunk) with headroom; a player
 // tiling a whole 16x16 chunk with 256 plants still hits the ceiling.
-const MAX_PLANTS: usize = 96;
+const MAX_PLANTS: usize = 192;
 static mut POOL_PLANTS: [[u32; MAX_PLANTS]; POOL] = [[0; MAX_PLANTS]; POOL];
 static mut POOL_NPLANT: [u16; POOL] = [0; POOL];
 static mut MESH_PLANTS: [u32; MAX_PLANTS] = [0; MAX_PLANTS];
