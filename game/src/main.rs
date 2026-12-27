@@ -3754,9 +3754,18 @@ pub fn main() {
                                 previous = pad;
                             } else {
                                 // Put the saving screen up before the synchronous
-                                // edit compaction / payload pack can block the CPU.
+                                // edit compaction / payload pack can block the CPU,
+                                // then keep flipping it while that runs: a frozen
+                                // screen reads as a crash, and the pack of a huge
+                                // store is the one part of a save that cannot be
+                                // spread over card frames.
                                 present_saving(&mut fb, &font);
-                                save::begin(&player, day);
+                                {
+                                    let mut tick = |_: usize, _: usize| {
+                                        present_saving(&mut fb, &font);
+                                    };
+                                    save::begin_with(&player, day, &mut tick);
+                                }
                                 previous = pad;
                                 frame = frame.wrapping_add(1);
                                 continue;
@@ -7212,7 +7221,9 @@ fn load_game(
     loading::set_kind(loading::Kind::Load);
     present_loading(fb, font, 0, 1);
     let mut failure = save::LoadError::Missing;
-    let Some((dim, meta)) = save::load(player, &mut failure, slot) else {
+    let Some((dim, meta)) = save::load(player, &mut failure, slot, &mut |done, total| {
+        draw_loading(fb, font, done, total)
+    }) else {
         return Err(failure);
     };
     restore_world_state(player, day, fb, font, dim, &meta);

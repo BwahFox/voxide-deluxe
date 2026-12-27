@@ -24,7 +24,8 @@ use crate::{
 };
 use psx_math::le::{read_i16 as get_i16, read_i32 as get_i32, read_u16 as get_u16};
 use psx_mc::{
-    queue_frames, Card, CardJob, Error as McError, HardwareCard, Slot, Staged, Step, FORMAT_FRAMES,
+    queue_frames, Block, Card, CardJob, Error as McError, HardwareCard, Slot, Staged, Step,
+    FORMAT_FRAMES, FRAMES_PER_BLOCK, FRAME_SIZE,
 };
 
 /// Payload magic. A new layout bumps VERSION and teaches `layout` where its
@@ -616,6 +617,9 @@ pub fn copy_world(slot: u8) -> Option<&'static str> {
         return Some("SPLIT WORLD");
     }
     unsafe {
+        PREP = false;
+        PREP_SPLIT = 0;
+        PREP_DONE = 0;
         PAYLOAD = len;
         JOB_COPY = true;
         COPY_DONE = false;
@@ -836,6 +840,79 @@ pub(super) fn card() -> Card<HardwareCard> {
     Card::new(HardwareCard::new(Slot::One))
 }
 
+/// A card whose frame reads report progress, so the loading screen keeps
+/// turning while a big world comes back. `Card::read` spins the drive frame by
+/// frame with nothing drawn between them, and a still screen for a
+/// fourteen-block read reads as a crash.
+struct PacedCard<'a> {
+    dev: HardwareCard,
+    frames: u32,
+    total: u32,
+    last_draw: u32,
+    tick: &'a mut dyn FnMut(usize, usize),
+}
+
+impl<'a> PacedCard<'a> {
+    fn new(tick: &'a mut dyn FnMut(usize, usize)) -> Self {
+        Self {
+            dev: HardwareCard::new(Slot::One),
+            frames: 0,
+            total: 0,
+            last_draw: psx_rt::interrupts::vblank_count().wrapping_sub(PACE_DRAW_VBLANKS),
+            tick,
+        }
+    }
+
+    /// Size the bar for a file of `blocks` blocks before it is read.
+    fn expect(&mut self, blocks: usize) {
+        let frames = (blocks * FRAMES_PER_BLOCK).saturating_sub(2);
+        self.frames = 0;
+        self.total = (frames * FRAME_SIZE).max(1) as u32;
+    }
+
+    /// Report how far the read has got, at most every few vblanks: each report
+    /// costs a whole frame flip, and the read itself is slower than that.
+    fn note(&mut self) {
+        self.frames += 1;
+        let now = psx_rt::interrupts::vblank_count();
+        if now.wrapping_sub(self.last_draw) < PACE_DRAW_VBLANKS {
+            return;
+        }
+        self.last_draw = now;
+        let done = (self.frames * FRAME_SIZE as u32).min(self.total);
+        (self.tick)(done as usize, self.total as usize);
+    }
+}
+
+impl Block for PacedCard<'_> {
+    #[inline]
+    #[optimize(size)]
+    fn read_frame(&mut self, frame: u16, out: &mut [u8; FRAME_SIZE]) -> psx_mc::Result<()> {
+        self.dev.read_frame(frame, out)?;
+        self.note();
+        Ok(())
+    }
+
+    #[inline]
+    #[optimize(size)]
+    fn write_frame(&mut self, frame: u16, data: &[u8; FRAME_SIZE]) -> psx_mc::Result<()> {
+        self.dev.write_frame(frame, data)
+    }
+}
+
+/// Size the loading bar from the block chain of `name`, before the read that
+/// fills it; the read looks the file up again, a score of frames against the
+/// hundreds it will spend.
+#[inline]
+#[optimize(size)]
+fn size_bar(card: &mut Card<PacedCard<'_>>, name: &str) {
+    if let Ok(Some(first)) = card.find(name.as_bytes()) {
+        if let Ok(chain) = card.chain(first) {
+            card.device().expect(chain.len);
+        }
+    }
+}
+
 #[inline]
 #[optimize(size)]
 fn put_i32(b: &mut [u8], o: usize, v: i32) {
@@ -899,9 +976,27 @@ pub fn probe() -> Probe {
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
+    serialize_into_with(buf, p, day, true, &mut |_| {})
+}
+
+/// `serialize_into` with control over the edit compaction (the save path has
+/// already run it to test the card fit) and a tick call per packed chunk, so
+/// a large world can be laid out across frames instead of in one freeze.
+#[inline(never)]
+#[optimize(size)] // card I/O dominates; keep the bytes
+fn serialize_into_with(
+    buf: &mut [u8],
+    p: &Player,
+    day: u32,
+    compact: bool,
+    tick: &mut dyn FnMut(usize),
+) -> usize {
     // Coalesce fragmented edits (AIR leaf decay and remodelled blocks) before
-    // the save snapshot packs the table.
-    unsafe { EDITS.compact_blocks() };
+    // the save snapshot packs the table, but only a store that would not fit
+    // as it stands is worth the greedy pass.
+    if compact {
+        unsafe { EDITS.compact_for_card() };
+    }
     buf[..4].copy_from_slice(&MAGIC);
     put_u16(buf, 4, VERSION);
     buf[6] = crate::world::dimension();
@@ -1044,7 +1139,7 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
     put_u16(buf, CUR.counts + 2, n as u16);
     // A world of regions keeps its edits in their own files.
     if unsafe { REGIONS } < 2 {
-        off += unsafe { EDITS.write_packed(&mut buf[off..]) };
+        off += unsafe { EDITS.write_packed_ticked(&mut buf[off..], tick) };
     } else {
         put_u16(buf, off, 0);
         off += 2;
@@ -1058,9 +1153,9 @@ pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
 /// Lay the current world out in BUF as one save payload; returns its length.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
-fn serialize(p: &Player, day: u32) -> usize {
+fn serialize(p: &Player, day: u32, compact: bool, tick: &mut dyn FnMut(usize)) -> usize {
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
-    serialize_into(buf, p, day)
+    serialize_into_with(buf, p, day, compact, tick)
 }
 
 /// Demo recording's full starting snapshot lives in the idle card-job scratch
@@ -1136,6 +1231,21 @@ static mut SLOW_SAVE: bool = false;
 /// i.e. around a minute and a half at eight vblanks a frame.
 const SLOW_SAVE_BYTES: usize = 60_000;
 
+/// While the payload is being packed there are no card frames yet, so the
+/// store size is the only estimate of the warning: past this many records a
+/// pack is expected to pass `SLOW_SAVE_BYTES` and the warning shows from the
+/// first frame instead of appearing after the pack.
+const PREP_SLOW_EDITS: usize = 12_000;
+
+/// Before the card job can start, the store is compacted and packed into BUF.
+/// On a 20,000-record world that is tens of seconds of CPU in one call, so it
+/// reports through the same bar: the packing owns the first quarter, the card
+/// write the rest. `PREP_SPLIT` is 0 for jobs with no packing (demo writes,
+/// card copies), so their bar still starts at zero.
+static mut PREP: bool = false;
+static mut PREP_SPLIT: i32 = 0;
+static mut PREP_DONE: i32 = 0;
+
 /// Does the save under way need the "large world" warning?
 #[optimize(size)]
 pub fn slow_save() -> bool {
@@ -1202,6 +1312,9 @@ pub(crate) fn begin_demo_write(payload_len: usize) -> bool {
         return false;
     }
     unsafe {
+        PREP = false;
+        PREP_SPLIT = 0;
+        PREP_DONE = 0;
         PAYLOAD = payload_len;
         SLOW_SAVE = payload_len >= SLOW_SAVE_BYTES;
         JOB_DEMO = true;
@@ -1222,10 +1335,18 @@ pub(crate) fn begin_demo_write(payload_len: usize) -> bool {
 /// change while it is written) and begin reading the card's directory.
 #[optimize(size)]
 pub fn begin(p: &Player, day: u32) {
+    begin_with(p, day, &mut |_, _| {});
+}
+
+/// `begin` that reports packing progress as (done, total) so the caller can
+/// keep the saving screen animating: on a large world the compaction and pack
+/// are tens of seconds of CPU before the card job starts.
+#[optimize(size)]
+pub fn begin_with(p: &Player, day: u32, tick: &mut dyn FnMut(usize, usize)) {
     if crate::demo_run::playing() {
         return;
     }
-    start(p, day, true);
+    start(p, day, true, tick);
 }
 
 /// Save the player, chests and furnaces alone: on arriving in a region, whose
@@ -1235,26 +1356,100 @@ pub fn begin_arrival(p: &Player, day: u32) {
     if crate::demo_run::playing() {
         return;
     }
-    start(p, day, false);
+    start(p, day, false, &mut |_, _| {});
+}
+
+/// Vblanks between packing-screen frames: 15 Hz keeps the block turning and
+/// the bar creeping without spending a meaningful share of the pack's time.
+const PREP_DRAW_VBLANKS: u32 = 3;
+
+/// Vblanks between loading-screen frames during a card read. A frame read is
+/// about a display period already, so every drawing costs the read time it
+/// takes; one repaint in six still turns the block and steps the bar.
+const PACE_DRAW_VBLANKS: u32 = 6;
+
+/// Advances the packing share of the saving bar from the work the store
+/// reports, and calls the caller's frame tick at most every few vblanks so
+/// the saving screen keeps turning while the store is compacted and packed.
+/// `total` is the work estimate the bar is scaled to, not a frame budget.
+struct PrepTick<'a> {
+    units: usize,
+    total: usize,
+    last_draw: u32,
+    tick: &'a mut dyn FnMut(usize, usize),
+}
+
+impl PrepTick<'_> {
+    fn step(&mut self) {
+        self.units = self.units.saturating_add(1);
+        let split = unsafe { PREP_SPLIT } as usize;
+        let done = (self.units * split / self.total.max(1)).min(split - 1);
+        if done as i32 <= unsafe { PREP_DONE } {
+            return;
+        }
+        let now = psx_rt::interrupts::vblank_count();
+        if now.wrapping_sub(self.last_draw) < PREP_DRAW_VBLANKS {
+            return;
+        }
+        self.last_draw = now;
+        unsafe { PREP_DONE = done as i32 };
+        (self.tick)(done, split);
+    }
 }
 
 #[inline(never)]
 #[optimize(size)]
-fn start(p: &Player, day: u32, with_region: bool) {
+fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, usize)) {
+    // Packing owns the first quarter of the bar; the card job fills the rest.
+    const PREP_UNITS: i32 = 64;
+    unsafe {
+        PREP = true;
+        PREP_SPLIT = PREP_UNITS;
+        PREP_DONE = 0;
+        SLOW_SAVE = crate::edit_count() >= PREP_SLOW_EDITS;
+    }
+    // Estimate the work the store will report, so the packing bar tracks it
+    // instead of filling in the first second: a repack reports per home chunk
+    // and per 64 window entries (about 7/64 per record), a plain pack once per
+    // chunk. The estimate only has to be close; the bar clamps.
+    let (need_compact, estimate) = unsafe {
+        let e = &*core::ptr::addr_of!(crate::EDITS);
+        let need = !e.card_representable();
+        let est = if need {
+            e.chunks() * 2 + e.len() * 9 / 64
+        } else {
+            e.chunks()
+        };
+        (need, est)
+    };
+    let mut prep = PrepTick {
+        units: 0,
+        total: estimate.max(1),
+        last_draw: psx_rt::interrupts::vblank_count().wrapping_sub(PREP_DRAW_VBLANKS),
+        tick,
+    };
     unsafe {
         JOB_DEMO = false;
         DEMO_SLOT = 0xFF;
         DEMO_SAVED_SLOT = 0xFF;
-        // A huge edit store fits in RAM but not on the packed card layout.
-        // Coalesce the fragmented pieces first: AIR leaf decay and remodel
-        // splits can leave boxes a repack covers, and that is often the
-        // difference between fitting the card budget and not. Refuse before
-        // staging anything; the world stays untouched.
+        // A huge edit store fits in RAM but not on the packed card layout. A
+        // store that already fits skips the repack entirely (it costs far more
+        // than the pack and changes nothing); one that does not fit is
+        // coalesced first, because AIR leaf decay and remodel splits can leave
+        // boxes a repack covers, and that is often the difference between
+        // fitting the card budget and not. Refuse before staging anything; the
+        // world stays untouched.
         let edits = &mut *core::ptr::addr_of_mut!(crate::EDITS);
-        edits.compact_blocks();
+        if need_compact {
+            let mut store_tick = |_: usize| prep.step();
+            edits.compact_for_card_ticked(&mut store_tick);
+        }
         let fit = edits.card_representable();
         REFUSE_SAVE = !fit;
         if !fit {
+            PREP = false;
+            PREP_SPLIT = 0;
+            PREP_DONE = 0;
             PAYLOAD = 0;
             SLOW_SAVE = false;
             NEXT = TABLE;
@@ -1264,7 +1459,10 @@ fn start(p: &Player, day: u32, with_region: bool) {
             JOB.begin();
             return;
         }
-        PAYLOAD = serialize(p, day);
+        // `start` already compacted above, so the serializer only packs.
+        let mut pack_tick = |_: usize| prep.step();
+        PAYLOAD = serialize(p, day, false, &mut pack_tick);
+        PREP = false;
         SLOW_SAVE = PAYLOAD >= SLOW_SAVE_BYTES;
         NEXT = TABLE;
         REGION_LEN = 0;
@@ -1306,7 +1504,10 @@ fn read_region(buf: &[u8]) {
         if EDITS.read_packed_direct(&buf[REGION_HDR..], bstate::migrate).is_none() {
             EDITS.clear();
         } else {
-            EDITS.compact_blocks();
+            // A section that just came off (or went onto) a card already fits
+            // its budget, so this is normally a no-op; old formats may still
+            // need the coalescing pass.
+            EDITS.compact_for_card();
         }
     }
     note_torches();
@@ -1347,10 +1548,17 @@ pub fn busy() -> bool {
     unsafe { JOB.is_busy() }
 }
 
-/// Progress of the save in progress, 0..=256.
+/// Progress of the save in progress, 0..=256: the packing phase first, then
+/// the card frame write.
 #[optimize(size)]
 pub fn progress() -> i32 {
-    unsafe { JOB.progress_q8() as i32 }
+    unsafe {
+        if PREP {
+            return PREP_DONE.clamp(0, PREP_SPLIT);
+        }
+        let split = PREP_SPLIT;
+        split + JOB.progress_q8() as i32 * (256 - split) / 256
+    }
 }
 
 #[inline(never)]
@@ -1361,6 +1569,9 @@ fn fail(o: Outcome) -> Option<Outcome> {
         let was_writing = WRITING;
         let slot = DEMO_SLOT;
         REFUSE_SAVE = false;
+        PREP = false;
+        PREP_SPLIT = 0;
+        PREP_DONE = 0;
         JOB.abort();
         WRITING = false;
         JOB_DEMO = false;
@@ -1410,6 +1621,10 @@ pub fn pump() -> Option<Outcome> {
                 Err(_) => return fail(Outcome::Failed),
             },
             Ok(Step::Done) => unsafe {
+                // The next job (a demo write or a copy) starts its bar at zero;
+                // only a world save sets a packing share.
+                PREP_SPLIT = 0;
+                PREP_DONE = 0;
                 WRITING = false;
                 FORMAT_OK = false;
                 if JOB_COPY {
@@ -1830,11 +2045,18 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
 /// cannot say which dimension the player was in without guessing.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
-pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, WorldMeta)> {
+pub fn load(
+    p: &mut Player,
+    failure: &mut LoadError,
+    slot: u8,
+    tick: &mut dyn FnMut(usize, usize),
+) -> Option<(u8, WorldMeta)> {
     let name_bytes = world_name(slot);
     let name = world_name_str(&name_bytes);
     let buf = unsafe { &mut BUF[..] };
-    let len = failure.observe(card().read(name, buf))?.min(buf.len());
+    let mut card = Card::new(PacedCard::new(tick));
+    size_bar(&mut card, name);
+    let len = failure.observe(card.read(name, buf))?.min(buf.len());
     let Some(seq) = readable_seq(len) else {
         *failure = LoadError::Unreadable;
         return None;
@@ -1861,7 +2083,8 @@ pub fn load(p: &mut Player, failure: &mut LoadError, slot: u8) -> Option<(u8, Wo
             let held = table[file];
             if regions > 1 && (held == 1 || held == 2) {
                 let name = REGION_NAMES[file][held as usize - 1];
-                part = failure.observe(card().read(name, &mut buf[len..]))?;
+                size_bar(&mut card, name);
+                part = failure.observe(card.read(name, &mut buf[len..]))?;
                 part = part.min(buf.len() - len);
                 let r = &buf[len..len + part];
                 if part < REGION_HDR
@@ -2128,7 +2351,7 @@ fn read_contents(buf: &[u8], l: Layout) {
         if let Some(n) = EDITS.read_packed_direct(&buf[off..], bstate::migrate) {
             let sign_len = crate::sign::load(&buf[off + n..]);
             crate::vehicle::load(&buf[off + n + sign_len..]);
-            EDITS.compact_blocks();
+            EDITS.compact_for_card();
         } else {
             EDITS.clear();
         }

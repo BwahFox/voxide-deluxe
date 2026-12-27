@@ -3196,7 +3196,39 @@ impl Edits {
     #[inline(never)]
     #[optimize(size)]
     pub fn compact_blocks(&mut self) -> usize {
+        self.compact_blocks_ticked(&mut |_| {})
+    }
+
+    /// Coalesce fragments only when the packed card layout would not hold the
+    /// store as it stands. The greedy pass costs far more than the pack
+    /// itself, and on a store that already fits it is pure cost: a card save,
+    /// a demo snapshot and a world load all used to pay it on every pass.
+    /// A store that does not fit is repacked in the hope that coalescing
+    /// brings it back under the budget.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn compact_for_card(&mut self) -> usize {
+        self.compact_for_card_ticked(&mut |_| {})
+    }
+
+    /// `compact_for_card` that keeps reporting through a long repack.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn compact_for_card_ticked(&mut self, tick: &mut dyn FnMut(usize)) -> usize {
+        if self.card_representable() {
+            return 0;
+        }
+        self.compact_blocks_ticked(tick)
+    }
+
+    /// `compact_blocks` that calls `tick` once per home chunk and periodically
+    /// through the merge scan, so the save screen can keep flipping frames
+    /// while a large store is coalesced instead of freezing on one call.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn compact_blocks_ticked(&mut self, tick: &mut dyn FnMut(usize)) -> usize {
         let mut saved = 0usize;
+        let mut units = 0usize;
         let mut dim = 0u8;
         while dim < 3 {
             let mut i = self.dim_start(dim);
@@ -3238,6 +3270,13 @@ impl Edits {
                                 }
                             }
                             k += 1;
+                            // The window scan is the expensive part of this
+                            // pass; advance the caller's progress inside it so
+                            // a chunk with many records still keeps turning.
+                            if k & 63 == 0 {
+                                units += 1;
+                                tick(units);
+                            }
                         }
                         let mut b = 0usize;
                         while b < 32 {
@@ -3271,6 +3310,8 @@ impl Edits {
                     next += 1;
                 }
                 i = next;
+                units += 1;
+                tick(units);
             }
             dim += 1;
         }
@@ -3281,6 +3322,10 @@ impl Edits {
         while dim < 3 {
             let mut i = self.dim_start(dim);
             while i < self.dim_end(dim) {
+                units += 1;
+                if units & 31 == 0 {
+                    tick(units);
+                }
                 let r = self.get_rec(i);
                 if r.kind != KIND_BOX {
                     let before = self.n;
@@ -3515,9 +3560,18 @@ impl Edits {
     #[inline(never)]
     #[optimize(size)]
     pub fn write_packed(&self, out: &mut [u8]) -> usize {
+        self.write_packed_ticked(out, &mut |_| {})
+    }
+
+    /// `write_packed` that calls `tick` once per packed home chunk, so the
+    /// save screen can flip frames while a full card is laid out.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn write_packed_ticked(&self, out: &mut [u8], tick: &mut dyn FnMut(usize)) -> usize {
         if out.len() < 4 || !self.card_representable() {
             return 0;
         }
+        let mut units = 0usize;
         let put16 = |o: &mut [u8], at: usize, v: u16| {
             o[at] = v as u8;
             o[at + 1] = (v >> 8) as u8;
@@ -3560,6 +3614,8 @@ impl Edits {
                 let count_at = dst + 3;
                 dst += CHUNK_REC_V27;
                 headers += 1;
+                units += 1;
+                tick(units);
                 let mut records = 0u16;
                 let mut j = gs;
                 while j < i {
@@ -5354,6 +5410,42 @@ mod tests {
         assert_eq!(e.get(0, 14, 20, 10), Some(3));
         assert_eq!(e.get(0, 11, 31, 11), Some(4));
         assert!(e.is_protected(0, 0, 0));
+    }
+
+    #[test]
+    fn compact_for_card_leaves_a_store_that_fits_alone() {
+        // Fragments that a repack would merge, in a store that already fits the
+        // packed card layout: the save path must not pay the greedy pass.
+        // The same shuffled fill the repack tests use: insertion cannot box it
+        // greedily, so the store holds separate cells the offline pass merges.
+        let mut cells = Vec::new();
+        for y in 10..14 {
+            for z in 2..7 {
+                for x in 2..7 {
+                    cells.push((x, y, z));
+                }
+            }
+        }
+        let mut seed = 12345u32;
+        let mut i = cells.len() - 1;
+        while i > 0 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let j = seed as usize % (i + 1);
+            cells.swap(i, j);
+            i -= 1;
+        }
+        let mut e = Box::new(Edits::new());
+        for &(x, y, z) in &cells {
+            assert!(e.record(0, x, y, z, 0));
+        }
+        let before = e.len();
+        assert!(before > 1, "expected unboxed fill, got {before}");
+        assert!(e.card_representable());
+        assert_eq!(e.compact_for_card(), 0);
+        assert_eq!(e.len(), before);
+        // The plain pass still does the merge when it is asked for.
+        assert!(e.compact_blocks() > 0);
+        assert!(e.len() < before);
     }
 
     #[test]

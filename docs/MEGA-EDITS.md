@@ -118,11 +118,73 @@ So a build of single cells still saves far more than `CAP` records, a full
 `CAP` store of small world boxes fits exactly, and only stores dominated by
 extended records (long lines, ribbons, huge boxes) stop at ~15,200.
 
-`save::start` also runs `Edits::compact_blocks()` *before* the fit test (the
-same pass `serialize_into` already ran): AIR leaf decay and remodel splits can
-leave fragments a repack covers, and the repack is often what brings a store
-back under the budget. Demo recording checks the same thing and refuses with
+`save::start` runs a coalescing pass *before* the fit test when, and only when,
+the store does not already fit: AIR leaf decay and remodel splits can leave
+fragments a repack covers, and the repack is often what brings a store back
+under the budget. Demo recording checks the same thing and refuses with
 `WORLD TOO LARGE FOR DEMO` rather than recording a snapshot without its edits.
+See below for why the pass is gated on the byte estimate.
+
+### Saving no longer repacks a store that already fits
+
+`save::start` ran `Edits::compact_blocks()` on every save (and every world
+load, and every demo snapshot). The greedy box pass is much more expensive than
+the pack itself; on the 20,000-record showcase one save spent about 11 seconds
+of PS1 time (660 vblanks) in it while producing **zero** merges, because the
+store was already maximal boxes. On the host the same pass over the showcase
+takes 57 ms where the pack takes 1.3 ms, so it is a ~40:1 tax on the one job
+that has to happen to save at all.
+
+Compaction is a fit remedy, not housekeeping, so it is now gated on the packed
+byte count: `Edits::compact_for_card()` returns at once when
+`card_representable()`, and only a store whose packed layout would not fit the
+card is repacked. A save of a store that fits (the common case, including a
+world just loaded from a card) now costs the pack alone, well under a second;
+a fragmented store that would not fit still gets the full coalescing pass.
+
+### The saving screen moves while the payload is packed
+
+`compact_blocks` and `write_packed` used to run inside one `save::begin` call.
+On a store that needs the repack that is a long CPU burst with the saving
+screen already on the display, and the bar cannot move through it because no
+frame is drawn between the first `present_saving` and the start of the card
+job: the game looks hung for as long as the pack takes.
+
+Both passes now take a progress callback (`compact_blocks_ticked`,
+`write_packed_ticked`), called once per home chunk, every 64 records of the
+greedy window scan, and once per packed chunk. `save::begin_with` scales those
+onto the first quarter of the bar (`PREP_SPLIT = 64`) against a work estimate
+taken from the store's records and chunks, and calls the caller's frame tick at
+most every 3 vblanks, which draws the loading screen and flips, so the block
+keeps turning and the bar advances through the work. The card job fills the
+other three quarters; `save::progress()` is monotone across both phases. Jobs
+that do no packing (demo writes, card copies, region arrival saves) leave
+`PREP_SPLIT = 0`, so their bar still starts at zero. The "large world" warning
+is set before the pack from the record count (`PREP_SLOW_EDITS`), instead of
+appearing only once the packed size is known.
+
+Measured on the showcase through the PSoXide frontend, before and after: the
+old build stopped flipping for 665 consecutive vblanks (11 s) right after
+SAVE and then showed the bar; the new one has no gap longer than a few vblanks
+anywhere in the save. The remaining ~120 s of the save is the card itself — 14
+blocks of 64 frames each with the 8-vblank commit wait — and that part draws
+through its own job, one frame per frame, as it always has.
+
+### The loading screen moves while the card is read
+
+Loading a 14-block world is a blocking `Card::read`: the drive moves ~900
+frames of 128 B one after another and nothing is drawn between them, so the
+loading screen sat still for the whole read. A still screen for ten-plus seconds
+looks exactly like a crash, which is the complaint the saving screen earned.
+
+`save::load` now wraps the card in `PacedCard`, a `psx_mc::Block` that forwards
+every `read_frame` to the hardware and reports progress after it, at most every
+3 vblanks (the same `PREP_DRAW_VBLANKS` the packing bar uses), so the caller
+draws the loading screen and flips while the drive works. The bar is sized from
+the block chain of the file being read (`Card::find` + `Card::chain`, a score of
+frames) before the read proper, and re-sized for a region file if the world
+carries one. Reporting every third vblank rather than every frame keeps the read
+close to its old speed: the flip, not the transfer, would otherwise dominate.
 
 A store that still does not fit is refused **before any card I/O**:
 
