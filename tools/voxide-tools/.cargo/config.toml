@@ -1,0 +1,6 @@
+# Mega-edits branch: this crate includes game/src/edits.rs for the packed-card
+# tests, so a test that builds `Edits::new()` on the stack needs more than the
+# default 2 MiB test-thread stack (the store is ~578 KB at CAP=65535, and some
+# tests copy it). PS1 only ever uses the static.
+[env]
+RUST_MIN_STACK = "33554432"
