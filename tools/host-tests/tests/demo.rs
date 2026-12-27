@@ -388,7 +388,7 @@ fn audio_records_validate_and_reject_bad_modes_frames() {
 }
 
 #[test]
-fn block_budget_matches_card_geometry_and_four_block_ceiling() {
+fn block_budget_matches_card_geometry_and_the_card_ceiling() {
     assert_eq!(blocks_for_len(0), 1);
     assert_eq!(blocks_for_len(payload_capacity(1)), 1);
     assert_eq!(blocks_for_len(payload_capacity(1) + 1), 2);
@@ -398,11 +398,23 @@ fn block_budget_matches_card_geometry_and_four_block_ceiling() {
     }
     assert_eq!(payload_capacity(1), 62 * 128 - 16);
     assert_eq!(payload_capacity(4), 62 * 128 + 3 * 64 * 128 - 16);
+    // The ceiling is the card: fifteen data blocks but the settings file's.
+    assert_eq!(MAX_BLOCKS, 14);
+    assert_eq!(payload_capacity(MAX_BLOCKS), 62 * 128 + 13 * 64 * 128 - 16);
     assert_eq!(min_blocks(700), Some(1));
     assert_eq!(min_blocks(23_031), Some(3));
     assert_eq!(min_blocks(31_000), Some(4));
-    assert_eq!(min_blocks(32_200), None);
+    assert_eq!(min_blocks(32_200), Some(5));
+    // Header + audio cap + the minimal input budget still fit the last block,
+    // and one byte more does not.
+    let fits = payload_capacity(MAX_BLOCKS) - HEADER_LEN - 256 - MIN_INPUT;
+    assert_eq!(min_blocks(fits), Some(MAX_BLOCKS));
+    assert_eq!(min_blocks(fits + 1), None);
     assert_eq!(input_cap(4, 700), Some(payload_capacity(4) - HEADER_LEN - 256 - 700));
+    assert_eq!(
+        input_cap(MAX_BLOCKS, 700),
+        Some(payload_capacity(MAX_BLOCKS) - HEADER_LEN - 256 - 700)
+    );
 }
 
 #[test]

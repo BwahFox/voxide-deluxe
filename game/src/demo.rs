@@ -63,8 +63,13 @@ pub const PROFILE_FLAGS_KNOWN: u8 = PROFILE_INVERT_Y
 pub const AUDIO_CAP: usize = 256;
 /// One jukebox command record.
 pub const AUDIO_REC: usize = 7;
-/// Largest single-file budget the PS1 build offers.
-pub const MAX_BLOCKS: usize = 4;
+/// Largest single-file budget the PS1 build offers: every data block a card
+/// has but the settings file's. A demo is one card file and the recorder keeps
+/// the whole take in RAM until the stop screen writes it, so this is the card's
+/// rule (fifteen data blocks, one reserved so settings still fit) and
+/// `save::BUF` is sized to match. The player picks the actual size in the
+/// record dialog; the file only uses the blocks its final length needs.
+pub const MAX_BLOCKS: usize = 14;
 /// Largest body a demo file may describe, compressed or not (the file budget
 /// of [`MAX_BLOCKS`] less the header).
 pub const MAX_BODY: usize = MAX_BLOCKS * 8192;

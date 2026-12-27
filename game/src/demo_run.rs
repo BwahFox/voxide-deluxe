@@ -917,6 +917,13 @@ pub(crate) fn start_recording_flow(
         return false;
     }
     let free = card.free;
+    // A card without a settings file keeps a block for one, so a take never
+    // fills the last block and leaves the profile homeless.
+    let room = if card.settings {
+        free
+    } else {
+        free.saturating_sub(1)
+    };
     // The snapshot packs the edit store. A store that does not fit the packed
     // layout would be recorded without its edits, so refuse up front the way
     // the save path does (after the same coalescing pass).
@@ -945,7 +952,7 @@ pub(crate) fn start_recording_flow(
         sfx::blip();
         return false;
     };
-    let max_blocks = MAX_BLOCKS.min(free);
+    let max_blocks = MAX_BLOCKS.min(room);
     if max_blocks < min_blocks {
         unsafe { OPT_MSG = "MEMORY CARD FULL" };
         sfx::blip();

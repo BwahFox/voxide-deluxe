@@ -30,7 +30,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.1 (shaped-block/off-screen culling, sign modal settle, minecart coast tuning) | 6,024 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.2 (demo pacing/menu-close replay, startup jump fix, PC-port merge) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism, quick move, furnace texture/UI) | 2,760 B (`psoxide-pgo ram`; 872 B boot-overlay headroom; cache/inline gates pass) |
-| 1.2.0 (128-tall world, 20,000-record edit store, VOXS v28 + v2 payload codec, title skybox, unified screens, card titles, sign/rail/cart art, cached hotbar/bars) | 49,096 B (`psoxide-pgo ram`; 47,208 B boot-overlay headroom; cache/inline gates pass) |
+| 1.2.0 (128-tall world, 20,000-record edit store, VOXS v28 + v2 payload codec, title skybox, unified screens, card titles, sign/rail/cart art, cached hotbar/bars, frame-cost ports, wander caves, whole-card demos) | 47,272 B (`psoxide-pgo ram`; 45,384 B boot-overlay headroom; cache/inline gates pass) |
 
 1.2.0 spends draw distance and the world-quad/AO/UI pools on the 128-tall world
 and the 20,000-record edit store, keeping most of 1.1.3's plant density (128
@@ -117,8 +117,11 @@ plant/shape entries. VOXS v28 spends 14 of the card's 15 data blocks on a world
 and keeps one for the settings file: `CARD_MAX` 106,404 B over 1,280 five-byte
 chunk headers. That holds 35,461 single-cell edits, a full 20,000-record store
 of small world boxes, or about 15,200 extended (7 B) records; anything over the
-budget gets an explicit `WORLD EDIT LIMIT - NOT SAVED`. The wider `BUF`/`JOB`
-costs about 163 KB of `.bss`, paid from the banked render trades. A coalescing
+budget gets an explicit `WORLD EDIT LIMIT - NOT SAVED`. `save::BUF` (114,416 B)
+and `save::JOB` (133,012 B) are about 242 KB of `.bss`, paid from the banked
+render trades; `BUF` is sized for the largest demo a card can hold as well, so a
+recorded take is limited by the card rather than by a four-block scratch ceiling
+(`demo::MAX_BLOCKS` 14). A coalescing
 pass runs before the check, so fragmented pieces are repacked first. Proven on
 the PS1 build: a full 20,000-record world loads and re-saves in its 14 blocks
 with one block free, and again with the settings file in the last free block
@@ -126,9 +129,10 @@ with one block free, and again with the settings file in the last free block
 game's own codec, so those 14 blocks are the ceiling, not the norm: the Sprawl
 writes back as **one** block, and the raw budget is what the preflight reserves
 for a store the encoder cannot shrink. The v2 encoder adds a 16 KiB `SAVE_TABLES` static (the 24 KiB `PACKED` scratch
-was already there); with the 1.2 title/menu and upstream work folded in, the
-shipping variant leaves 49,096 B free RAM with 47,208 B of boot-overlay
-headroom (`psoxide-pgo ram`).
+was already there); with the 1.2 title/menu, upstream and 1.2.0 frame-cost work
+folded in (plus the whole-card demo buffer and the cave wanderer), the shipping
+variant leaves 47,272 B free RAM with 45,384 B of boot-overlay headroom
+(`psoxide-pgo ram`).
 Details and the RAM trades are in `docs/MEGA-EDITS.md`.
 
 ## Redstone

@@ -9,11 +9,17 @@ VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wik
   and the save stores world-coordinate edits rather than block grids. Sea
   level and the surface profile are unchanged, so a 1.1.x world lands in the
   same landscape with 64 extra blocks of depth beneath it.
-- **Caves stay the tiled value-noise band.** Java carves with seeded worms
-  (17x17 origins a chunk, ~112 steps each, splitting trunks, water and lava
-  pockets). That is load-time work rather than frame work, but it is far past
-  what the streaming budget hides and is not a compatibility item; the band in
-  `docs/1.2-ROADMAP.md` tracks a parity port.
+- **Caves are Alpha-style wanders, seeded per chunk edge.** Java seeds a 17x17
+  grid of origins a chunk, walks each ~112 steps and splits trunks at their
+  midpoint. VoXide keeps the walk, the sine swell, the stone/dirt/grass-only
+  carve, the water abort and the sub-y-10 lava, but seeds ten wanderers a chunk
+  instead of 289 (two per edge, hashed from the *line* the two chunks share so
+  the halves meet at the seam, plus two short branches inside it), takes peak
+  half-width 3 rather than 8, drops the midpoint split and adds no water or
+  lava pockets -- the sea and the cave lava table are the only pockets. 289
+  branchy walkers is far past the streaming budget; ten costs about what the
+  tiled band it replaces did and streams in 128-step batches. See
+  `docs/1.2-ROADMAP.md`.
 - **The edit budget is a card budget.** 20,000 records is chosen so a full
   store of five-byte world boxes fits 14 of the 15 card data blocks; the format
   refuses to save past it rather than truncate a build. See `LIMITS.md`.
