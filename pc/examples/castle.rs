@@ -847,7 +847,7 @@ fn main() {
     ws.name = *b"CASTLETN";
     ws.flags = 2; // flat world
     ws.day = 18000;
-    ws.edits = g.ed;
+    ws.edits = Box::new(g.ed);
     let payload = save::serialize(&ws);
     fs::write("/tmp/opencode/castle.voxs", &payload).unwrap();
 

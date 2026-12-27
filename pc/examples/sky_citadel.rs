@@ -412,7 +412,7 @@ fn main() {
     ws.day = day as u32;
     ws.respawn_bx = sx;
     ws.respawn_bz = sz;
-    ws.edits = settled;
+    ws.edits = Box::new(settled);
     for (slot, text) in &g.signs {
         ws.signs.set(*slot, text);
     }

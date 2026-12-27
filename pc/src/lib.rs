@@ -86,6 +86,8 @@ pub mod save;
 pub mod sim;
 pub mod sdl;
 pub mod shim;
+/// Sign facing table the shared `shape` module asks for (see `sign.rs`).
+pub mod sign;
 pub mod signs;
 pub mod sleep {
     include!(concat!(env!("OUT_DIR"), "/sleep.rs"));

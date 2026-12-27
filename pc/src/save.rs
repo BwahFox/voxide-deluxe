@@ -399,7 +399,10 @@ pub struct WorldSave {
     pub flags: u8,
     pub chests: Vec<Chest>,
     pub furnaces: Vec<Furnace>,
-    pub edits: Edits,
+    /// The 20,000-record store is ~190 KiB, so it lives on the heap: the
+    /// tooling moves whole `WorldSave`s around and a stack copy per temporary
+    /// is the difference between a working test thread and a blown stack.
+    pub edits: Box<Edits>,
     pub signs: Signs,
     pub vehicles: Vec<crate::vehicle::Vehicle>,
 }
@@ -428,7 +431,7 @@ impl WorldSave {
             flags: 0,
             chests: Vec::new(),
             furnaces: Vec::new(),
-            edits: Edits::new(),
+            edits: Box::new(Edits::new()),
             signs: Signs::new(),
             vehicles: Vec::new(),
         }
