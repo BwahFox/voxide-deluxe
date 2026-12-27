@@ -1186,7 +1186,7 @@ static mut SETTINGS_DIRTY: bool = false;
 /// Game flag: the tutorial is switched off. Clear means on, so older records
 /// keep it. Bit 1 is taken: earlier builds marked "controls seen" with it.
 const TUTORIAL_OFF: u8 = 1 << 2;
-/// Default UI SAFE AREA level for a fresh profile: 1 = 90%.
+/// Default UI SAFE AREA level for a fresh profile: 1 = 88%.
 const UI_SAFE_DEFAULT: u8 = 1;
 /// Game flag: walk view-bobbing is enabled. Clear means off, so older records
 /// default to level camera.
@@ -3040,10 +3040,10 @@ pub fn main() {
         RESPAWN_BX = spawn_bx;
         RESPAWN_BZ = spawn_bz;
     }
-    // No synchronous boot gen: the main menu appears immediately and pumps the
-    // streaming machinery while it is up, so the world assembles behind the
-    // buttons. PLAY finishes any remainder behind the plain progress bar
-    // (usually nothing is left by the time a human has picked an option).
+    // No boot gen at all: the title is sky only, so nothing is generated until
+    // a world is actually wanted. NEW WORLD / a save / a demo prepare the
+    // world on its own path (behind the plain progress bar); boot_prepare only
+    // stamps the tables and the spawn slot before anything can read them.
     world::boot_prepare(spawn_bx, spawn_bz);
     // One pass of this loop is one visit to the title screen and the world
     // after it; SAVE AND QUIT TO TITLE ends the pass. Continuous attract mode
@@ -5379,23 +5379,77 @@ fn cmp_lab() {
 #[inline(always)]
 fn cmp_lab() {}
 
-/// The Minecraft-style main menu: the VOXIDE mark and widgets.png-bevel
-/// buttons over the live spawn vista, which is GENERATING while you look at
-/// it -- boot reaches this screen with no world at all, the pump assembles
-/// terrain behind the buttons over the first few seconds, and PLAY finishes
-/// whatever is left behind the plain progress bar. NEW WORLD reseeds and the
-/// vista dissolves into the fresh terrain without leaving the menu.
+/// The title's sky clock: the frames of sky painted since this visit began,
+/// and the hour the visit rolled. A screen with its own loop paints the sky
+/// with these, so the clouds and the sun keep moving behind its panel rather
+/// than freezing on the last frame the title drew.
+static mut TITLE_FRAME: u32 = 0;
+static mut TITLE_DAY0: u32 = 0;
 
+/// One title frame's sky: the whole screen, no world, tilted ~16 deg up so the
+/// horizon sits low and the sky (clouds, stars, the low sun) fills the shot.
+/// The camera has no position; the sky is a screen-space dome, so only its
+/// angles matter. Shared by the title menu and the screens over it (WORLDS,
+/// DEMOS), which would otherwise sit on a still picture.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn title_sky_frame() {
+    let t = unsafe {
+        TITLE_FRAME = TITLE_FRAME.wrapping_add(1);
+        TITLE_FRAME
+    };
+    // The hour advances with the menu clock, starting wherever this visit
+    // rolled. FORCE_TIME pins it for captures.
+    let tod = if FORCE_TIME >= 0 {
+        FORCE_TIME as u32
+    } else {
+        unsafe { TITLE_DAY0.wrapping_add(t) % DAY_LEN }
+    };
+    // A slow orbit; the sun/moon cross the dome as the hour moves.
+    let yaw = (t.wrapping_mul(5) & 0x0FFF) as u16;
+    let pitch = (180i32 & 0x0FFF) as u16;
+    let cam = Camera {
+        x: 0,
+        y: 0,
+        z: 0,
+        sy: sincos::sin_q12(yaw),
+        cy: sincos::cos_q12(yaw),
+        sp: sincos::sin_q12(pitch),
+        cp: sincos::cos_q12(pitch),
+        roll: 0, // the menu orbit does not bob
+    };
+    let light = day_light(tod, 0, 0);
+    unsafe {
+        LIGHT = light;
+    }
+    let lf = light as i32 - NIGHT_LIGHT;
+    let ld = 128 - NIGHT_LIGHT;
+    let sky = (
+        lerp_u8(SKY_NIGHT.0, SKY_DAY.0, lf, ld),
+        lerp_u8(SKY_NIGHT.1, SKY_DAY.1, lf, ld),
+        lerp_u8(SKY_NIGHT.2, SKY_DAY.2, lf, ld),
+    );
+    let sky = apply_sunset(sky, tod, false);
+    unsafe { FOG_RGB = sky };
+    refresh_mat_ccmd(); // tint words follow LIGHT and the horizon colour
+                        // No fb.clear: draw_sky covers every pixel (same as the game loop).
+    ui_frame_begin();
+    draw_sky(&cam, t, tod, light, sky, false); // menu is always fair weather
+    ui_finish_sky(true);
+}
+
+/// The Minecraft-style main menu: the VOXIDE mark and widgets.png-bevel
+/// buttons over the title's live sky. No world is generated, streamed or
+/// drawn here -- boot reaches this screen with no chunks at all, and NEW
+/// WORLD, a save or a demo builds the world on its own path.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 #[inline(never)] // once, at boot: kept out of main() so the size attribute holds
 fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
-    // The world loads FIRST, behind the plain bar, and the menu appears over a
-    // COMPLETE vista. The previous design assembled the world behind the live
-    // menu, which read nicely in still captures -- and made every menu frame
-    // pay burst-tier streaming on real hardware, where it crawled. First
-    // pad-in-hand test caught it in seconds; the bar takes a moment and then
-    // the menu is one cheap static scene.
-    finish_world_gen(fb, font);
+    // No world behind the title. The old menu generated, streamed and drew a
+    // vista first: the same in-world tick and chunk machinery as gameplay, so
+    // it could never hold 60 fps. The title is sky only now -- the world is
+    // built when a save, demo or new world actually needs it -- and the menu
+    // appears as soon as the boot intro ends.
     if PROFILE_SKIP_TITLE || POSE_TEST {
         return;
     }
@@ -5406,12 +5460,28 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         TITLE_DEMO = false;
         TITLE_DEMO_CD = false;
         TITLE_ATTRACT = false;
-        TITLE_PROBE = save::probe();
+        // Not asked yet: the card probe costs about a second and is taken
+        // after the first frame is on screen, so the title comes up at once.
+        TITLE_PROBE = save::Probe::NoSave;
     }
+    let mut probed = false;
     let mut prev = poll_pad().buttons;
     // The splash picks a new random line each cycle, seeded by this visit to
     // the title so two sessions do not show the same order.
     let splash_seed = interrupts::vblank_count();
+    // The hour a visit opens at. The PS1 has no clock the game trusts, so the
+    // boot/disc timing behind the splash seed is the entropy: a slow or fast
+    // disc brings up a different sky, and the same visit keeps its hour while
+    // the menu is open. The statics let a screen with its own loop (WORLDS,
+    // DEMOS) paint the same sky, still moving, behind its panel.
+    unsafe {
+        TITLE_FRAME = 0;
+        let mut h = splash_seed ^ 0x9E37_79B9;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x85EB_CA6B);
+        h ^= h >> 13;
+        TITLE_DAY0 = h % DAY_LEN;
+    }
     // 0 = play game (the worlds list), 1 = controls, 2 = settings, 3 = credits,
     // 4 = attract mode (continuous demos until pad input).
     // Back from a save that would not read, the cursor waits on PLAY GAME.
@@ -5447,10 +5517,6 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         // Only a poll that begins on the title can activate a title row.
         // Otherwise Cross or Start closing a card would immediately reopen it.
         let mut go = false;
-        // The ring is complete; one idle-tier tick keeps it centred and
-        // services stragglers without costing the menu anything.
-        world::recenter(unsafe { WORLD_BX }, unsafe { WORLD_BZ });
-        advance_streaming(false);
         if controls {
             if controls::input(pad, prev) {
                 controls = false;
@@ -5641,47 +5707,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             );
         }
 
-        // The vista: a slow orbit over the spawn surface, exactly the game's
-        // sky + world pass. surface_y answers from the noise field before the
-        // chunk exists, so the camera height is right even at frame zero.
-        let (sbx, sbz) = unsafe { (WORLD_BX, WORLD_BZ) };
-        let yaw = (t.wrapping_mul(5) & 0x0FFF) as u16; // slow orbit
-        let pitch = ((-340i32) & 0x0FFF) as u16; // tilt down ~30deg over the terrain
-        let cam = Camera {
-            x: block_to_world_x(sbx) + BLOCK / 2,
-            y: world::surface_y(sbx, sbz) * BLOCK + 4 * BLOCK,
-            z: block_to_world_z(sbz) + BLOCK / 2,
-            sy: sincos::sin_q12(yaw),
-            cy: sincos::cos_q12(yaw),
-            sp: sincos::sin_q12(pitch),
-            cp: sincos::cos_q12(pitch),
-            roll: 0, // the menu orbit does not bob
-        };
-        let light = day_light(t % DAY_LEN, 0, 0);
-        unsafe {
-            LIGHT = light;
-        }
-        let lf = light as i32 - NIGHT_LIGHT;
-        let ld = 128 - NIGHT_LIGHT;
-        let sky = (
-            lerp_u8(SKY_NIGHT.0, SKY_DAY.0, lf, ld),
-            lerp_u8(SKY_NIGHT.1, SKY_DAY.1, lf, ld),
-            lerp_u8(SKY_NIGHT.2, SKY_DAY.2, lf, ld),
-        );
-        let sky = apply_sunset(sky, t % DAY_LEN, false);
-        unsafe { FOG_RGB = sky };
-        refresh_mat_ccmd(); // tint words follow LIGHT and the horizon colour
-                            // No fb.clear: draw_sky covers every pixel (same as the game loop).
-        ui_frame_begin();
-        draw_sky(&cam, t, t % DAY_LEN, light, sky, false); // menu is always fair weather
-        ui_finish_sky(true);
-        gte_load_camera(&cam);
-        render_world(&cam, false);
-        // SAFETY: the title frame's packets live in the static render arena
-        // and are not rebuilt until this blocking walk returns.
-        unsafe {
-            gpu::submit_linked_list_raw(OT[RENDER_ARENA].submit_head());
-        }
+        title_sky_frame();
         draw_fade_now();
         // Drop shadow first: the mark must read over a bright sky and pale
         // terrain alike, the job the Minecraft logo's dark outline does.
@@ -5701,7 +5727,9 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             menu_button_now(font, 148, "SETTINGS", sel == 2, true);
             menu_button_now(font, 168, "CREDITS", sel == 3, true);
             menu_button_now(font, 188, "ATTRACT MODE", sel == 4, true);
-            let notice = if unsafe { TITLE_NOTICE_T > 0 } {
+            let notice = if !probed {
+                "READING THE CARD..."
+            } else if unsafe { TITLE_NOTICE_T > 0 } {
                 unsafe { TITLE_NOTICE }
             } else if sel == 0 && unsafe { TITLE_UNREADABLE } {
                 "SAVE CANNOT BE READ"
@@ -5719,6 +5747,12 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
+        if !probed {
+            // Look at the card now that the menu is up. The frame above says
+            // so, and the answer lands on the next one.
+            probed = true;
+            unsafe { TITLE_PROBE = save::probe() };
+        }
         unsafe {
             if TITLE_NOTICE_T > 0 {
                 TITLE_NOTICE_T -= 1;
@@ -6089,7 +6123,7 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_SCREEN_X => return SETTINGS_PROFILE.screen_offset.label_x().copy_into(buf),
             S_SCREEN_Y => return SETTINGS_PROFILE.screen_offset.label_y().copy_into(buf),
             S_UI_SAFE => {
-                let labels = [b"100%".as_slice(), b"90%".as_slice(), b"80%".as_slice(), b"75%".as_slice()];
+                let labels = [b"100%".as_slice(), b"88%".as_slice(), b"75%".as_slice(), b"63%".as_slice()];
                 let l = labels[(SETTINGS_PROFILE.game_bytes[0] as usize).min(3)];
                 buf[..l.len()].copy_from_slice(l);
                 return l.len();
@@ -6138,6 +6172,56 @@ fn panel_now(x: i16, y: i16, w: i16, h: i16) {
     rect_now(x, y, 1, h, 0xFF, 0xFF, 0xFF);
     rect_now(x, y + h - 1, w, 1, 0x55, 0x55, 0x55);
     rect_now(x + w - 1, y, 1, h, 0x55, 0x55, 0x55);
+}
+
+/// The backdrop for a screen with its own loop over a world: an opaque dark
+/// wash, the same job the old tool screens did with a brown fill. It cannot be
+/// [`dim_screen`]'s half-blend: the world is not redrawn under these screens,
+/// so a blend would compound on every frame and fade the whole background to
+/// black in about eight. (On the title they paint the live sky instead; see
+/// `title_sky_frame`.)
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn wash_now() {
+    // Screen coordinates, not `rect_now`: the UI is drawn inside the TV-safe
+    // inset, and a world frame peeking around the card would read as a
+    // mistake. This one covers every pixel.
+    gpu::draw_rect_flat(0, 0, screen_w() as u16, SCREEN_H, 0x14, 0x14, 0x18);
+}
+
+/// Centred text written straight to the GPU.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn text_centred_now(font: &FontAtlas, y: i16, s: &str, c: (u8, u8, u8)) {
+    let x = (screen_w() - s.len() as i16 * 8) / 2;
+    text_now(font, x, y, s, c);
+}
+
+/// The immediate twin of [`menu_frame`]'s panel: outline, face, bevel and a
+/// centred title, at any box rather than the pause menu's.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn panel_frame_now(font: &FontAtlas, x: i16, y: i16, w: i16, h: i16, title: &str) {
+    panel_now(x, y, w, h);
+    let tx = x + (w - title.len() as i16 * 8) / 2;
+    text_now(font, tx, y + 6, title, MC_INK);
+}
+
+/// The immediate twin of [`hint_item`]: badge + dark action label, on the
+/// panel face. Returns the next free x.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn hint_now(
+    font: &FontAtlas,
+    x: i16,
+    y: i16,
+    key: &str,
+    tint: (u8, u8, u8),
+    action: &str,
+) -> i16 {
+    let nx = badge_now(font, x, y, key, tint) + 3;
+    text_now(font, nx, y, action, MC_INK);
+    nx + action.len() as i16 * 8 + 8
 }
 
 /// Immediate twin of ui_badge: the rounded dark pill with a PlayStation
@@ -7000,7 +7084,7 @@ fn reset_chunk_select(
         sfx::blip();
         return false;
     }
-    const ROWS: usize = 12;
+    const ROWS: usize = 10;
     let mut sel = if cur_idx < n { cur_idx } else { 0 };
     let mut top = if sel >= ROWS { sel + 1 - ROWS } else { 0 };
     let mut confirm = false;
@@ -7054,10 +7138,7 @@ fn reset_chunk_select(
             top = sel + 1 - ROWS;
         }
 
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, screen_w() as u16, 240, 0x18, 0x14, 0x10);
+        wash_now();
         if confirm {
             let chosen = if mask != 0 { mask } else { 1u32 << sel };
             let mut count = 0u32;
@@ -7090,14 +7171,13 @@ fn reset_chunk_select(
             let title = unsafe {
                 core::str::from_utf8_unchecked(core::slice::from_raw_parts(row_buf.as_ptr(), ln))
             };
-            let tx = (SCREEN_W as i16 - ln as i16 * 8) / 2;
-            text_now(font, tx, 48, title, white);
+            panel_frame_now(font, MENU_PANEL_X, MENU_PANEL_Y, MENU_PANEL_W, 140, title);
             if single {
-                immediate_text(font, 80, "Builds and mining in this", grey);
-                immediate_text(font, 92, "16 X 16 chunk will be erased.", grey);
+                text_centred_now(font, 46, "Builds and mining in this", MC_INK);
+                text_centred_now(font, 58, "16 X 16 chunk will be erased.", MC_INK);
             } else {
-                immediate_text(font, 80, "Builds and mining in these", grey);
-                immediate_text(font, 92, "chunks will be erased.", grey);
+                text_centred_now(font, 46, "Builds and mining in these", MC_INK);
+                text_centred_now(font, 58, "chunks will be erased.", MC_INK);
             }
             let mut fn_ = 0usize;
             push_bytes(&mut row_buf, &mut fn_, b"EDITS FREED: ");
@@ -7105,26 +7185,36 @@ fn reset_chunk_select(
             let freed = unsafe {
                 core::str::from_utf8_unchecked(core::slice::from_raw_parts(row_buf.as_ptr(), fn_))
             };
-            immediate_text(font, 108, freed, white);
-            immediate_text(font, 128, "THIS CANNOT BE UNDONE.", amber);
-            immediate_text(
+            text_centred_now(font, 76, freed, MC_INK);
+            text_centred_now(font, 92, "THIS CANNOT BE UNDONE.", WARN_INK);
+            let hx = hint_now(
                 font,
-                190,
-                if single { "X: RESET CHUNK" } else { "X: RESET CHUNKS" },
-                white,
+                MENU_PANEL_X + 14,
+                120,
+                "X",
+                PS_CROSS,
+                if single { "RESET CHUNK" } else { "RESET CHUNKS" },
             );
-            immediate_text(font, 202, "O: BACK", white);
+            let _ = hint_now(font, hx, 120, "O", PS_CIRCLE, "BACK");
         } else {
-            immediate_text(font, 12, "RESET CHUNK", white);
-            immediate_text(font, 26, "LOADED CHUNKS WITH EDITS", grey);
+            panel_frame_now(
+                font,
+                MENU_PANEL_X,
+                MENU_PANEL_Y,
+                MENU_PANEL_W,
+                MENU_PANEL_TALL_H,
+                "RESET CHUNK",
+            );
+            text_centred_now(font, 26, "LOADED CHUNKS WITH EDITS", MC_INK);
+            let hx = hint_now(font, MENU_PANEL_X + 10, 38, "[]", PS_SQUARE, "MARK");
+            let hx = hint_now(font, hx, 38, "/\\", PS_TRIANGLE, "PROTECT");
+            let hx = hint_now(font, hx, 38, "X", PS_CROSS, "RESET");
+            let _ = hint_now(font, hx, 38, "O", PS_CIRCLE, "BACK");
             let mut i = 0usize;
             while i < ROWS && top + i < n {
                 let idx = top + i;
-                let y = 44 + i as i16 * 12;
+                let y = MENU_ROWS_Y + i as i16 * MENU_ROW_H as i16 + 12;
                 let (cx, cz, count) = unsafe { *list.get_unchecked(idx) };
-                if idx == sel {
-                    rect_now(24, y - 2, 272, 11, 0x40, 0x70, 0xE0);
-                }
                 let mut ln = 0usize;
                 let prefix: &[u8] = if unsafe { EDITS.is_protected(dim, cx, cz) } {
                     b"[P] "
@@ -7150,7 +7240,9 @@ fn reset_chunk_select(
                         ln,
                     ))
                 };
-                text_now(font, 28, y, row, if idx == sel { white } else { grey });
+                row_button_now(y, idx == sel);
+                let color = if idx == sel { MC_LABEL_SEL } else { MC_LABEL };
+                text_now(font, MENU_TEXT_X, y + 3, row, color);
                 i += 1;
             }
             if mask != 0 {
@@ -7164,12 +7256,10 @@ fn reset_chunk_select(
                         ln,
                     ))
                 };
-                let lx = (SCREEN_W as i16 - ln as i16 * 8) / 2;
-                text_now(font, lx, 188, label, amber);
+                text_centred_now(font, 200, label, WARN_INK);
             } else if n > ROWS {
-                immediate_text(font, 188, "UP/DOWN: SCROLL", grey);
+                text_centred_now(font, 200, "UP/DOWN: SCROLL", MC_INK);
             }
-            immediate_text(font, 204, "[]:MARK X:RESET /\\:PROTECT O:BACK", white);
         }
         draw_brightness_now();
         gpu::draw_sync();
@@ -15187,8 +15277,14 @@ fn ui_quad_add_depth(v: [(i16, i16); 4], c: (u8, u8, u8), slot: usize) {
 /// Monochrome line (GP0 0x40).
 /// UI safe-area scale, Q8: 256 is the full 320x240 UI, the smaller steps
 /// shrink the HUD and menus toward the centre for televisions that overscan.
-static mut UI_SCALE_Q8: u16 = 230;
-const UI_SAFE_SCALES: [u16; 4] = [256, 230, 205, 192];
+static mut UI_SCALE_Q8: u16 = 224;
+/// The steps hold an 8-px glyph cell on whole screen pixels -- 8, 7, 6 and 5
+/// px (Q8 256, 224, 192, 160). A fractional shrink (the old 230 and 205)
+/// resampled the font instead: a texel column dropped out of the middle of
+/// some letters and the advance alternated 7/8 px, so shrunk text read badly.
+/// Whole cells also make the advance exactly 7/6/5 px per character, so the
+/// spacing of a line stays even.
+const UI_SAFE_SCALES: [u16; 4] = [256, 224, 192, 160];
 
 // -- PC-only mouse cursor navigation for menus/inventory --------------------
 #[cfg(not(target_arch = "mips"))]
@@ -15494,6 +15590,11 @@ const MENU_PANEL_W: i16 = 272;
 const MENU_PANEL_H: i16 = 176;
 /// Dark ink for text that sits on the panel face rather than on a button.
 const MC_INK: (u8, u8, u8) = (0x3A, 0x3A, 0x3A);
+/// The panel's own warning ink: a card that refused the write, a value that
+/// will not parse. Amber reads on the light face without looking like a label.
+pub(crate) const WARN_INK: (u8, u8, u8) = (0x8A, 0x50, 0x08);
+/// A taller dialog than the pause menu's: full pages (worlds, demos).
+pub(crate) const MENU_PANEL_TALL_H: i16 = 214;
 // PlayStation glyph tints for the button badges.
 const PS_CROSS: (u8, u8, u8) = (0x6E, 0x96, 0xF0);
 const PS_CIRCLE: (u8, u8, u8) = (0xF0, 0x64, 0x5A);

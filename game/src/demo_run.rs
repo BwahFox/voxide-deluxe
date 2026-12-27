@@ -843,29 +843,42 @@ fn block_prompt(
             return Some(chosen as u8);
         }
         prev = pad;
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
-        crate::immediate_text(font, 28, "RECORD DEMO", white);
+        // The menu dialog, laid out as a short form: the chosen budget in
+        // large print, the card's numbers under it, the hints on top.
+        crate::wash_now();
+        crate::panel_frame_now(
+            font,
+            MENU_PANEL_X,
+            MENU_PANEL_Y,
+            MENU_PANEL_W,
+            120,
+            "RECORD DEMO",
+        );
+        let x = crate::hint_now(font, MENU_PANEL_X + 14, 26, "<>", PS_KEY, "SIZE");
+        let x = crate::hint_now(font, x, 26, "X", PS_CROSS, "START");
+        let _ = crate::hint_now(font, x, 26, "O", PS_CIRCLE, "BACK");
         let mut ln = 0usize;
-        crate::push_bytes(&mut buf, &mut ln, b"RECORDING SIZE: ");
+        crate::push_bytes(&mut buf, &mut ln, b"SIZE ");
         crate::push_i32(&mut buf, &mut ln, chosen as i32);
-        crate::push_bytes(&mut buf, &mut ln, b" BLOCKS (MAX ");
+        crate::push_bytes(&mut buf, &mut ln, b" OF ");
         crate::push_i32(&mut buf, &mut ln, max_blocks as i32);
-        crate::push_bytes(&mut buf, &mut ln, b")");
+        crate::push_bytes(&mut buf, &mut ln, b" BLOCKS");
         let line = unsafe { core::str::from_utf8_unchecked(&buf[..ln]) };
-        crate::immediate_text(font, 68, line, amber);
+        crate::text_centred_now(font, 50, line, MC_INK);
         let mut ln = 0usize;
-        crate::push_bytes(&mut buf, &mut ln, b"FREE ");
+        crate::push_bytes(&mut buf, &mut ln, b"CARD FREE ");
         crate::push_i32(&mut buf, &mut ln, free as i32);
-        crate::push_bytes(&mut buf, &mut ln, b"  SNAPSHOT ");
-        crate::push_i32(&mut buf, &mut ln, snapshot_len as i32);
-        crate::push_bytes(&mut buf, &mut ln, b"  INPUT ");
-        crate::push_i32(&mut buf, &mut ln, demo::input_cap(chosen, snapshot_len).unwrap_or(0) as i32);
+        crate::push_bytes(&mut buf, &mut ln, b" BLOCKS");
         let line = unsafe { core::str::from_utf8_unchecked(&buf[..ln]) };
-        crate::immediate_text(font, 88, line, grey);
-        crate::immediate_text(font, 210, "< >: SIZE   X: START   O: BACK", white);
+        crate::text_centred_now(font, 70, line, MC_INK);
+        let mut ln = 0usize;
+        crate::push_bytes(&mut buf, &mut ln, b"SNAPSHOT ");
+        crate::push_i32(&mut buf, &mut ln, snapshot_len as i32);
+        crate::push_bytes(&mut buf, &mut ln, b" B   INPUT ");
+        crate::push_i32(&mut buf, &mut ln, demo::input_cap(chosen, snapshot_len).unwrap_or(0) as i32);
+        crate::push_bytes(&mut buf, &mut ln, b" B");
+        let line = unsafe { core::str::from_utf8_unchecked(&buf[..ln]) };
+        crate::text_centred_now(font, 86, line, MC_INK);
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
@@ -1070,18 +1083,17 @@ fn rec_choice(kind: u8, fb: &mut screen::Screen, font: &FontAtlas) -> usize {
             }
         }
         prev = pad;
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
-        crate::immediate_text(
+        crate::wash_now();
+        crate::panel_frame_now(
             font,
-            28,
+            MENU_PANEL_X,
+            MENU_PANEL_Y,
+            MENU_PANEL_W,
+            160,
             match kind { 0 => "STOP RECORDING?", 1 => "DEMO BUFFER FULL", _ => "RECORDING ACTIVE" },
-            white,
         );
         if kind == 2 {
-            crate::immediate_text(font, 56, "THE CARD ACTION NEEDS THE DEMO SPACE.", grey);
+            crate::text_centred_now(font, 48, "THE CARD ACTION NEEDS THE DEMO SPACE.", MC_INK);
         } else {
             let mut ln = 0usize;
             crate::push_bytes(&mut text, &mut ln, b"FRAMES ");
@@ -1090,7 +1102,7 @@ fn rec_choice(kind: u8, fb: &mut screen::Screen, font: &FontAtlas) -> usize {
             crate::push_i32(&mut text, &mut ln, (sim_ticks() / 60) as i32);
             crate::push_bytes(&mut text, &mut ln, b"S");
             let line = unsafe { core::str::from_utf8_unchecked(&text[..ln]) };
-            crate::immediate_text(font, 48, line, grey);
+            crate::text_centred_now(font, 48, line, MC_INK);
             let mut ln = 0usize;
             crate::push_bytes(&mut text, &mut ln, b"INPUT ");
             crate::push_i32(&mut text, &mut ln, input_used() as i32);
@@ -1098,24 +1110,24 @@ fn rec_choice(kind: u8, fb: &mut screen::Screen, font: &FontAtlas) -> usize {
             crate::push_i32(&mut text, &mut ln, input_cap() as i32);
             crate::push_bytes(&mut text, &mut ln, b" BYTES");
             let line = unsafe { core::str::from_utf8_unchecked(&text[..ln]) };
-            crate::immediate_text(font, 60, line, grey);
+            crate::text_centred_now(font, 62, line, MC_INK);
             if !disc_ok && msg.is_empty() {
                 msg = "GAME DISC REMOVED";
             }
         }
         if !msg.is_empty() {
-            crate::immediate_text(font, 84, msg, amber);
+            crate::text_centred_now(font, 80, msg, WARN_INK);
         }
         let mut i = 0;
         while i < rows {
-            let y = 112 + i as i16 * 22;
-            if i == sel {
-                rect_now(54, y - 3, 212, 14, 0x40, 0x70, 0xE0);
-            }
-            crate::immediate_text(font, y, labels[i], if i == sel { white } else { grey });
+            let y = 86 + i as i16 * 16;
+            crate::row_button_now(y, i == sel);
+            let color = if i == sel { crate::MC_LABEL_SEL } else { crate::MC_LABEL };
+            crate::text_now(font, crate::MENU_TEXT_X, y + 3, labels[i], color);
             i += 1;
         }
-        crate::immediate_text(font, 208, "UP/DOWN: SELECT   X: CHOOSE   O: BACK", white);
+        let x = crate::hint_now(font, MENU_PANEL_X + 14, 140, "X", PS_CROSS, "CHOOSE");
+        let _ = crate::hint_now(font, x, 140, "O", PS_CIRCLE, "BACK");
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();

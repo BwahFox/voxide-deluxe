@@ -972,6 +972,11 @@ forced to `false`: free RAM **65,528 -> 52,088 B**, boot-overlay headroom
 hand-recorded Greenvale demo playing, and 52 KB is still far above anything the
 1.1.x line shipped with. Retiring DEMO7 would reclaim the 13 KB.
 
+The 1.2 title/menu pass (title skybox, live-sky backdrop, WORLDS/DEMOS restyle)
+settles 992 B under that: the shipping `hot=500` + lockstep link now measures
+**51,096 B** free with **49,208 B** of boot-overlay headroom, which is the
+`PGO_RAM_FLOOR` the Makefile carries.
+
 The wide-but-mechanical part was exactly that: every column mask, light tier,
 sky/pick/mob loop and the meshers now walk 128 planes. Two spots caught array
 literals turning into 1024 B stack temporaries under the scratchpad guard

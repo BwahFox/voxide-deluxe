@@ -307,13 +307,13 @@ PGO_VARIANTS = off default hot=500 hot=500+profi accurate+hot=500
 PGO_MEASURE  = "$$PSOXIDE_PGO" measure --frontend "$(FRONTEND)" --image "$$PSOXIDE_PGO_IMAGE" \
 	--launch-arg --embedded-playtest $(PGO_LAUNCH_ARGS)
 # The floor is the free RAM of the shipping variant linked with the arguments below
-# (hot=500, --features lockstep: 52,328 B on the 128-tall wip/mega-edits tree,
-# SDK 15fa85b5 plus the local psx-mc fork; height alone leaves 65,528 B, and the
-# DEMO7 v24 demo exception re-links the old inventory UI for 13,440 B): a
-# variant that links under it is refused, not gated. Retake it from the
-# committed build (`psoxide-pgo ram MAP`) when the shipped variant or the SDK
-# pin changes.
-PGO_RAM_FLOOR ?= 52328
+# (hot=500, --features lockstep: 51,096 B on the 128-tall wip/mega-edits tree with
+# the 1.2 title/menu pass, SDK 15fa85b5 plus the local psx-mc fork; the DEMO7 v24
+# demo exception re-links the old inventory UI for 13,440 B, so switching it off
+# leaves 64,536 B): a variant that links under it is refused, not gated. Retake
+# it from the committed build (`psoxide-pgo ram MAP`) when the shipped variant or
+# the SDK pin changes.
+PGO_RAM_FLOOR ?= 51096
 pgo-choose: psoxide
 	PSOXIDE="$(PSOXIDE)" $(PGO) choose --crate "$(GAME)" --profile "$(PGO_PROFILE)" \
 		$(foreach v,$(PGO_VARIANTS),--variant $(v)) --ram-floor $(PGO_RAM_FLOOR) --pack $(PGO_PACK) \

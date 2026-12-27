@@ -300,8 +300,10 @@ move, jump, chop a tree, craft planks, craft a table, place it, open it, then
 make a pickaxe. The tutorial starts off on a fresh settings record; OPTIONS >
 GAMEPLAY > TUTORIAL turns it on.
 
-Fresh settings also start UI SAFE AREA at 90% for TV overscan; existing saved
-settings keep their stored values.
+Fresh settings also start UI SAFE AREA at 88% for TV overscan; existing saved
+settings keep their stored values. The four steps (100/88/75/63%) are picked so
+the 8-px font lands on whole screen pixels at every one, so shrunk text stays
+as sharp as the 320x240 image allows.
 
 There are four tool classes, a pickaxe, axe, shovel and sword, each crafted
 per tier from wood up to diamond and stored as real items with durability on
