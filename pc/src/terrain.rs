@@ -219,6 +219,11 @@ struct ShapeCfg {
     /// a flat-topped rock, `o * o / rock_div` blocks high. 0 is off.
     rock: i32,
     rock_div: i32,
+    rock_s: i32,
+    /// Height ceiling. `CH - 4` keeps a column clear of the chunk top; a lower
+    /// value shears the tallest massifs off into table-top summits, which is
+    /// what the 20-block draw distance can show anyway.
+    top: i32,
 }
 
 const CALM: ShapeCfg = ShapeCfg {
@@ -238,6 +243,8 @@ const CALM: ShapeCfg = ShapeCfg {
     terrace: 0,
     rock: 0,
     rock_div: 128,
+    rock_s: 96,
+    top: CH - 4,
 };
 
 /// Same lattice set, with the erosion field actually driving relief: plains
@@ -315,14 +322,16 @@ const WILD: ShapeCfg = ShapeCfg {
 /// Stone starts at `SEA + 34` here (`rock_line`) so an outcrop top is rock and
 /// not another green hill.
 const CRAGS: ShapeCfg = ShapeCfg {
-    hill_s: 96,
+    hill_s: 128,
     gain_div: 130,
     detail_s: 40,
     detail_div: 500,
     fine_div: 1600,
     terrace: 0,
-    rock: 176,
+    rock: 190,
     rock_div: 52,
+    rock_s: 160,
+    top: 100,
     ..WILD
 };
 
@@ -359,18 +368,24 @@ fn shape_of(c: &ShapeCfg, s: i32, wx: i32, wz: i32) -> i32 {
     if c.fine_div != 0 {
         h += (fine - 128) * amp / c.fine_div;
     }
-    if c.ridge != 0 && base >= SEA {
+    // Mountains and mesas fade in with the coast instead of switching on at a
+    // contour. `base >= SEA` is a per-column test on a smooth field, so the
+    // column just inside the line got the whole ridge (or mesa) and its
+    // neighbour got none -- a one-column wall running along every coastline.
+    // Ramping the term over ten blocks of base removes the wall.
+    let land = ((base - (SEA - 10)) * 25).clamp(0, 255);
+    if c.ridge != 0 {
         let r = vnoise_s(wx, wz, s + 57, c.ridge_s) - c.ridge;
         if r > 0 {
             // Rock, not a dome: the crest height wobbles with a second field.
             let crest = vnoise_s(wx, wz, s + 83, 64);
-            h += r * r / c.ridge_div + (crest - 128) * r / 300;
+            h += (r * r / c.ridge_div + (crest - 128) * r / 300) * land / 255;
         }
     }
-    if c.rock != 0 && base >= SEA - 2 {
-        let o = vnoise_s(wx, wz, s + 211, 96) - c.rock;
+    if c.rock != 0 {
+        let o = vnoise_s(wx, wz, s + 211, c.rock_s) - c.rock;
         if o > 0 {
-            h += o * o / c.rock_div;
+            h += o * o / c.rock_div * land / 255;
         }
     }
     let st = cliff_step() as i32;
@@ -380,7 +395,7 @@ fn shape_of(c: &ShapeCfg, s: i32, wx: i32, wz: i32) -> i32 {
             h = h / st * st + st / 2;
         }
     }
-    h.clamp(2, CH - 4)
+    h.clamp(2, c.top)
 }
 
 #[inline]
@@ -415,15 +430,18 @@ fn height_shape(kind: u8, s: i32, wx: i32, wz: i32) -> i32 {
 pub fn rock_line() -> i32 {
     match shape_kind() {
         0 => SEA + 22,
-        // Terraced country shows its stone: an outcrop top is the point.
-        8 => SEA + 34,
+        // Alpha keeps grass well up the hills; rock is for the tops and the
+        // mesa faces. SEA+34 turned whole hillsides grey.
+        8 => SEA + 46,
         _ => SEA + 50,
     }
 }
 
-/// Above this a mountain keeps a snow cap even in a warm region.
+/// Above this a mountain keeps a snow cap even in a warm region. Alpha's
+/// ceiling (100) is where its mesas top out, and a white mesa is a lie, so the
+/// cap sits just above it: Alpha snow comes from the cold regions instead.
 pub fn summit_line() -> i32 {
-    SEA + 75
+    SEA + 74
 }
 
 /// The block `gen_column` places at the surface for this biome and height.
@@ -532,8 +550,14 @@ fn biome_region(s: i32, wx: i32, wz: i32, h: i32) -> u8 {
     if h < SEA - 2 {
         return B_OCEAN;
     }
-    let wx2 = wx + (vnoise_s(wx, wz, s + 101, 288) - 128) * 2;
-    let wz2 = wz + (vnoise_s(wx, wz, s + 202, 256) - 128) * 2;
+    // Climate is smooth over hundreds of blocks, so sample it once per
+    // 8-block cell. This is also what the PS1 build does (it cannot afford
+    // three more samples on every column), and it keeps the two builds
+    // byte-identical along a chunk boundary.
+    let qx = wx & !7;
+    let qz = wz & !7;
+    let wx2 = qx + (vnoise_s(qx, qz, s + 101, 288) - 128) * 2;
+    let wz2 = qz + (vnoise_s(qx, qz, s + 202, 256) - 128) * 2;
     let temp = vnoise_s(wx2, wz2, s + 50, 448);
     let hum = vnoise_s(wx2, wz2, s + 67, 384);
     if temp < 50 {

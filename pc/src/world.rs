@@ -20,6 +20,7 @@ pub struct World {
 
 impl World {
     pub fn new(seed: i32, dim: u8) -> Self {
+        Self::sync_shape();
         Self {
             seed,
             dim,
@@ -31,6 +32,14 @@ impl World {
         self.seed = seed;
         self.dim = dim;
         self.chunks.clear();
+        Self::sync_shape();
+    }
+
+    /// Point the generator at the row the save records: 8 is the 1.3 retune
+    /// (`crags`), 0 is 1.2. `FLAG_ALPHA` off means the world was made before
+    /// 1.3, so it must keep building 1.2 terrain.
+    fn sync_shape() {
+        terrain::set_shape(if crate::mode::alpha() { 8 } else { 0 });
     }
 
     pub fn key(dim: u8, x: i32, z: i32) -> (u8, i32, i32) {
