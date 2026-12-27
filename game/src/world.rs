@@ -1261,18 +1261,26 @@ fn vnoise<const S: i32>(x: i32, z: i32, seed: i32) -> i32 {
 struct NoiseTile {
     gx0: i32,
     gz0: i32,
-    h: [i32; 9],
+    /// Corner values are `hash2`'s 0..=255, so a byte holds them exactly and
+    /// eight tiles fit in the gen stack where five i32 tiles used to.
+    h: [u8; 9],
 }
+
+const EMPTY_TILE: NoiseTile = NoiseTile {
+    gx0: 0,
+    gz0: 0,
+    h: [0; 9],
+};
 
 fn tile<const S: i32>(ox: i32, oz: i32, seed: i32) -> NoiseTile {
     let gx0 = floor_div(ox, S);
     let gz0 = floor_div(oz, S);
-    let mut h = [0i32; 9];
+    let mut h = [0u8; 9];
     let mut j = 0;
     while j < 3 {
         let mut i = 0;
         while i < 3 {
-            h[j * 3 + i] = hash2(gx0 + i as i32, gz0 + j as i32, seed);
+            h[j * 3 + i] = hash2(gx0 + i as i32, gz0 + j as i32, seed) as u8;
             i += 1;
         }
         j += 1;
@@ -1292,32 +1300,89 @@ fn tsample<const S: i32>(t: &NoiseTile, x: i32, z: i32) -> i32 {
     let fz = smooth((z - gz * S) * 256 / S);
     let r0 = iz * 3 + ix;
     let r1 = r0 + 3;
-    let h00 = t.h[r0];
-    let h10 = t.h[r0 + 1];
-    let h01 = t.h[r1];
-    let h11 = t.h[r1 + 1];
+    let h00 = t.h[r0] as i32;
+    let h10 = t.h[r0 + 1] as i32;
+    let h01 = t.h[r1] as i32;
+    let h11 = t.h[r1 + 1] as i32;
     let a = h00 + (h10 - h00) * fx / 256;
     let b = h01 + (h11 - h01) * fx / 256;
     a + (b - a) * fz / 256
 }
 
-/// The five per-column shape noises for one chunk, hashed once.
+/// The per-column shape noises for one chunk, hashed once.
+///
+/// The two generator rows use different lattices, so each tile is built with
+/// whichever row is active: `aux1`/`aux2` are the classic mountain and
+/// temperature fields, or the Alpha detail and fine octaves; `ridge`, `crest`
+/// and `rock` are Alpha-only (built anyway -- nine hashes apiece is nothing).
+/// `bio` holds the Alpha climate for the four 8-block cells of the chunk.
 #[derive(Clone, Copy)]
 struct ShapeTiles {
     cont: NoiseTile,
     ero: NoiseTile,
     hill: NoiseTile,
-    mtn: NoiseTile,
-    temp: NoiseTile,
+    aux1: NoiseTile,
+    aux2: NoiseTile,
+    ridge: NoiseTile,
+    crest: NoiseTile,
+    rock: NoiseTile,
+    bio: [i32; 8],
+    ox: i32,
+    oz: i32,
 }
 
-fn shape_tiles(ox: i32, oz: i32) -> ShapeTiles {
-    ShapeTiles {
-        cont: tile::<192>(ox, oz, seedx()),
-        ero: tile::<112>(ox, oz, seedx() + 31),
-        hill: tile::<44>(ox, oz, seedx() + 11),
-        mtn: tile::<170>(ox, oz, seedx() + 23),
-        temp: tile::<96>(ox, oz, seedx() + 50),
+/// Filled in place: the gen stack is 1 KB, and a 200-byte tile set returned by
+/// value was enough to push `gen_columns` over it.
+static mut GEN_TILES: ShapeTiles = ShapeTiles {
+    cont: EMPTY_TILE,
+    ero: EMPTY_TILE,
+    hill: EMPTY_TILE,
+    aux1: EMPTY_TILE,
+    aux2: EMPTY_TILE,
+    ridge: EMPTY_TILE,
+    crest: EMPTY_TILE,
+    rock: EMPTY_TILE,
+    bio: [0; 8],
+    ox: 0,
+    oz: 0,
+};
+
+fn shape_tiles(t: &mut ShapeTiles, ox: i32, oz: i32) {
+    let s = seedx();
+    t.ox = ox;
+    t.oz = oz;
+    if crate::mode::alpha() {
+        let mut bio = [0i32; 8];
+        let mut j = 0;
+        while j < 2 {
+            let mut i = 0;
+            while i < 2 {
+                let (tq, hq) = climate_alpha(ox + i as i32 * 8, oz + j as i32 * 8);
+                bio[j * 4 + i * 2] = tq;
+                bio[j * 4 + i * 2 + 1] = hq;
+                i += 1;
+            }
+            j += 1;
+        }
+        t.cont = tile::<320>(ox, oz, s);
+        t.ero = tile::<192>(ox, oz, s + 31);
+        t.hill = tile::<96>(ox, oz, s + 11);
+        t.aux1 = tile::<40>(ox, oz, s + 91);
+        t.aux2 = tile::<24>(ox, oz, s + 97);
+        t.ridge = tile::<192>(ox, oz, s + 57);
+        t.crest = tile::<64>(ox, oz, s + 83);
+        t.rock = tile::<96>(ox, oz, s + 211);
+        t.bio = bio;
+    } else {
+        t.cont = tile::<192>(ox, oz, s);
+        t.ero = tile::<112>(ox, oz, s + 31);
+        t.hill = tile::<44>(ox, oz, s + 11);
+        t.aux1 = tile::<170>(ox, oz, s + 23);
+        t.aux2 = tile::<96>(ox, oz, s + 50);
+        t.ridge = tile::<192>(ox, oz, s + 57);
+        t.crest = tile::<64>(ox, oz, s + 83);
+        t.rock = tile::<96>(ox, oz, s + 211);
+        t.bio = [0; 8];
     }
 }
 
@@ -1623,6 +1688,107 @@ fn shape_from(cont: i32, ero: i32, hill: i32, mtn: i32) -> i32 {
     h.clamp(2, CH - 4)
 }
 
+/// 1.3's coastline spline: real inland relief instead of one shallow plate.
+const CALM_SPLINE: [(i32, i32); 7] = [
+    (0, 12),
+    (42, 20),
+    (72, 28),
+    (92, 36),
+    (128, 43),
+    (190, 49),
+    (255, 57),
+];
+
+/// The 1.3 "Alpha" shape, from the `crags` row on the bench: 1.2's noise
+/// machinery with the landforms moved to longer wavelengths, a detail octave
+/// and stone mesas lifted out of a slow field. Must match
+/// `pc/src/terrain.rs`'s `crags` row byte for byte; the spawn-parity test is
+/// the guard.
+fn shape_alpha(
+    cont: i32,
+    ero: i32,
+    hill: i32,
+    detail: i32,
+    fine: i32,
+    ridge: i32,
+    crest: i32,
+    rock: i32,
+) -> i32 {
+    let base = spline(cont, &CALM_SPLINE);
+    let e = ero * ero / 255;
+    let mut amp = 3 + e * 27 / 255;
+    if base < SEA {
+        // Sea beds stay flat: relief under the water is never seen.
+        amp /= 2;
+    }
+    let mut h = base + (hill - 128) * amp / 130;
+    h += (detail - 128) * amp / 500;
+    h += (fine - 128) * amp / 1600;
+    // Broad massifs, with a wobble on the crest so they are not domes.
+    if base >= SEA {
+        let r = ridge - 150;
+        if r > 0 {
+            h += r * r / 120 + (crest - 128) * r / 300;
+        }
+    }
+    // Flat-topped rock: the landmark a 20-block fog wall can still show.
+    if base >= SEA - 2 {
+        let o = rock - 176;
+        if o > 0 {
+            h += o * o / 52;
+        }
+    }
+    h.clamp(2, CH - 4)
+}
+
+/// Where exposed rock starts, and where a mountain keeps a snow cap.
+/// Classic keeps 1.2's `SEA + 22` (and snow on it); Alpha shows stone from
+/// `SEA + 34` and only caps the very top.
+#[inline]
+fn rock_line() -> i32 {
+    if crate::mode::alpha() {
+        SEA + 34
+    } else {
+        SEA + 22
+    }
+}
+
+#[inline]
+fn summit_line() -> i32 {
+    SEA + 75
+}
+
+/// Alpha climate for one 8-block cell: `(temperature, humidity)`, with the
+/// lookup point warped so region borders wander. Quantising to the cell is
+/// what keeps three extra noise samples per column off the gen budget.
+fn climate_alpha(wx: i32, wz: i32) -> (i32, i32) {
+    let qx = wx & !7;
+    let qz = wz & !7;
+    let s = seedx();
+    let wx2 = qx + (vnoise::<288>(qx, qz, s + 101) - 128) * 2;
+    let wz2 = qz + (vnoise::<256>(qx, qz, s + 202) - 128) * 2;
+    (
+        vnoise::<448>(wx2, wz2, s + 50),
+        vnoise::<384>(wx2, wz2, s + 67),
+    )
+}
+
+fn biome_alpha(wx: i32, wz: i32, h: i32) -> u8 {
+    if h < SEA - 2 {
+        return B_OCEAN;
+    }
+    let (temp, hum) = climate_alpha(wx, wz);
+    if temp < 50 {
+        B_SNOW
+    } else if temp > 198 && hum < 158 {
+        B_DESERT
+    } else if h > rock_line() {
+        B_MOUNTAIN
+    } else {
+        B_PLAINS
+    }
+}
+
 /// Sky Islands world type: a column returns `(surface y, bottom y)` for a
 /// floating island, or None for open sky. Pure noise, so generation, spawn
 /// search and unloaded-column queries agree.
@@ -1656,6 +1822,19 @@ pub fn height_at(wx: i32, wz: i32) -> i32 {
             None => 1,
         };
     }
+    if crate::mode::alpha() {
+        let s = seedx();
+        return shape_alpha(
+            vnoise::<320>(wx, wz, s),
+            vnoise::<192>(wx, wz, s + 31),
+            vnoise::<96>(wx, wz, s + 11),
+            vnoise::<40>(wx, wz, s + 91),
+            vnoise::<24>(wx, wz, s + 97),
+            vnoise::<192>(wx, wz, s + 57),
+            vnoise::<64>(wx, wz, s + 83),
+            vnoise::<96>(wx, wz, s + 211),
+        );
+    }
     shape_from(
         vnoise::<192>(wx, wz, seedx()),
         vnoise::<112>(wx, wz, seedx() + 31),
@@ -1666,11 +1845,23 @@ pub fn height_at(wx: i32, wz: i32) -> i32 {
 
 #[inline]
 fn height_at_tiled(t: &ShapeTiles, wx: i32, wz: i32) -> i32 {
+    if crate::mode::alpha() {
+        return shape_alpha(
+            tsample::<320>(&t.cont, wx, wz),
+            tsample::<192>(&t.ero, wx, wz),
+            tsample::<96>(&t.hill, wx, wz),
+            tsample::<40>(&t.aux1, wx, wz),
+            tsample::<24>(&t.aux2, wx, wz),
+            tsample::<192>(&t.ridge, wx, wz),
+            tsample::<64>(&t.crest, wx, wz),
+            tsample::<96>(&t.rock, wx, wz),
+        );
+    }
     shape_from(
         tsample::<192>(&t.cont, wx, wz),
         tsample::<112>(&t.ero, wx, wz),
         tsample::<44>(&t.hill, wx, wz),
-        tsample::<170>(&t.mtn, wx, wz),
+        tsample::<170>(&t.aux1, wx, wz),
     )
 }
 
@@ -1695,6 +1886,9 @@ pub fn biome_at(wx: i32, wz: i32, h: i32) -> u8 {
     }
     if crate::mode::sky() {
         return if sky_column(wx, wz).is_some() { B_PLAINS } else { B_MOUNTAIN };
+    }
+    if crate::mode::alpha() {
+        return biome_alpha(wx, wz, h);
     }
     biome_from(vnoise::<96>(wx, wz, seedx() + 50), h)
 }
@@ -1879,7 +2073,24 @@ pub fn pick_spawn(bx: i32, bz: i32) -> (i32, i32) {
 
 #[inline]
 fn biome_at_tiled(t: &ShapeTiles, wx: i32, wz: i32, h: i32) -> u8 {
-    biome_from(tsample::<96>(&t.temp, wx, wz), h)
+    if crate::mode::alpha() {
+        if h < SEA - 2 {
+            return B_OCEAN;
+        }
+        let k = ((((wz - t.oz) >> 3) * 2 + ((wx - t.ox) >> 3)) * 2) as usize;
+        let temp = t.bio[k];
+        let hum = t.bio[k + 1];
+        return if temp < 50 {
+            B_SNOW
+        } else if temp > 198 && hum < 158 {
+            B_DESERT
+        } else if h > rock_line() {
+            B_MOUNTAIN
+        } else {
+            B_PLAINS
+        };
+    }
+    biome_from(tsample::<96>(&t.aux2, wx, wz), h)
 }
 
 /// Ore blobs, scattered per chunk the way Minecraft does it: a fixed number of
@@ -1991,7 +2202,16 @@ fn gen_column(blk: &mut [u8; CHUNK_VOL], t: &ShapeTiles, lx: usize, lz: usize, w
     let top = match bm {
         B_DESERT | B_OCEAN => SAND,
         B_SNOW => SNOW,
-        B_MOUNTAIN if h > SEA + 22 => SNOW,
+        // Alpha shows stone on the mountain approach and caps only the summit;
+        // Classic keeps 1.2's white-capped hills exactly as they were saved.
+        B_MOUNTAIN if crate::mode::alpha() && h > summit_line() => SNOW,
+        B_MOUNTAIN if h > rock_line() => {
+            if crate::mode::alpha() {
+                STONE
+            } else {
+                SNOW
+            }
+        }
         _ => GRASS,
     };
     let base = lidx(lx, 0, lz);
@@ -2395,7 +2615,12 @@ fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
         }
         return col;
     }
-    let t = shape_tiles(ox, oz);
+    // One tile set at a time (the stream is single-threaded), kept out of the
+    // 1 KB gen stack.
+    let t: &ShapeTiles = unsafe {
+        shape_tiles(&mut GEN_TILES, ox, oz);
+        &GEN_TILES
+    };
     if from == 0 {
         blk.fill(AIR);
     }
