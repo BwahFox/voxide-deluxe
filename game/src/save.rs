@@ -531,6 +531,9 @@ pub struct Demos {
     pub count: usize,
     pub entries: [DemoEntry; DEMO_CAP],
     pub free: usize,
+    /// The card already holds a settings file, so the block reserved for one
+    /// is taken and a demo need not leave another.
+    pub settings: bool,
 }
 
 #[inline(never)]
@@ -548,6 +551,7 @@ pub fn demos() -> Demos {
             valid: false,
         }; DEMO_CAP],
         free: 0,
+        settings: false,
     };
     let mut c = card();
     match c.is_formatted() {
@@ -609,6 +613,7 @@ pub fn demos() -> Demos {
         }
         i += 1;
     }
+    out.settings = listed_blocks(&list, n, crate::SETTINGS_FILE) != 0;
     out.free = psx_mc::DATA_BLOCKS.saturating_sub(used);
     out
 }
@@ -646,7 +651,7 @@ pub fn rename_demo(slot: u8, name: &[u8; crate::demo::NAME_BYTES]) -> bool {
     let file = demo_name(slot);
     let buf = unsafe { &mut BUF[..] };
     let len = match c.read(demo_name_str(&file), buf) {
-        Ok(len) if len <= MAX_PAYLOAD => len,
+        Ok(len) if len <= MAX_DEMO_LEN => len,
         _ => return false,
     };
     // Only rename a demo this build reads, and only if it really is this slot:
@@ -930,8 +935,20 @@ const MAX_PAYLOAD: usize =
         + crate::edits::CARD_MAX
         + crate::sign::SAVE_MAX;
 
+/// The largest demo file the recorder can hold: every card data block but the
+/// settings file's. A take lives in `BUF` until the stop screen writes it, and
+/// the card list and rename read it back through the same buffer.
+pub(crate) const MAX_DEMO_LEN: usize = crate::demo::payload_capacity(crate::demo::MAX_BLOCKS);
+
 // Serialization scratch (BSS, not stack: the payload is ~12.5 KiB at most).
-static mut BUF: [u8; MAX_PAYLOAD + REGION_HDR] = [0; MAX_PAYLOAD + REGION_HDR];
+// A demo file can be as large as the card allows, so this is the larger of a
+// world payload and a full-size take.
+const BUF_LEN: usize = if MAX_PAYLOAD + REGION_HDR > MAX_DEMO_LEN {
+    MAX_PAYLOAD + REGION_HDR
+} else {
+    MAX_DEMO_LEN
+};
+static mut BUF: [u8; BUF_LEN] = [0; BUF_LEN];
 
 /// Use one card type for worlds and settings so the guest links one filesystem reader.
 pub(super) fn card() -> Card<HardwareCard> {
@@ -1329,7 +1346,13 @@ static mut SAVE_TABLES: crate::fastlz::Tables = crate::fastlz::Tables::new();
 /// card the same allowance covers every old directory entry, even if
 /// a previous interruption left both names present.
 const _: () = assert!(FORMAT_FRAMES >= psx_mc::DATA_BLOCKS);
-const JOB_FRAMES: usize = FORMAT_FRAMES + queue_frames(MAX_PAYLOAD) + 4;
+/// The biggest write the job ever stages: a full-size demo, or a world save.
+const LARGEST_WRITE: usize = if MAX_PAYLOAD > MAX_DEMO_LEN {
+    MAX_PAYLOAD
+} else {
+    MAX_DEMO_LEN
+};
+const JOB_FRAMES: usize = FORMAT_FRAMES + queue_frames(LARGEST_WRITE) + 4;
 
 static mut JOB: CardJob<JOB_FRAMES> = CardJob::new();
 static mut PAYLOAD: usize = 0;
@@ -1980,7 +2003,7 @@ fn plan_demo(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
         return Err(McError::NoSpace);
     };
     let len = unsafe { PAYLOAD };
-    if len > MAX_PAYLOAD || crate::demo::blocks_for_len(len) > psx_mc::DATA_BLOCKS - used {
+    if len > MAX_DEMO_LEN || crate::demo::blocks_for_len(len) > psx_mc::DATA_BLOCKS - used {
         return Err(McError::NoSpace);
     }
     let buf = unsafe { &mut BUF[..len] };
