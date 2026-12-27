@@ -2,6 +2,22 @@
 
 VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wiki
 
+## 2026-12-27: 1.2.0 world height, caves and edit budget (deliberate deviations)
+
+- **128-tall chunks, not Java's 384-tall dimension.** A chunk is 16x16x128 with
+  no vertical section split, because the PS1 streams and meshes whole columns
+  and the save stores world-coordinate edits rather than block grids. Sea
+  level and the surface profile are unchanged, so a 1.1.x world lands in the
+  same landscape with 64 extra blocks of depth beneath it.
+- **Caves stay the tiled value-noise band.** Java carves with seeded worms
+  (17x17 origins a chunk, ~112 steps each, splitting trunks, water and lava
+  pockets). That is load-time work rather than frame work, but it is far past
+  what the streaming budget hides and is not a compatibility item; the band in
+  `docs/1.2-ROADMAP.md` tracks a parity port.
+- **The edit budget is a card budget.** 20,000 records is chosen so a full
+  store of five-byte world boxes fits 14 of the 15 card data blocks; the format
+  refuses to save past it rather than truncate a build. See `LIMITS.md`.
+
 ## 2026-12-25: 1.1.3 playtest fixes (deliberate deviations)
 
 - **Smelting 5 s a item (Java 10 s).** Restored the old pre-clock-pass VoXide

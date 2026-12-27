@@ -97,11 +97,12 @@ thickness runs into ribbons, and the save/load compaction pass recognises
 existing box strips as ribbons. v1-v23 saves still load; old v23 readers reject
 v24 at the version field. `CARD_MAX` does not grow.
 
-## v27 card squeeze (`wip/mega-edits`)
+## v28 card squeeze (1.2.0)
 
-The `wip/mega-edits` branch raises the RAM store to `CAP = 20,000` records and
-`CHUNKS = 2,560`, and rewrites the packed card section (VOXS v27) so a full
-store fits one 14-block card file beside the settings file. The section is
+1.2.0 raises the RAM store to `CAP = 20,000` records and `CHUNKS = 2,560`, and
+rewrites the packed card section (VOXS v28) so a full store fits one 14-block
+card file beside the settings file. v28 is the v27 development layout below
+plus the y high bits for 128-tall chunks (see `MEGA-EDITS.md`). The section is
 self-describing (`0xFFFF` marker word, then the header count) and uses 5-byte
 chunk headers: dim 2 bits, chunk x/z biased by 1,024 in 11 bits each, count 15
 bits with the protected flag on top (so edits are limited to ±1,024 chunks).

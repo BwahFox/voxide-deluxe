@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.1.3
+VoXide Deluxe (PSX)  -  v1.2.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -7,13 +7,61 @@ top of the PSoXide SDK.
 This public release is built from the repository without the Sony PlayStation
 license/splash screen. It includes the Purring Cat Studios boot intro and its
 non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
-native PC port is also included in the 1.1.3 release downloads as a separate
-Linux x86_64 zip with the map editor and PC README, now at 1:1 parity with the
-PS1 build (PC OpenGL renderer, F2 settings, title mouse UI, keyboard text
-entry, demo fixes and PS1-compatible saves; only the PS1 license screen and
-audio-CD drive are absent).
+native PC port ships as a separate Linux x86_64 zip with the map editor and PC
+README.
 
-New in v1.1.3 (playtest fixes):
+New in v1.2.0 (the tall-world release):
+- The world is 128 blocks tall. Chunks are 16x16x128 in the generator, mesher,
+  light, RLE store, edit store and save, so there is room to build high and
+  twice the depth below sea level; terrain keeps its old surface profile.
+- The edit store holds 20,000 box/line/ribbon records (was 4,096) across 2,560
+  named home/protected chunks (was 256), so walls, floors, roofs, rails and
+  furniture are stored as shapes and big builds no longer run out of budget.
+- VOXS v28 saves: the packed edit section carries the y high bits for 128-tall
+  chunks and boxes above y 63, and a world takes at most 14 of the card's 15
+  data blocks (the settings file keeps the last). A full 20,000-record store of
+  small world boxes fits exactly; 35,461 single cells or ~15,200 long
+  lines/ribbons also fit, and anything larger refuses with `WORLD EDIT LIMIT -
+  NOT SAVED` instead of truncating. v28 reads v25 and v26; the unreleased v27
+  converts once with `save-convert` (see docs/SAVE-CONVERSION.md).
+- World saves and demos are stored through a v2 payload codec that folds the
+  repetitive edit records into a fraction of their size and never costs a
+  block: the writer keeps whichever of the packed and verbatim forms is
+  smaller. Demos are `VXDM` v3.
+- The title screen shows the skybox at a random time of day instead of running
+  a world, re-rolled on every return to the title, and holds a steady 60 fps.
+- Every bespoke screen (worlds, create world, rename, delete/copy, demos,
+  record demo, jukebox picker, reset chunk) draws in the pause menu's panel,
+  rows, selection and footer prompts; a screen opened on the title keeps the
+  live sky moving behind it. The on-screen keyboard keeps its dark look, and
+  the UI safe-area steps are whole-pixel so the font stays exact at every size.
+- The console's memory-card manager lists each world under its own name plus
+  its file number (`WORLD 01`, `WORLD 02`), so two worlds called the same read
+  apart. File names and slot addressing are unchanged, and the settings file
+  is titled `VoXide Settings`.
+- Signs face the way they were placed (wall signs hang flat and save their
+  facing in the existing record), draw as a post and a board you can walk
+  through, and the nearest sign within six blocks paints its words on the
+  board. Rails are two iron rails over two wooden ties and a minecart is an
+  open iron tub on its rails.
+- Nothing is lost when a container screen closes without Circle: a stack in
+  the hand returns to its slot or the pack, and only drops at your feet when
+  neither has room. Armour that no longer fits after a death drops beside the
+  respawn point, death and dimension changes end a ride, a boat or cart on an
+  unloaded chunk stays put, a full furnace output stops the furnace, and
+  overflow drops join a lying stack instead of vanishing.
+- The hotbar and the bars above it are built once per change instead of every
+  frame (-2.0% work cycles per frame on the training tape, HUD unchanged), tools
+  are named by their material (`DIAMOND PICKAXE`, not `PICKAXE`), and the
+  held-item icon no longer shows the bright sliver from sampling the atlas
+  tile's edge.
+- The pause menu shows the last card message in place of the edits bar rather
+  than under it, and the chunk readout only shows with SHOW COORDINATES on.
+- Shipping PS1 link leaves 49,096 B free RAM with 47,208 B boot-overlay
+  headroom; version bumped to 1.2.0 (`VERSION`, crate manifest/lock, release
+  docs).
+
+Includes the v1.1.3 release (playtest fixes):
 - Furnace fuel is visible and removable: the fuel slot shows the fuel item
   (coal, wood or planks) and whole smelts left, Cross takes the remaining fuel
   back (partial fuel rounds up to one item), Square takes half or deposits one,

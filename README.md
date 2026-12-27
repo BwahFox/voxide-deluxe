@@ -14,28 +14,24 @@ Voxide Deluxe aims to get the most out of the limited number of edits that fit
 in RAM and on the memory card. Most changes here are related to that goal, with
 the occasional new feature or two.
 
-The 4,096-record edit budget stores shapes rather than single blocks: a wall,
-floor, fence line or filled cuboid of one block becomes one axis-aligned box
-(up to 128 blocks per horizontal axis, even across chunk borders), so a
-realistic build can hold tens of thousands of placed cells. Remember to reset
-chunks once you are done with any builds in them.
-
-The `wip/mega-edits` experiment raises the in-RAM store to 20,000 records
-(five times 1.1.3) at the cost of draw distance, world-quad/AO pools and some UI
-space. Plants are back to 128 quad slots (from 256) and 192 per-chunk entries
-(unchanged), which is enough that fields and gardens look normal again. Chunks
-are 128 blocks tall (was 64), so there is room to build high; terrain keeps its
-old profile, and a save reads the older v26/v25 formats. VOXS v28 squeezes the
-card so a world takes at most 14 of the 15 data blocks and the settings file
-keeps the last: 35,461 single-cell edits, a full 20,000-record store of small
-world boxes, or about 15,200 long lines/ribbons fit, and anything past that
-refuses to save with `WORLD EDIT LIMIT - NOT SAVED`. World files are stored
-through the game's own codec, which folds the repetitive edit records into a
-fraction of their size: the 600,000-cell Great Sprawl writes back as a single
-block instead of thirteen, so the card budget is no longer what limits a save -
-the 20,000-record store is. Cards written by a v27 development build convert
-once with `save-convert` (see `docs/SAVE-CONVERSION.md`). See
-`docs/MEGA-EDITS.md`.
+The edit budget stores shapes rather than single blocks: a wall, floor, fence
+line or filled cuboid of one block becomes one axis-aligned box (up to 128
+blocks per horizontal axis, even across chunk borders), so a realistic build
+can hold tens of thousands of placed cells. As of 1.2.0 the store holds 20,000
+records (five times 1.1.3) at the cost of draw distance, world-quad/AO pools and
+some UI space; plants keep 128 quad slots and 192 per-chunk entries, which is
+enough that fields and gardens look normal. Chunks are 128 blocks tall, so
+there is room to build high; terrain keeps its old profile, and a save reads
+the older v26/v25 formats. VOXS v28 squeezes the card so a world takes at most
+14 of the 15 data blocks and the settings file keeps the last: 35,461
+single-cell edits, a full 20,000-record store of small world boxes, or about
+15,200 long lines/ribbons fit, and anything past that refuses to save with
+`WORLD EDIT LIMIT - NOT SAVED`. World files are stored through the game's own
+codec, which folds the repetitive edit records into a fraction of their size:
+the 600,000-cell Great Sprawl writes back as a single block instead of
+thirteen, so the card budget is no longer what limits a save - the 20,000-record
+store is. Cards written by a v27 development build convert once with
+`save-convert` (see `docs/SAVE-CONVERSION.md`). See `docs/MEGA-EDITS.md`.
 
 ## Technical details
 
@@ -494,6 +490,8 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**1.2.0**: the tall-world release. Chunks are 16x16x128 everywhere (generator, mesher, light, RLE, edit store, save), and the edit store holds 20,000 records across 2,560 home chunks instead of 4,096 across 256, so big builds are no longer trimmed by the budget; VOXS v28 packs the taller records into at most 14 of the card's 15 data blocks, reads v25/v26 and refuses the unreleased v27 (use `save-convert`), and world saves and demos carry a v2 payload codec that never costs a block. The title screen shows the skybox at a random time of day at a steady 60 fps instead of running a world, every bespoke screen wears the pause menu's panel and prompts, the memory card manager lists each world by its own name and file number (`WORLD 01`), signs face a way and paint their words on the board, rails and carts are drawn as rails and carts, a stack carried when a screen closes returns to its slot instead of vanishing, and the hotbar and bars are built once per change instead of every frame. Shipping link leaves 49,096 B free RAM with 47,208 B boot headroom.
 
 **1.1.3**: furnace fuel is visible and removable (the fuel slot shows its item and smelts left; Cross takes it back, Square takes half; fuel kind is kept in the existing furnace pad byte, read as coal in older saves), smelting is 5 s an item again, Square places one item into an empty chest/furnace slot and the prompt says `PLACE/ONE`, chests store double stacks (up to 127 items per slot) and up to 24 chests can stand in a world (about 3x the old total chest capacity with the same VOXS v26 record layout), Triangle quick move tops up chest double stacks to 127 and fills a furnace input/fuel slot (or moves fuel back to the pack), placed furnaces use the furnace hotbar art on their side faces, a full movement-stick throw reaches D-pad sprint speed (outer saturation at 100 counts), and demo recording skips all simulation/streaming on pause frames and no longer latches Circle/Cross/Square pause-close tails out of gameplay only on the recording pass, so pausing during a take no longer desyncs playback.
 
