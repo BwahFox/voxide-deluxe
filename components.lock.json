@@ -3,8 +3,8 @@
   "components": {
     "sdk": {
       "repository": "BwahFox/PSoXide",
-      "revision": "15fa85b5ef05ea6355d6c0136a0d4d438c651764",
-      "guest_tree": "17608e702970c122331e01e75cbcb57ee0f56f6c7380b1dc80e0ec574ff895eb",
+      "revision": "498ceed9c9058b80bdad8a0c8efce03ecb56d0e9",
+      "guest_tree": "efcc0490ed35f95ed91e34a30341230d175789004492424f8cc2822197e65836",
       "paths": [
         "sdk",
         "crates",

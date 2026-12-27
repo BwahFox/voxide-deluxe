@@ -1,6 +1,6 @@
 //! Chunked, streamed voxel world.
 //!
-//! A GRID x GRID ring of 16x16x64 chunks is kept loaded around the player and
+//! A GRID x GRID ring of 16x16x128 chunks is kept loaded around the player and
 //! recentred (toroidally) as they move, so the world is effectively infinite
 //! while only ~25 chunks live in RAM. Terrain is seeded fixed-point value noise
 //! -> biome -> height + caves + ores + lava + trees. Each chunk caches its
@@ -25,11 +25,196 @@ use crate::{
 use psx_gte::math::Vec3I16;
 use psx_gte::scene;
 use psx_math::int32::isqrt_i32;
-use psx_math::Mask64;
 
 mod rle;
 mod torchlight;
 use rle::{rget, rset};
+
+/// A 128-bit set with the same shape as `psx_math::Mask64`: one bit per chunk
+/// row (`ly`), so the column occupancy, per-plane row bitmaps and the greedy
+/// merge spans all work on whole rows with a handful of word operations. The
+/// SDK's mask stops at 64 bits; the world is 128 tall, so this is the local
+/// four-word twin rather than a change to the shared crate.
+#[derive(Copy, Clone, PartialEq, Eq)]
+struct Mask128([u32; 4]);
+
+impl Mask128 {
+    const EMPTY: Mask128 = Mask128([0; 4]);
+
+    #[inline(always)]
+    fn set(&mut self, bit: usize) {
+        self.0[bit >> 5] |= 1 << (bit & 31);
+    }
+
+    #[inline(always)]
+    fn clear(&mut self, bit: usize) {
+        self.0[bit >> 5] &= !(1 << (bit & 31));
+    }
+
+    /// Is `bit` set? A bit past 127 is not.
+    #[inline(always)]
+    fn test(self, bit: usize) -> bool {
+        bit < 128 && self.0[bit >> 5] >> (bit & 31) & 1 != 0
+    }
+
+    /// The set holding only `bit` (empty for a bit past 127).
+    #[inline(always)]
+    const fn bit(bit: usize) -> Mask128 {
+        if bit >= 128 {
+            Mask128::EMPTY
+        } else {
+            let mut w = [0u32; 4];
+            w[bit >> 5] = 1 << (bit & 31);
+            Mask128(w)
+        }
+    }
+
+    /// The set of the lowest `count` bits (all 128 for a count of 128 or more).
+    #[inline(always)]
+    const fn first(count: usize) -> Mask128 {
+        let mut w = [0u32; 4];
+        let full = count / 32;
+        let rem = count % 32;
+        let mut i = 0;
+        while i < full && i < 4 {
+            w[i] = u32::MAX;
+            i += 1;
+        }
+        if rem != 0 && full < 4 {
+            w[full] = (1u32 << rem) - 1;
+        }
+        Mask128(w)
+    }
+
+    /// The set of bits `lo..hi` (`hi` exclusive); empty when `lo >= hi`.
+    #[inline(always)]
+    #[must_use]
+    const fn range(lo: usize, hi: usize) -> Mask128 {
+        Mask128::first(hi).and_not(Mask128::first(lo))
+    }
+
+    /// Every bit moved up by `n` (taken modulo 128); bits past 127 drop.
+    #[inline(always)]
+    #[must_use]
+    const fn shl_by(self, n: u32) -> Mask128 {
+        let k = (n & 31) as usize;
+        let ws = ((n >> 5) & 3) as usize;
+        let mut out = [0u32; 4];
+        let mut i = ws;
+        while i < 4 {
+            let j = i - ws;
+            // Word j shifted up by k, plus the top k bits of word j-1.
+            let mut v = self.0[j] << k;
+            if j > 0 {
+                v |= (self.0[j - 1] >> 1) >> (31 - k as u32);
+            }
+            out[i] = v;
+            i += 1;
+        }
+        Mask128(out)
+    }
+
+    /// Every bit moved down by `n` (taken modulo 128); bits below 0 drop.
+    #[inline(always)]
+    #[must_use]
+    const fn shr_by(self, n: u32) -> Mask128 {
+        let k = (n & 31) as usize;
+        let ws = ((n >> 5) & 3) as usize;
+        let mut out = [0u32; 4];
+        let mut i = 0;
+        while i + ws < 4 {
+            let j = i + ws;
+            // Word j shifted down by k, plus the low k bits of word j+1.
+            let mut v = self.0[j] >> k;
+            if j + 1 < 4 {
+                v |= (self.0[j + 1] << 1) << (31 - k as u32);
+            }
+            out[i] = v;
+            i += 1;
+        }
+        Mask128(out)
+    }
+
+    /// The number of zero bits below the lowest set bit; 128 for the empty set.
+    #[inline(always)]
+    #[must_use]
+    const fn trailing_zeros(self) -> u32 {
+        let mut i = 0;
+        while i < 4 {
+            if self.0[i] != 0 {
+                return (i as u32) * 32 + self.0[i].trailing_zeros();
+            }
+            i += 1;
+        }
+        128
+    }
+
+    /// The number of zero bits above the highest set bit; 128 for the empty set.
+    #[inline(always)]
+    #[must_use]
+    const fn leading_zeros(self) -> u32 {
+        let mut i = 3;
+        loop {
+            if self.0[i] != 0 {
+                return (3 - i as u32) * 32 + self.0[i].leading_zeros();
+            }
+            if i == 0 {
+                return 128;
+            }
+            i -= 1;
+        }
+    }
+
+    /// The number of set bits.
+    #[inline(always)]
+    #[must_use]
+    const fn count_ones(self) -> u32 {
+        self.0[0].count_ones()
+            + self.0[1].count_ones()
+            + self.0[2].count_ones()
+            + self.0[3].count_ones()
+    }
+
+    /// Is no bit set?
+    #[inline(always)]
+    #[must_use]
+    const fn is_empty(self) -> bool {
+        self.0[0] | self.0[1] | self.0[2] | self.0[3] == 0
+    }
+
+    #[inline(always)]
+    #[must_use]
+    const fn or(self, o: Mask128) -> Mask128 {
+        Mask128([
+            self.0[0] | o.0[0],
+            self.0[1] | o.0[1],
+            self.0[2] | o.0[2],
+            self.0[3] | o.0[3],
+        ])
+    }
+
+    #[inline(always)]
+    #[must_use]
+    const fn and(self, o: Mask128) -> Mask128 {
+        Mask128([
+            self.0[0] & o.0[0],
+            self.0[1] & o.0[1],
+            self.0[2] & o.0[2],
+            self.0[3] & o.0[3],
+        ])
+    }
+
+    #[inline(always)]
+    #[must_use]
+    const fn and_not(self, o: Mask128) -> Mask128 {
+        Mask128([
+            self.0[0] & !o.0[0],
+            self.0[1] & !o.0[1],
+            self.0[2] & !o.0[2],
+            self.0[3] & !o.0[3],
+        ])
+    }
+}
 
 /// A cross-sprite plant (wheat/sapling/flower/tall grass): rendered as an
 /// X-billboard, never as a meshed cube. `face_here` treats these as see-through
@@ -53,13 +238,13 @@ pub fn is_cross_plant(b: u8) -> bool {
 }
 
 pub const CW: i32 = 16;
-pub const CH: i32 = 64;
+pub const CH: i32 = 128;
 const CWU: usize = 16;
-const CHU: usize = 64;
-const CHUNK_VOL: usize = CWU * CWU * CHU; // 16384
-pub const GRID: i32 = 5; // 5x5 loaded ring (~80 blocks)
-const GRIDU: usize = 5;
-const NCHUNKS: usize = GRIDU * GRIDU; // 25  GRID fits RAM but boots slow -- needs a screen.
+const CHU: usize = 128;
+const CHUNK_VOL: usize = CWU * CWU * CHU; // 32768
+pub const GRID: i32 = 3; // 3x3 loaded ring (~48 blocks); render ring is 3x3
+const GRIDU: usize = 3;
+const NCHUNKS: usize = GRIDU * GRIDU; // 9
 const MAX_FACES: usize = 3000; // headroom: meshing the sea floor (faces vs water) adds faces/chunk
 
 // Blocks are stored as per-column runs (world/rle.rs). They were 7-bit packed,
@@ -217,7 +402,7 @@ const NO_SLOT: u16 = u16::MAX;
 const ARENA_PER_SLOT: usize = if cfg!(feature = "ram-stress") {
     500
 } else {
-    1224
+    1150
 };
 const ARENA_FACES: usize = POOL * ARENA_PER_SLOT;
 static mut ARENA_F: [u32; ARENA_FACES] = [0; ARENA_FACES];
@@ -275,9 +460,9 @@ static mut MESH_NPLANT: usize = 0;
 // so a range cut is exact) instead of testing every face. Layout per slot:
 // dir0 planes at [0..=16], dir1 [17..=33], dir2 [34..=98], dir3 [99..=163],
 // dir4 [164..=180], dir5 [181..=197] (each dir has plane_count+1 boundaries).
-const PL_OFF: [usize; 6] = [0, 17, 34, 99, 164, 181];
-const PL_N: [usize; 6] = [16, 16, 64, 64, 16, 16];
-const PL_TOTAL: usize = 198;
+const PL_OFF: [usize; 6] = [0, 17, 34, 163, 292, 309];
+const PL_N: [usize; 6] = [16, 16, 128, 128, 16, 16];
+const PL_TOTAL: usize = 326;
 /// Entries are ABSOLUTE arena indices (the slot's POOL_BASE already added), so
 /// the renderer indexes ARENA_F directly and never needs the slot's base: a
 /// per-slot base pointer cost chunk_faces a register it spilled around the
@@ -414,12 +599,12 @@ static mut FMASK: [u16; CHU as usize * CWU] = [0; CHU as usize * CWU];
 /// Rows of FMASK (the plane's b axis) that hold at least one face cell after
 /// `build_mask`; the greedy seed scan skips the others. All ones on the
 /// dense border path.
-static mut FMASK_ROWS: Mask64 = Mask64::EMPTY;
+static mut FMASK_ROWS: Mask128 = Mask128::EMPTY;
 /// Per row of FMASK, one bit per cell that holds a face (bit a of row b).
 /// The greedy seed scan jumps between set bits instead of reading every
 /// cell of a non-empty row; the merge clears the bits of the cells it
 /// consumes as it zeroes them.
-static mut FMASK_BITS: [Mask64; CHU as usize] = [Mask64::EMPTY; CHU as usize];
+static mut FMASK_BITS: [Mask128; CHU as usize] = [Mask128::EMPTY; CHU as usize];
 /// The +Y or -Y candidate cells of every y-plane, bucketed by plane: bit lx
 /// of `Y_COLS[ly][lz]` is set when column (lx, lz) has a meshable cell at ly
 /// whose neighbour along the normal can be seen through. One pass over the
@@ -429,16 +614,17 @@ static mut FMASK_BITS: [Mask64; CHU as usize] = [Mask64::EMPTY; CHU as usize];
 /// when the direction or the column masks change (decode or edit), tracked
 /// by the key below.
 static mut Y_COLS: [[u16; CWU]; CHU as usize] = [[0; CWU]; CHU as usize];
-static mut Y_ANY: Mask64 = Mask64::EMPTY;
+static mut Y_ANY: Mask128 = Mask128::EMPTY;
 static mut Y_COLS_KEY: (usize, u32) = (usize::MAX, 0);
 static mut COL_MASKS_EPOCH: u32 = 0;
 /// Per-column occupancy of the chunk in MESH_SCRATCH, one bit per ly: which
 /// cells are meshable (CLS_MESH) and which can be seen through (CLS_SEE).
 /// Built alongside every scratch decode and kept in step by the edit
-/// writers, so `build_mask` can find a plane's face cells with a few 64-bit
-/// ANDs per column instead of visiting every cell. Index is lx + lz * CWU.
-static mut COL_MESH: [Mask64; CWU * CWU] = [Mask64::EMPTY; CWU * CWU];
-static mut COL_SEE: [Mask64; CWU * CWU] = [Mask64::EMPTY; CWU * CWU];
+/// writers, so `build_mask` can find a plane's face cells with a few
+/// 128-bit ANDs per column instead of visiting every cell. Index is
+/// lx + lz * CWU.
+static mut COL_MESH: [Mask128; CWU * CWU] = [Mask128::EMPTY; CWU * CWU];
+static mut COL_SEE: [Mask128; CWU * CWU] = [Mask128::EMPTY; CWU * CWU];
 /// One bit per column of the chunk in MESH_SCRATCH: it holds (or once held,
 /// after an edit) a light source. A superset is fine; build_sky_top walks the
 /// flagged columns only.
@@ -447,8 +633,10 @@ static mut LIGHT_COLS: [u32; CWU * CWU / 32] = [0; CWU * CWU / 32];
 #[inline(always)]
 fn col_masks_reset() {
     unsafe {
-        COL_MESH = [Mask64::EMPTY; CWU * CWU];
-        COL_SEE = [Mask64::EMPTY; CWU * CWU];
+        // Zero in place: 16 KB of column masks as a stack temporary would blow
+        // the scratchpad stack the mesher runs on.
+        core::ptr::write_bytes(core::ptr::addr_of_mut!(COL_MESH), 0, 1);
+        core::ptr::write_bytes(core::ptr::addr_of_mut!(COL_SEE), 0, 1);
         LIGHT_COLS = [0; CWU * CWU / 32];
         COL_MASKS_EPOCH = COL_MASKS_EPOCH.wrapping_add(1);
     }
@@ -462,7 +650,7 @@ fn col_masks_reset() {
 #[inline(always)]
 fn decode_blocks<const FULL: bool>(s: usize, i0: usize, i1: usize, top: &mut usize) {
     // Batches stay in cell units (multiples of 4096) so the stream and edit
-    // cursors are unchanged; one column is 64 cells.
+    // cursors are unchanged; one column is CHU cells.
     rle::decode_cols::<FULL>(s, i0 / CHU, i1 / CHU, top);
 }
 
@@ -471,7 +659,7 @@ fn decode_blocks<const FULL: bool>(s: usize, i0: usize, i1: usize, top: &mut usi
 fn col_masks_set(i: usize, b: u8) {
     let cls = unsafe { BCLASS[b as usize] };
     let col = i & (CWU * CWU - 1);
-    let bit = Mask64::bit(i >> 8);
+    let bit = Mask128::bit(i >> 8);
     unsafe {
         COL_MASKS_EPOCH = COL_MASKS_EPOCH.wrapping_add(1);
         if cls & CLS_SPECIAL != 0 {
@@ -535,7 +723,7 @@ const LIGHT_DEPTH: i32 = 2;
 /// without the 200KB per-block light array a real propagation needs: the sources are found in
 /// one pass (the same pass that builds SKY_TOP), each floods three bitmaps a row at a time, and
 /// the mask build pays three bit reads per face cell, or none while no source reached the chunk.
-static mut LIGHT_MAPS: light::Cols = [[[0; 2]; light::COLS]; light::TIERS];
+static mut LIGHT_MAPS: light::Cols = [[[0; 4]; light::COLS]; light::TIERS];
 /// Something in LIGHT_MAPS is set (so a chunk without light costs no clear and no read).
 static mut LIGHT_ANY: bool = false;
 /// Emitters other than torches (lava, fire, lumistone) considered per chunk. A lava lake is
@@ -594,7 +782,9 @@ fn sky_bucket(lit: bool, lx: usize, ly: usize, lz: usize, d: (i32, i32, i32)) ->
 fn clear_light() {
     unsafe {
         if LIGHT_ANY {
-            LIGHT_MAPS = [[[0; 2]; light::COLS]; light::TIERS];
+            // Zero in place: an array literal of this size (3 tiers x 324
+            // columns x 4 words) would sit on the stack as a temporary first.
+            core::ptr::write_bytes(core::ptr::addr_of_mut!(LIGHT_MAPS), 0, 1);
             LIGHT_ANY = false;
         }
         MESH_NTORCH = 0;
@@ -769,8 +959,8 @@ pub fn emitter_tier_at(bx: i32, bz: i32, fx: i32, fy: i32, fz: i32) -> u16 {
         while i < n {
             let v = CHUNK_SRC[s][i];
             let sx = ox + (v & 15) as i32;
-            let sy = ((v >> 4) & 63) as i32;
-            let sz = oz + ((v >> 10) & 15) as i32;
+            let sy = ((v >> 4) & 127) as i32;
+            let sz = oz + ((v >> 11) & 15) as i32;
             let d = (fx - sx).abs() + (fy - sy).abs() + (fz - sz).abs();
             let tier = if d <= light::BRIGHT_REACH[0] {
                 3u16
@@ -816,11 +1006,11 @@ fn build_sky_top_inner(s: usize, reflow: Reflow) {
     unsafe { MESH_NLIGHT = 0 };
     let mut col = 0usize;
     while col < CWU * CWU {
-        let m = unsafe { COL_MESH[col] }.and_not(Mask64::bit(0));
+        let m = unsafe { COL_MESH[col] }.and_not(Mask128::bit(0));
         let top = if m.is_empty() {
             0
         } else {
-            63 - m.leading_zeros()
+            CHU - 1 - m.leading_zeros() as usize
         };
         unsafe { SKY_TOP[col] = top as u8 };
         if unsafe { LIGHT_COLS[col >> 5] } & (1 << (col & 31)) != 0 {
@@ -903,7 +1093,7 @@ static mut MESH_LIGHT_SOURCES: [(usize, usize, usize); MAX_SOURCES] = [(0, 0, 0)
 static mut MESH_NLIGHT: usize = 0;
 static mut MESH_LIGHT_I: usize = 0;
 /// Non-torch emitters (lava, fire, lumistone) of each chunk's last mesh:
-/// packed local x(4) | y(6)<<4 | z(4)<<10. Kept so the close-range shell can
+/// packed local x(4) | y(7)<<4 | z(4)<<11. Kept so the close-range shell can
 /// take the same emitter light as the greedy mesh (including its 6-source cap
 /// and which sources won), and so its faces never come out darker than the
 /// mesh beside them.
@@ -919,7 +1109,7 @@ fn save_chunk_sources(s: usize) {
         let mut i = 0;
         while i < n {
             let (lx, ly, lz) = MESH_LIGHT_SOURCES[i];
-            CHUNK_SRC[s][i] = (lx as u16) | ((ly as u16) << 4) | ((lz as u16) << 10);
+            CHUNK_SRC[s][i] = (lx as u16) | ((ly as u16) << 4) | ((lz as u16) << 11);
             i += 1;
         }
         CHUNK_SRC_N[s] = n as u8;
@@ -2166,7 +2356,7 @@ fn decorate_columns(cx: i32, cz: i32, from: usize, count: usize) -> usize {
 }
 
 /// Pack scratch blocks `from..from+count` (cell units, multiples of 4096 so
-/// the gen cursor is unchanged: 64 cells are one column) into slot `s`'s
+/// the gen cursor is unchanged: CHU cells are one column) into slot `s`'s
 /// run store. Returns the new cursor, or usize::MAX if the block arena had no
 /// room for the chunk (see rle::BLK_SHORT).
 fn pack_blocks(s: usize, from: usize, count: usize) -> usize {
@@ -3043,25 +3233,21 @@ fn blast_column(job: &BlastJob, x: i32, z: i32, mask: u32) {
             return;
         }
         let (lx, lz) = ((x - cx * CW) as usize, (z - cz * CW) as usize);
-        let ymask = if y0 >= 0 {
-            // psx-numeric-allow-next-line: 64-row mesher bit set; Mask64 has no variable shift
-            (clear as u64) << y0
-        } else {
-            // psx-numeric-allow-next-line: 64-row mesher bit set; Mask64 has no variable shift
-            (clear as u64) >> (-y0)
-        };
         // The scratch keeps up when it holds this chunk's blocks. A mesh in
         // flight for another chunk is decoding into it (or already holds that
         // chunk), so it is left alone.
-        if rle::rset_mask(s, lz * CWU + lx, ymask, AIR)
+        if rle::rset_mask(s, lz * CWU + lx, y0, clear, AIR)
             && MESH_SCRATCH_OWNER == s
             && (MESH_S == usize::MAX || MESH_S == s)
         {
-            let mut mm = ymask;
+            let mut mm = clear;
             while mm != 0 {
-                let y = mm.trailing_zeros() as usize;
+                let y = y0 + mm.trailing_zeros() as i32;
                 mm &= mm - 1;
-                let i = lidx(lx, y, lz);
+                if y < 0 || y >= CH {
+                    continue;
+                }
+                let i = lidx(lx, y as usize, lz);
                 MESH_SCRATCH[i] = AIR;
                 col_masks_set(i, AIR);
             }
@@ -4174,28 +4360,20 @@ const LOD_R: i32 = if RENDER_R >= 2 { RENDER_R - 1 } else { 99 };
 const FAR_LOD: bool = LOD_R < 99;
 
 #[inline]
-fn pack(
-    lx: usize,
-    ly: usize,
-    lz: usize,
-    dir: usize,
-    block: u8,
-    w: usize,
-    h: usize,
-    light: u16,
-) -> u32 {
+fn pack(lx: usize, ly: usize, lz: usize, dir: usize, block: u8, w: usize, h: usize) -> u32 {
+    // ly is 7 bits: the chunk is 128 tall. Bit 31 used to carry a one-bit
+    // skylight value that moved to the side-band word long ago, so it is the
+    // spare bit the seventh y bit needs.
     (lx as u32)
         | ((ly as u32) << 4)
-        | ((lz as u32) << 10)
-        | ((dir as u32) << 14)
-        | ((block as u32) << 17) // 7 bits, matching BLOCK_BITS (lava levels mesh)
-        // w keeps 4 bits; h drops to 3 (cap 8) to buy the ONE bit skylight needs
-        // to reach the renderer. Taking two bits -- capping BOTH axes at 8 --
-        // measured 1,712,429 cycles against 1,141,820: more faces, and the face
-        // loop is half the frame. One axis is the affordable half of that.
-        | (((w - 1) as u32) << 24)
-        | (((h - 1) as u32) << 28)
-        | ((light as u32) << 31)
+        | ((lz as u32) << 11)
+        | ((dir as u32) << 15)
+        | ((block as u32) << 18) // 7 bits, matching BLOCK_BITS (lava levels mesh)
+        // w keeps 4 bits; h keeps 3 (cap 8). Taking another bit from w --
+        // capping BOTH axes at 8 -- measured 1,712,429 cycles against
+        // 1,141,820: more faces, and the face loop is half the frame.
+        | (((w - 1) as u32) << 25)
+        | (((h - 1) as u32) << 29)
 }
 
 /// Per-block mesh classification, built once by `init`. Replaces the compare
@@ -4242,7 +4420,7 @@ fn init_block_class() {
 
 /// Bucket every column's +Y (dir 2) or -Y (dir 3) candidate cells by plane
 /// into Y_COLS: a cell is a candidate when it is meshable and its neighbour
-/// along the normal can be seen through (the same 64-bit AND the per-plane
+/// along the normal can be seen through (the same 128-bit AND the per-plane
 /// test did). Sets Y_ANY and the key.
 #[inline(never)]
 #[optimize(size)]
@@ -4250,7 +4428,7 @@ fn build_y_cols(dir: usize) {
     unsafe {
         // In place: a 2 KB temporary would not fit the scratchpad stack.
         core::ptr::write_bytes(core::ptr::addr_of_mut!(Y_COLS), 0, 1);
-        let mut any = Mask64::EMPTY;
+        let mut any = Mask128::EMPTY;
         let mut c = 0usize;
         while c < CWU * CWU {
             let see = COL_SEE[c];
@@ -4262,15 +4440,15 @@ fn build_y_cols(dir: usize) {
             any = any.or(m);
             let bit = 1u16 << (c & (CWU - 1));
             let lz = c / CWU;
-            let mut half = 0;
-            while half < 2 {
-                let mut w = if half == 0 { m.low() } else { m.high() };
+            let mut word = 0;
+            while word < 4 {
+                let mut w = m.0[word];
                 while w != 0 {
-                    let ly = 32 * half + w.trailing_zeros() as usize;
+                    let ly = 32 * word + w.trailing_zeros() as usize;
                     w &= w - 1;
                     Y_COLS[ly][lz] |= bit;
                 }
-                half += 1;
+                word += 1;
             }
             c += 1;
         }
@@ -4322,10 +4500,10 @@ fn build_mask(s: usize, dir: usize, plane: usize, a_dim: usize, b_dim: usize) ->
                 None
             }
         };
-        let mut rows = Mask64::EMPTY;
+        let mut rows = Mask128::EMPTY;
         let mut b = 0;
         while b < b_dim {
-            let mut bits = Mask64::EMPTY;
+            let mut bits = Mask128::EMPTY;
             let mut a = 0;
             while a < a_dim {
                 let (lx, ly, lz) = cell_to_local(dir, plane, a, b);
@@ -4368,7 +4546,7 @@ fn build_mask(s: usize, dir: usize, plane: usize, a_dim: usize, b_dim: usize) ->
     let _ = (base, sa, sb);
     // Interior planes: a face cell is a meshable block whose neighbour along
     // the face normal can be seen through and is a different block. The
-    // first two are one 64-bit AND of the column masks (COL_MESH of this
+    // first two are one 128-bit AND of the column masks (COL_MESH of this
     // column against COL_SEE of the neighbour column), so only the surviving
     // bits are visited; the old code read two blocks and up to two class
     // bytes for every one of the plane's cells (about 90K cells a chunk).
@@ -4376,7 +4554,7 @@ fn build_mask(s: usize, dir: usize, plane: usize, a_dim: usize, b_dim: usize) ->
     // are written: the greedy merge zeroes every cell it consumes and it
     // consumes every non-zero cell, so FMASK is all zero between planes (the
     // border path still writes every cell of its plane).
-    let mut rows = Mask64::EMPTY;
+    let mut rows = Mask128::EMPTY;
     // Row cell bitmaps start empty for an interior plane (the previous plane's
     // merge consumed every set bit).
     match dir {
@@ -4388,7 +4566,7 @@ fn build_mask(s: usize, dir: usize, plane: usize, a_dim: usize, b_dim: usize) ->
                     build_y_cols(dir);
                 }
                 if !Y_ANY.test(plane) {
-                    FMASK_ROWS = Mask64::EMPTY;
+                    FMASK_ROWS = Mask128::EMPTY;
                     return false;
                 }
             }
@@ -4486,7 +4664,7 @@ fn push_face(
 ) -> usize {
     if n < MAX_FACES {
         unsafe {
-            MESH_FACES[n] = pack(lx, ly, lz, dir, blk, w, h, 0);
+            MESH_FACES[n] = pack(lx, ly, lz, dir, blk, w, h);
             MESH_AO[n] = (ao as u16) | ((light & 15) << 8);
         }
         n + 1
@@ -4685,7 +4863,7 @@ fn greedy_plane(
                 }
                 h += 1;
             }
-            let span = Mask64::range(a0, a0 + w);
+            let span = Mask128::range(a0, a0 + w);
             let mut bb = 0;
             while bb < h {
                 let mut aa = 0;
@@ -4712,7 +4890,7 @@ fn greedy_plane(
     }
     unsafe {
         MESH_PLANE_BOUNDS[bound_i] =
-            amin as u32 | ((amax as u32) << 7) | ((bmin as u32) << 14) | ((bmax as u32) << 21);
+            amin as u32 | ((amax as u32) << 8) | ((bmin as u32) << 16) | ((bmax as u32) << 24);
     }
     n
 }
@@ -4722,7 +4900,7 @@ fn greedy_plane(
 #[inline]
 fn dir_dims(dir: usize) -> (usize, usize, usize) {
     // The y extent is clipped to the chunk's highest non-air layer: terrain tops
-    // out well below CHU=64, and scanning the empty air above it was pure cost in
+    // out well below CHU=128, and scanning the empty air above it was pure cost in
     // BOTH the mask build and the greedy merge. Whichever of a/b/plane maps to ly
     // for this direction is the one that shrinks.
     let hy = unsafe { MESH_YHI } + 1;
@@ -4782,10 +4960,10 @@ fn rebuild_plane_bounds() {
             while k < end {
                 let f = unsafe { MESH_FACES[k] };
                 let lx = (f & 15) as usize;
-                let ly = ((f >> 4) & 63) as usize;
-                let lz = ((f >> 10) & 15) as usize;
-                let w = ((f >> 24) & 15) as usize + 1;
-                let h = ((f >> 28) & 7) as usize + 1;
+                let ly = ((f >> 4) & 127) as usize;
+                let lz = ((f >> 11) & 15) as usize;
+                let w = ((f >> 25) & 15) as usize + 1;
+                let h = ((f >> 29) & 7) as usize + 1;
                 let (a, b) = match dir {
                     0 | 1 => (ly, lz),
                     2 | 3 => (lx, lz),
@@ -4799,9 +4977,9 @@ fn rebuild_plane_bounds() {
             }
             unsafe {
                 MESH_PLANE_BOUNDS[off + plane] = amin as u32
-                    | ((amax as u32) << 7)
-                    | ((bmin as u32) << 14)
-                    | ((bmax as u32) << 21);
+                    | ((amax as u32) << 8)
+                    | ((bmin as u32) << 16)
+                    | ((bmax as u32) << 24);
             }
             plane += 1;
         }
@@ -4905,7 +5083,7 @@ fn mesh_lod_tops() -> usize {
                     if h > nh && n < MAX_FACES {
                         let step = (h - nh).min(MAX_MERGE);
                         unsafe {
-                            MESH_FACES[n] = pack(plane, nh + 1, j * 2, dir, b, step, 2, 0);
+                            MESH_FACES[n] = pack(plane, nh + 1, j * 2, dir, b, step, 2);
                             MESH_AO[n] = AO_LIT as u16 | (top_light << 8);
                         }
                         n += 1;
@@ -4970,7 +5148,7 @@ fn mesh_lod_tops() -> usize {
                 if n < MAX_FACES {
                     unsafe {
                         // Skylight rides in the AO word, as push_face stores it.
-                        MESH_FACES[n] = pack(i * 2, plane, j * 2, 2, b, run * 2, rows * 2, 0);
+                        MESH_FACES[n] = pack(i * 2, plane, j * 2, 2, b, run * 2, rows * 2);
                         MESH_AO[n] = AO_LIT as u16 | (top_light << 8);
                     }
                     n += 1;
@@ -5010,7 +5188,7 @@ fn mesh_lod_tops() -> usize {
                     if h > nh && n < MAX_FACES {
                         let step = (h - nh).min(MAX_MERGE_H);
                         unsafe {
-                            MESH_FACES[n] = pack(i * 2, nh + 1, plane, dir, b, 2, step, 0);
+                            MESH_FACES[n] = pack(i * 2, nh + 1, plane, dir, b, 2, step);
                             MESH_AO[n] = AO_LIT as u16 | (top_light << 8);
                         }
                         n += 1;
@@ -5305,8 +5483,8 @@ fn commit_mesh_inner(s: usize, n: usize, scan_plants: bool) {
                                 let (lx, lz) = (col & (CWU - 1), col >> 4);
                                 POOL_PLANTS[p][np] = (lx as u32)
                                     | ((ly as u32) << 4)
-                                    | ((lz as u32) << 10)
-                                    | ((b as u32) << 14);
+                                    | ((lz as u32) << 11)
+                                    | ((b as u32) << 15);
                                 np += 1;
                             }
                         }
@@ -6129,7 +6307,7 @@ pub fn stream_tick() {
         let mut mesh_n = MESH_N;
         let mut budget = MESH_CELL_BUDGET as i32;
         if FAR_LOD && CHUNKS[s].face_lod == 1 && mesh_dir == 0 && mesh_plane == 0 {
-            // The far LOD is one 64-cell pass: finish it in this slice.
+            // The far LOD is one heightfield pass: finish it in this slice.
             mesh_n = mesh_lod_tops();
             mesh_dir = 6;
         }
@@ -6253,10 +6431,11 @@ fn plane_in_frustum(
     bounds: u32,
     far_lim: i32,
 ) -> u8 {
-    let amin = (bounds & 127) as i32;
-    let amax = ((bounds >> 7) & 127) as i32;
-    let bmin = ((bounds >> 14) & 127) as i32;
-    let bmax = ((bounds >> 21) & 127) as i32;
+    // Four 8-bit fields: an axis clipped to the 128-tall chunk reaches 128.
+    let amin = (bounds & 255) as i32;
+    let amax = ((bounds >> 8) & 255) as i32;
+    let bmin = ((bounds >> 16) & 255) as i32;
+    let bmax = ((bounds >> 24) & 255) as i32;
     let ac = (amin + amax) * (BLOCK / 2);
     let bc = (bmin + bmax) * (BLOCK / 2);
     let normal = (plane as i32 + ((dir & 1 == 0) as i32)) * BLOCK;
@@ -6582,10 +6761,10 @@ fn chunk_faces(
                 //            sqrt(long²+short²), closely following the
                 //            chord to sqrt(2) without a runtime sqrt.
                 let lx = (f & 15) as i32;
-                let wy = ((f >> 4) & 63) as i32;
-                let lz = ((f >> 10) & 15) as i32;
-                let hw = ((f >> 24) & 15) as i32 * (BLOCK / 2);
-                let hh = ((f >> 28) & 7) as i32 * (BLOCK / 2);
+                let wy = ((f >> 4) & 127) as i32;
+                let lz = ((f >> 11) & 15) as i32;
+                let hw = ((f >> 25) & 15) as i32 * (BLOCK / 2);
+                let hh = ((f >> 29) & 7) as i32 * (BLOCK / 2);
                 let rw = hw + BLOCK / 2;
                 let rh = hh + BLOCK / 2;
                 let long = rw.max(rh);
@@ -6616,7 +6795,7 @@ fn chunk_faces(
                 }
                 // Past the plain limit only a tree's sides are drawn.
                 if z2 > plain_lim {
-                    let block = ((f >> 17) & 127) as u8;
+                    let block = ((f >> 18) & 127) as u8;
                     if block != LEAVES && block != WOOD {
                         continue;
                     }
@@ -6700,9 +6879,9 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, m
                     while k < npl {
                         let e = unsafe { POOL_PLANTS[p][k] };
                         let lx = (e & 15) as i32;
-                        let ly = ((e >> 4) & 63) as i32;
-                        let lz = ((e >> 10) & 15) as i32;
-                        let b = ((e >> 14) & 255) as u8;
+                        let ly = ((e >> 4) & 127) as i32;
+                        let lz = ((e >> 11) & 15) as i32;
+                        let b = ((e >> 15) & 255) as u8;
                         let (wx, wz) = (ox + lx * BLOCK, oz + lz * BLOCK);
                         k += 1;
                         // A cross sprite farther than `sprite_far` on either axis is

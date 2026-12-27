@@ -7,8 +7,9 @@
 //! or a night field and does nothing against a bright noon, as in Java.
 //!
 //! A tier is a bit per cell, a column of a chunk (16 x 16 of them, and a ring of columns round
-//! them, which belong to the next chunks) holding its 64 heights in two `u32`. The three tiers are nested (every cell of tier 3 is in tier 2 and tier 1), so a cell's
-//! tier is the number of the three bitmaps that hold it.
+//! them, which belong to the next chunks) holding its 128 heights in four `u32`. The three tiers
+//! are nested (every cell of tier 3 is in tier 2 and tier 1), so a cell's tier is the number of
+//! the three bitmaps that hold it.
 //!
 //! Two kinds of source:
 //!
@@ -49,8 +50,9 @@ pub const TORCH_REACH: [i32; TIERS] = [3, 6, 9];
 /// The reach of lava, fire and lumistone (Java level 15).
 pub const BRIGHT_REACH: [i32; TIERS] = [4, 7, 10];
 
-/// The three bitmaps, tier 1 first: per column, heights 0..32 then 32..64.
-pub type Cols = [[[u32; 2]; COLS]; TIERS];
+/// The three bitmaps, tier 1 first: per column, heights 0..32, 32..64,
+/// 64..96 then 96..128.
+pub type Cols = [[[u32; 4]; COLS]; TIERS];
 
 /// Bits `lo..=hi` of a 32-bit word, both inside 0..=31.
 #[inline(always)]
@@ -58,18 +60,18 @@ fn span(lo: i32, hi: i32) -> u32 {
     (0xFFFF_FFFFu32 >> (31 - hi)) & (0xFFFF_FFFFu32 << lo)
 }
 
-/// Heights `lo..=hi` (clipped to 0..=63) of one column.
+/// Heights `lo..=hi` (clipped to 0..=127) of one column.
 #[inline(always)]
-fn set_heights(col: &mut [u32; 2], lo: i32, hi: i32) -> bool {
-    let (lo, hi) = (lo.max(0), hi.min(63));
+fn set_heights(col: &mut [u32; 4], lo: i32, hi: i32) -> bool {
+    let (lo, hi) = (lo.max(0), hi.min(127));
     if lo > hi {
         return false;
     }
-    if lo < 32 {
-        col[0] |= span(lo, hi.min(31));
-    }
-    if hi >= 32 {
-        col[1] |= span((lo - 32).max(0), hi - 32);
+    let mut w = (lo >> 5) as usize;
+    while w <= (hi >> 5) as usize {
+        let base = (w as i32) * 32;
+        col[w] |= span((lo - base).max(0), (hi - base).min(31));
+        w += 1;
     }
     true
 }
@@ -112,7 +114,7 @@ pub fn flood(cols: &mut Cols, sx: i32, sy: i32, sz: i32, reach: &[i32; TIERS]) -
 /// ring), `ly` anything: a height off the world has no light.
 #[inline(always)]
 pub fn tier(cols: &Cols, lx: i32, ly: i32, lz: i32) -> u16 {
-    if ly as u32 >= 64 {
+    if ly as u32 >= 128 {
         return 0;
     }
     let col = col_index(lx, lz);
@@ -302,24 +304,21 @@ pub fn reflow(open: &OpenMap, work: &mut Work, out: &mut FloodBits) {
     }
 }
 
-/// Or the heights `v` (bit `j` is height `base + j`) into a column, clipping to 0..=63.
+/// Or the heights `v` (bit `j` is height `base + j`) into a column, clipping to 0..=127.
 #[inline(always)]
-fn or_heights(col: &mut [u32; 2], mut v: u32, mut base: i32) {
+fn or_heights(col: &mut [u32; 4], mut v: u32, mut base: i32) {
     if base < 0 {
         v = if base <= -32 { 0 } else { v >> (-base) as u32 };
         base = 0;
     }
-    if v == 0 || base > 63 {
+    if v == 0 || base > 127 {
         return;
     }
-    if base < 32 {
-        let b = base as u32;
-        col[0] |= v << b;
-        if b > 0 {
-            col[1] |= v >> (32 - b);
-        }
-    } else {
-        col[1] |= v << (base - 32) as u32;
+    let w = (base >> 5) as usize;
+    let b = (base & 31) as u32;
+    col[w] |= v << b;
+    if b > 0 && w + 1 < 4 {
+        col[w + 1] |= v >> (32 - b);
     }
 }
 

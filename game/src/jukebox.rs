@@ -21,7 +21,7 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen, frame: u32) {
     let mut prev = poll_pad().buttons;
     let mut ui_frame = 0u32;
     let (mut ru, mut rd) = (0u16, 0u16);
-    const ROWS: usize = 11;
+    const ROWS: usize = 10;
     let mut buf = [0u8; 24];
 
     loop {
@@ -105,21 +105,28 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen, frame: u32) {
         prev = pad;
         let top = list_window(total, ROWS, sel);
 
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
-        text_now(font, 20, 12, "JUKEBOX", white);
-        text_now(font, 20, 26, MODES[(unsafe { MODE } as usize).min(2)], amber);
+        // The menu dialog, the track list in the pause menu's rows.
+        crate::wash_now();
+        crate::panel_frame_now(
+            font,
+            MENU_PANEL_X,
+            MENU_PANEL_Y,
+            MENU_PANEL_W,
+            MENU_PANEL_TALL_H,
+            "JUKEBOX",
+        );
+        let mode = MODES[(unsafe { MODE } as usize).min(2)];
+        let mx = MENU_PANEL_X + MENU_PANEL_W - 14 - mode.len() as i16 * 8;
+        crate::text_now(font, mx, 12, mode, MC_INK);
+        let hx = crate::hint_now(font, MENU_PANEL_X + 10, 26, "X", PS_CROSS, "PLAY");
+        let hx = crate::hint_now(font, hx, 26, "[]", PS_SQUARE, "MODE");
+        let hx = crate::hint_now(font, hx, 26, "/\\", PS_TRIANGLE, "STOP");
+        let _ = crate::hint_now(font, hx, 26, "O", PS_CIRCLE, "BACK");
 
         let mut i = 0usize;
         while i < ROWS && top + i < total {
             let idx = top + i;
-            let y = 44 + i as i16 * 12;
-            if idx == sel {
-                rect_now(16, y - 2, 288, 11, 0x40, 0x70, 0xE0);
-            }
-            let colour = if idx == sel { white } else { grey };
+            let y = crate::MENU_ROWS_Y + i as i16 * crate::MENU_ROW_H as i16;
             let mut ln = 0usize;
             if idx < game_count {
                 push_bytes(&mut buf, &mut ln, b"SOUNDTRACK  ");
@@ -136,23 +143,25 @@ pub fn open(font: &FontAtlas, fb: &mut screen::Screen, frame: u32) {
                         ln,
                     ))
                 };
-                text_now(font, 28, y, row, colour);
+                crate::row_button_now(y, idx == sel);
+                let colour = if idx == sel { MC_LABEL_SEL } else { MC_LABEL };
+                crate::text_now(font, MENU_TEXT_X, y + 3, row, colour);
             }
             i += 1;
         }
+        // The state of the drive sits under the list, on the panel face.
         if music::disc_missing() {
-            music::draw_disc_notice(font, 188);
+            music::draw_disc_notice(font, 190);
         } else if music::jukebox_playing().is_some() {
-            text_now(font, 20, 188, "NOW PLAYING", amber);
+            crate::text_centred_now(font, 190, "NOW PLAYING", MC_INK);
         } else if cd.is_none() {
             let msg = if matches!(disc, music::DiscState::Missing) {
                 "INSERT DISC"
             } else {
                 "AUDIO CD: INSERT DISC"
             };
-            text_now(font, 20, 188, msg, grey);
+            crate::text_centred_now(font, 190, msg, MC_INK);
         }
-        text_now(font, 4, 204, "X: PLAY  []: MODE  T: STOP  O: BACK", white);
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();

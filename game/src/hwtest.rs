@@ -263,6 +263,7 @@ fn outcome_code(o: &Outcome) -> u8 {
         Outcome::NoCard => 4,
         Outcome::Full => 5,
         Outcome::WrongCard => 6,
+        Outcome::TooManyEdits => 10,
         Outcome::Removed => 7,
         Outcome::Failed => 8,
         Outcome::DemoSaved => 9,

@@ -43,14 +43,131 @@ fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
     crate::text_now(font, x, y, line, color);
 }
 
-/// Put the "reading card" notice on screen before the synchronous card walk
-/// that fills the WORLDS list, so the title does not just freeze silently.
+// ---------------------------------------------------------------------------
+// Painting: the pause menu's own look, drawn immediately.
+//
+// These screens run their own loop and write straight to the GPU (the pause
+// menu's display list belongs to the world frame), so each piece here is the
+// immediate twin of the pause menu's: `panel_now` is `menu_panel`,
+// `badge_now` is `ui_badge`, `row_button_now` is `mc_button`. Same panel,
+// bevels, badge hints and ink, so WORLDS, CREATE NEW WORLD and the demo list
+// read as part of the game's menus instead of a dark-brown tool screen.
+// ---------------------------------------------------------------------------
+
+/// The world-list dialog. Taller than the pause panel so a full page of worlds
+/// fits above the selected entry's details.
+const LIST_X: i16 = 24;
+const LIST_Y: i16 = 6;
+const LIST_W: i16 = 272;
+const LIST_H: i16 = crate::MENU_PANEL_TALL_H; // to y=220
+const LIST_ROW_H: i16 = 14;
+const LIST_ROWS_Y: i16 = 44;
+/// A page of nine rows: ten would reach the details lines, which must stay
+/// clear of the foot hints under them.
+const LIST_PAGE: usize = 9;
+const LIST_DETAIL_Y: i16 = 176;
+const LIST_FOOT_Y: i16 = 200;
+/// The create form: six values, two buttons, and a line for the seed error.
+const CREATE_H: i16 = 176;
+const CREATE_MSG_Y: i16 = 164;
+/// A yes/no confirmation: the question, its consequence, two buttons.
+const CONFIRM_H: i16 = 112;
+const CONFIRM_BTN_Y: i16 = 88;
+
+#[optimize(size)]
+fn list_row_y(r: usize) -> i16 {
+    LIST_ROWS_Y + r as i16 * LIST_ROW_H
+}
+
+#[optimize(size)]
+fn list_top(sel: usize) -> usize {
+    if sel >= LIST_PAGE {
+        sel + 1 - LIST_PAGE
+    } else {
+        0
+    }
+}
+
+/// True while the list on screen was opened from the title. Only the title
+/// passes `allow_create` to [`menu`]; the pause menu's LOAD WORLD goes through
+/// [`pick_load`] with `false`. The screens nested inside the list inherit it.
+static mut FROM_TITLE: bool = false;
+
+/// The frame the dialog sits on. On the title it repaints the title's sky, so
+/// the clouds and the sun keep moving behind the panel (as they do behind
+/// CONTROLS and SETTINGS) instead of freezing on the last title frame. Over a
+/// world it lays the opaque wash: the world is not redrawn under this loop, so
+/// a per-frame blend would compound and fade to black.
+#[optimize(size)]
+fn backdrop() {
+    if unsafe { FROM_TITLE } {
+        crate::title_sky_frame();
+    } else {
+        crate::wash_now();
+    }
+}
+
+/// The menu dialog: light panel, black outline, inset bevel, centred title.
+#[optimize(size)]
+fn panel_frame(font: &FontAtlas, title: &str) {
+    panel_frame_h(font, title, LIST_H);
+}
+
+/// The same dialog at another height, for screens that do not need the full
+/// page (the create form).
+#[optimize(size)]
+fn panel_frame_h(font: &FontAtlas, title: &str, h: i16) {
+    crate::panel_frame_now(font, LIST_X, LIST_Y, LIST_W, h, title);
+}
+
+/// One control hint on the panel face.
+#[optimize(size)]
+fn hint(
+    font: &FontAtlas,
+    x: i16,
+    y: i16,
+    key: &str,
+    tint: (u8, u8, u8),
+    action: &str,
+) -> i16 {
+    crate::hint_now(font, x, y, key, tint, action)
+}
+
+/// One row of a list: the pause menu's bevelled button under a label, with an
+/// optional right-aligned value (the card cost, a setting).
+#[optimize(size)]
+fn list_row(font: &FontAtlas, y: i16, label: &str, right: &str, sel: bool) {
+    crate::row_button_now(y, sel);
+    let color = if sel { crate::MC_LABEL_SEL } else { crate::MC_LABEL };
+    crate::text_now(font, crate::MENU_TEXT_X, y + 3, label, color);
+    if !right.is_empty() {
+        let x = crate::MENU_BTN_X + crate::MENU_BTN_W - 8 - right.len() as i16 * 8;
+        crate::text_now(font, x, y + 3, right, color);
+    }
+}
+
+/// Scroll marks down the right edge of the page.
+#[optimize(size)]
+fn scroll_marks(font: &FontAtlas, top: usize, rows: usize, vis: usize) {
+    // In the panel's gutter, right of the buttons and clear of their values.
+    let x = crate::MENU_BTN_X + crate::MENU_BTN_W + 1;
+    if top > 0 {
+        crate::text_now(font, x, LIST_ROWS_Y, "^", crate::MC_INK);
+    }
+    if top + vis < rows {
+        crate::text_now(font, x, list_row_y(vis - 1), "v", crate::MC_INK);
+    }
+}
+
+/// Put the "reading card" dialog up before the synchronous card walk that
+/// fills the WORLDS list, so the screen does not just freeze silently.
 #[inline(never)]
 #[optimize(size)]
 fn show_card_reading(font: &FontAtlas, fb: &mut screen::Screen) {
     crate::settle_gpu();
-    gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
-    text(font, 108, "READING THE MEMORY CARD IN SLOT 1...", (0xF0, 0xF0, 0xF0));
+    backdrop();
+    panel_frame(font, "MEMORY CARD");
+    text(font, 92, "READING SLOT 1...", crate::MC_INK);
     crate::draw_brightness_now();
     gpu::draw_sync();
     fb.swap();
@@ -241,6 +358,8 @@ fn edit_field(
             }
         }
         prev = pad;
+        // The keyboard screen keeps its own dark look: the field is the label
+        // and the text being typed, nothing else.
         let white = (0xF0, 0xF0, 0xF0);
         gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         text(font, 28, label, white);
@@ -283,20 +402,15 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
             let ui = crate::ui_mouse();
             if let Some((mx, my)) = ui.logical() {
                 let mut hit = None;
-                if mx >= 30 && mx < 294 {
+                if mx >= crate::MENU_BTN_X && mx < crate::MENU_BTN_X + crate::MENU_BTN_W {
                     let mut r = 0usize;
-                    while r < 6 {
-                        let y = 30 + r as i16 * 16;
-                        if my >= y - 3 && my < y + 8 {
+                    while r < 8 {
+                        let y = list_row_y(r);
+                        if my >= y && my < y + 13 {
                             hit = Some(r);
                             break;
                         }
                         r += 1;
-                    }
-                    if my >= 133 && my < 146 {
-                        hit = Some(6);
-                    } else if my >= 153 && my < 166 {
-                        hit = Some(7);
                     }
                 }
                 if let Some(r) = hit {
@@ -428,23 +542,18 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
         }
         prev = pad;
 
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
-        text(font, 8, "CREATE NEW WORLD", white);
+        backdrop();
+        panel_frame_h(font, "CREATE NEW WORLD", CREATE_H);
+        let x = hint(font, LIST_X + 18, 26, "X", crate::PS_CROSS, "CHANGE");
+        let x = hint(font, x, 26, "<>", crate::PS_KEY, "ADJUST");
+        let _ = hint(font, x, 26, "O", crate::PS_CIRCLE, "BACK");
         let mut line = [0u8; 32];
-        let row_y = |r: usize| 30i16 + r as i16 * 16;
         let mut put_row = |r: usize, label: &[u8], value: &[u8]| {
             let mut n = 0;
             put_bytes(&mut line, &mut n, label);
             put_bytes(&mut line, &mut n, value);
             let s = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
-            let y = row_y(r);
-            if sel == r {
-                crate::rect_now(34, y - 3, 252, 11, 0x40, 0x70, 0xE0);
-            }
-            crate::text_now(font, 42, y, s, if sel == r { white } else { grey });
+            list_row(font, list_row_y(r), s, "", sel == r);
         };
         put_row(0, b"NAME: ", name_str(&name).as_bytes());
         let seed_s: &[u8] = if seed_len == 0 {
@@ -457,33 +566,23 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
         put_row(3, b"WORLD TYPE: ", WORLD_TYPES[world_type].as_bytes());
         put_row(4, b"DIFFICULTY: ", DIFFICULTIES[difficulty].as_bytes());
         put_row(5, b"GAME MODE: ", GAME_MODES[game_mode].as_bytes());
-
-        let button_y = 136i16;
-        if sel == 6 {
-            crate::rect_now(34, button_y - 3, 252, 13, 0x40, 0x70, 0xE0);
-        }
-        text(font, button_y, "CREATE WORLD", if sel == 6 { white } else { grey });
-        if sel == 7 {
-            crate::rect_now(34, button_y + 17, 252, 13, 0x40, 0x70, 0xE0);
-        }
-        text(font, button_y + 20, "BACK", if sel == 7 { white } else { grey });
+        list_row(font, list_row_y(6), "CREATE WORLD", "", sel == 6);
+        list_row(font, list_row_y(7), "BACK", "", sel == 7);
         if error {
-            text(font, 180, "SEED MUST BE A NUMBER", amber);
+            text(font, CREATE_MSG_Y, "SEED MUST BE A NUMBER", crate::WARN_INK);
         }
-        text(font, 224, "X: SELECT   O: BACK", white);
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
     }
 }
 
-/// Two metadata lines for the highlighted save, drawn under the scrolling list.
+/// Two metadata lines for the highlighted save, drawn under the scrolling list
+/// on the panel face. `notice` takes the first line: the outcome of the last
+/// card operation is more urgent than the world's mode.
 #[inline(never)]
 #[optimize(size)]
-fn draw_details(font: &FontAtlas, e: &save::WorldEntry) {
-    let white = (0xF0, 0xF0, 0xF0);
-    let grey = (0x90, 0x90, 0x98);
-    let amber = (0xFF, 0xD0, 0x60);
+fn draw_details(font: &FontAtlas, e: &save::WorldEntry, notice: bool) {
     let mut l1 = [0u8; 40];
     let mut n1 = 0;
     put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_CREATIVE != 0 { b"CREATIVE" } else { b"SURVIVAL" });
@@ -498,14 +597,16 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry) {
     put_bytes(&mut l1, &mut n1, b"  ");
     put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_PEACEFUL != 0 { b"PEACEFUL" } else { b"NORMAL" });
     let s1 = unsafe { core::str::from_utf8_unchecked(&l1[..n1]) };
-    text(font, 162, s1, amber);
+    if !notice {
+        text(font, LIST_DETAIL_Y, s1, crate::MC_INK);
+    }
     let mut l2 = [0u8; 40];
     let mut n2 = 0;
     put_bytes(&mut l2, &mut n2, b"DAY ");
     put_dec(&mut l2, &mut n2, (e.day / DAY_LEN) as usize);
     put_bytes(&mut l2, &mut n2, b"  EDITS ");
     put_dec(&mut l2, &mut n2, e.edits as usize);
-    put_bytes(&mut l2, &mut n2, b"/4096  ");
+    put_bytes(&mut l2, &mut n2, b"  ");
     put_bytes(
         &mut l2,
         &mut n2,
@@ -516,8 +617,7 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry) {
         },
     );
     let s2 = unsafe { core::str::from_utf8_unchecked(&l2[..n2]) };
-    text(font, 176, s2, white);
-    let _ = grey;
+    text(font, LIST_DETAIL_Y + 10, s2, crate::MC_INK);
 }
 
 /// Reload the card's world list after a delete/copy and keep the selection valid.
@@ -561,6 +661,9 @@ fn copy_screen(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) -> Option<&'
 #[inline(never)]
 #[optimize(size)]
 pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_create: bool) -> Action {
+    // Only the title passes `allow_create`; that is also what says the sky,
+    // not a world, is behind this dialog.
+    unsafe { FROM_TITLE = allow_create };
     crate::settle_gpu();
     show_card_reading(font, fb);
     let mut list = save::worlds();
@@ -607,14 +710,14 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     mback = true;
                 }
             } else if let Some((mx, my)) = ui.logical() {
-                let vis = 10usize;
-                let top = if sel >= vis { sel + 1 - vis } else { 0 };
+                let vis = LIST_PAGE;
+                let top = list_top(sel);
                 let mut hit = None;
-                if mx >= 24 && mx < 296 {
+                if mx >= crate::MENU_BTN_X && mx < crate::MENU_BTN_X + crate::MENU_BTN_W {
                     let mut r = top;
                     while r < rows && r < top + vis {
-                        let y = 30 + (r - top) as i16 * 11;
-                        if my >= y - 2 && my < y + 8 {
+                        let y = list_row_y(r - top);
+                        if my >= y - 1 && my < y + 12 {
                             hit = Some(r);
                             break;
                         }
@@ -634,7 +737,14 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                         mback = true;
                     }
                 } else {
-                    if ui.left && rows > 0 && my >= 208 && my < 228 && mx >= 20 && mx < 300 {
+                    // The TRIANGLE DEMOS badge at the foot of the panel.
+                    if ui.left
+                        && rows > 0
+                        && my >= LIST_FOOT_Y - 3
+                        && my < LIST_FOOT_Y + 11
+                        && mx >= LIST_X + 96
+                        && mx < LIST_X + 200
+                    {
                         mdemos = true;
                     }
                     if ui.right {
@@ -730,11 +840,9 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
         }
         prev = pad;
 
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         if confirm {
+            backdrop();
+            panel_frame_h(font, "DELETE WORLD", CONFIRM_H);
             let name = name_str(&list.entries[sel - create_rows].name);
             let mut line = [0u8; 32];
             let mut n = 0;
@@ -742,31 +850,38 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             put_bytes(&mut line, &mut n, name.as_bytes());
             put_bytes(&mut line, &mut n, b"?");
             let title = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
-            text(font, 48, title, white);
-            text(font, 80, "THIS CANNOT BE UNDONE.", amber);
+            text(font, 46, title, crate::MC_INK);
+            text(font, 60, "THIS CANNOT BE UNDONE.", crate::WARN_INK);
             if failed {
-                text(font, 104, "COULD NOT DELETE.", amber);
+                text(font, 74, "COULD NOT DELETE.", crate::WARN_INK);
             }
-            text(font, 190, "X: DELETE", white);
-            text(font, 202, "O: BACK", white);
+            let x = hint(font, LIST_X + 18, CONFIRM_BTN_Y, "X", crate::PS_CROSS, "DELETE");
+            let _ = hint(font, x, CONFIRM_BTN_Y, "O", crate::PS_CIRCLE, "BACK");
         } else {
-            text(font, 12, "WORLDS", white);
-            let vis = 10usize;
-            let top = if sel >= vis { sel + 1 - vis } else { 0 };
+            backdrop();
+            panel_frame(font, "WORLDS");
+            let on_create = allow_create && sel == 0;
+            let x = hint(
+                font,
+                LIST_X + 18,
+                26,
+                "X",
+                crate::PS_CROSS,
+                if on_create { "CREATE" } else { "LOAD" },
+            );
+            let x = if on_create {
+                x
+            } else {
+                hint(font, x, 26, "[]", crate::PS_SQUARE, "DELETE")
+            };
+            let _ = hint(font, x, 26, "O", crate::PS_CIRCLE, "BACK");
+            let vis = LIST_PAGE;
+            let top = list_top(sel);
             let mut r = top;
             while r < rows && r < top + vis {
-                let y = 30 + (r - top) as i16 * 11;
-                if r == sel {
-                    crate::rect_now(34, y - 2, 252, 10, 0x40, 0x70, 0xE0);
-                }
+                let y = list_row_y(r - top);
                 if allow_create && r == 0 {
-                    crate::text_now(
-                        font,
-                        42,
-                        y,
-                        "CREATE NEW WORLD",
-                        if r == sel { white } else { grey },
-                    );
+                    list_row(font, y, "CREATE NEW WORLD", "", r == sel);
                 } else {
                     let slot = r - create_rows;
                     let e = &list.entries[slot];
@@ -779,42 +894,34 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     n += 3;
                     put_bytes(&mut line, &mut n, name_str(&e.name).as_bytes());
                     let left = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
-                    let color = if r == sel { white } else { grey };
-                    crate::text_now(font, 42, y, left, color);
                     let mut right = [0u8; 16];
                     let mut rn = 0;
                     put_dec(&mut right, &mut rn, e.blocks as usize);
-                    put_bytes(&mut right, &mut rn, b" BLOCKS");
+                    // Most worlds are one block now that saves are packed, so
+                    // "1 BLOCKS" would be the common case on the card list.
+                    let unit: &[u8] = if e.blocks == 1 { b" BLOCK" } else { b" BLOCKS" };
+                    put_bytes(&mut right, &mut rn, unit);
                     let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
-                    crate::text_now(font, 278 - rn as i16 * 8, y, right, color);
+                    list_row(font, y, left, right, r == sel);
                 }
                 r += 1;
             }
-            if rows > vis {
-                let mark = if top > 0 && top + vis < rows {
-                    "^v"
-                } else if top > 0 {
-                    "^"
-                } else {
-                    "v"
-                };
-                crate::text_now(font, 292, 36, mark, grey);
-            }
-            // Metadata for the highlighted save.
-            if !(allow_create && sel == 0) && rows > 0 {
-                draw_details(font, &list.entries[sel - create_rows]);
+            scroll_marks(font, top, rows, vis);
+            // Metadata for the highlighted save, or the last card operation.
+            let details = !(allow_create && sel == 0) && rows > 0;
+            if details {
+                draw_details(font, &list.entries[sel - create_rows], !notice.is_empty());
             }
             if !notice.is_empty() {
-                text(font, 148, notice, amber);
+                text(font, LIST_DETAIL_Y, notice, crate::WARN_INK);
             }
-            if allow_create && sel == 0 {
-                text(font, 224, "X: CREATE  O: BACK", white);
-            } else if rows == 0 {
-                text(font, 100, "NO SAVE ON THIS CARD", grey);
-                text(font, 224, "O: BACK", white);
-            } else {
-                text(font, 212, "TRIANGLE: DEMOS", grey);
-                text(font, 224, "X:LOAD []:DEL SEL:COPY O:BACK", white);
+            if list.count == 0 {
+                text(font, 100, "NO SAVE ON THIS CARD", crate::MC_INK);
+            }
+            // The two secondary actions: copying a world and the demo list.
+            if list.count != 0 {
+                let x = hint(font, LIST_X + 18, LIST_FOOT_Y, "SEL", crate::PS_KEY, "COPY");
+                let _ = hint(font, x, LIST_FOOT_Y, "/\\", crate::PS_TRIANGLE, "DEMOS");
             }
         }
         draw_brightness_now();
@@ -853,13 +960,13 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
                     mback = true;
                 }
             } else if let Some((mx, my)) = ui.logical() {
-                if list.count != 0 && mx >= 20 && mx < 300 {
-                    let vis = 11usize;
-                    let top = if sel >= vis { sel + 1 - vis } else { 0 };
+                if list.count != 0 && mx >= crate::MENU_BTN_X && mx < crate::MENU_BTN_X + crate::MENU_BTN_W {
+                    let vis = LIST_PAGE;
+                    let top = list_top(sel);
                     let mut r = top;
                     while r < list.count && r < top + vis {
-                        let y = 30 + (r - top) as i16 * 11;
-                        if my >= y - 2 && my < y + 8 {
+                        let y = list_row_y(r - top);
+                        if my >= y - 1 && my < y + 12 {
                             if (ui.moved || ui.left || ui.right) && sel != r {
                                 sel = r;
                                 sfx::blip();
@@ -927,14 +1034,55 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
                 confirm = true;
                 failed = false;
                 sfx::blip();
+            } else if pad.pressed_since(prev, button::TRIANGLE) {
+                // TRIANGLE renames: the display name lives in the demo header, so
+                // two recordings from the same world are otherwise impossible to
+                // tell apart in this list.
+                sfx::blip();
+                failed = false;
+                let slot = list.entries[sel].slot;
+                let mut initial = [0u8; crate::demo::NAME_BYTES];
+                let mut n = 0;
+                if list.entries[sel].valid {
+                    // Trim only the right padding: a name may contain spaces,
+                    // and dropping them on entry would rewrite it by surprise.
+                    let mut end = crate::demo::NAME_BYTES;
+                    while end > 0 && list.entries[sel].name[end - 1] == b' ' {
+                        end -= 1;
+                    }
+                    let mut i = 0;
+                    while i < end {
+                        let c = list.entries[sel].name[i];
+                        initial[i] = if allowed_name(c) { c } else { b' ' };
+                        i += 1;
+                    }
+                    n = end;
+                }
+                if let Some((buf, len)) = edit_field(
+                    font,
+                    fb,
+                    "DEMO NAME",
+                    &initial[..n],
+                    crate::demo::NAME_BYTES,
+                    allowed_name,
+                ) {
+                    let name = crate::demo::name_field(&buf[..len]);
+                    if save::rename_demo(slot, &name) {
+                        show_card_reading(font, fb);
+                        list = save::demos();
+                        if sel >= list.count && sel != 0 {
+                            sel = list.count - 1;
+                        }
+                    } else {
+                        failed = true;
+                    }
+                }
             }
         }
         prev = pad;
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
         if confirm && list.count != 0 {
+            backdrop();
+            panel_frame_h(font, "DELETE DEMO", CONFIRM_H);
             let e = &list.entries[sel];
             let mut line = [0u8; 32];
             let mut n = 0;
@@ -942,26 +1090,28 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
             put_bytes(&mut line, &mut n, name_str(&e.name).as_bytes());
             put_bytes(&mut line, &mut n, b"?");
             let title = unsafe { core::str::from_utf8_unchecked(&line[..n]) };
-            text(font, 48, title, white);
-            text(font, 80, "THIS CANNOT BE UNDONE.", amber);
+            text(font, 46, title, crate::MC_INK);
+            text(font, 60, "THIS CANNOT BE UNDONE.", crate::WARN_INK);
             if failed {
-                text(font, 104, "COULD NOT DELETE.", amber);
+                text(font, 74, "COULD NOT DELETE.", crate::WARN_INK);
             }
-            text(font, 190, "X: DELETE", white);
-            text(font, 202, "O: BACK", white);
+            let x = hint(font, LIST_X + 18, CONFIRM_BTN_Y, "X", crate::PS_CROSS, "DELETE");
+            let _ = hint(font, x, CONFIRM_BTN_Y, "O", crate::PS_CIRCLE, "BACK");
         } else {
-            text(font, 12, "DEMOS", white);
+            backdrop();
+            panel_frame(font, "DEMOS");
+            let x = hint(font, LIST_X + 8, 26, "X", crate::PS_CROSS, "PLAY");
+            let x = hint(font, x, 26, "[]", crate::PS_SQUARE, "DELETE");
+            let x = hint(font, x, 26, "/\\", crate::PS_TRIANGLE, "NAME");
+            let _ = hint(font, x, 26, "O", crate::PS_CIRCLE, "BACK");
             if list.count == 0 {
-                text(font, 100, "NO DEMOS ON THIS CARD", grey);
+                text(font, 100, "NO DEMOS ON THIS CARD", crate::MC_INK);
             } else {
-                let vis = 11usize;
-                let top = if sel >= vis { sel + 1 - vis } else { 0 };
+                let vis = LIST_PAGE;
+                let top = list_top(sel);
                 let mut r = top;
                 while r < list.count && r < top + vis {
-                    let y = 30 + (r - top) as i16 * 11;
-                    if r == sel {
-                        rect_now(24, y - 2, 272, 10, 0x40, 0x70, 0xE0);
-                    }
+                    let y = list_row_y(r - top);
                     let e = &list.entries[r];
                     let mut left = [0u8; 24];
                     let mut n = 0;
@@ -973,7 +1123,6 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
                         put_bytes(&mut left, &mut n, b"BAD DEMO");
                     }
                     let left = unsafe { core::str::from_utf8_unchecked(&left[..n]) };
-                    text_now(font, 30, y, left, if r == sel { white } else { grey });
                     let mut right = [0u8; 24];
                     let mut rn = 0;
                     if e.valid {
@@ -983,11 +1132,16 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
                     put_dec(&mut right, &mut rn, e.blocks as usize);
                     put_bytes(&mut right, &mut rn, b"B");
                     let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
-                    text_now(font, 296 - rn as i16 * 8, y, right, if r == sel { white } else { grey });
+                    list_row(font, y, left, right, r == sel);
                     r += 1;
                 }
+                scroll_marks(font, top, list.count, vis);
             }
-            text(font, 224, "X: PLAY  []: DELETE  O: BACK", white);
+            if failed {
+                // A rename the card refused must say so: the entry looks
+                // unchanged and the player would otherwise have no idea why.
+                text(font, LIST_DETAIL_Y, "COULD NOT RENAME.", crate::WARN_INK);
+            }
         }
         draw_brightness_now();
         gpu::draw_sync();

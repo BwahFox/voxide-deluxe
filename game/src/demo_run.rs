@@ -33,6 +33,10 @@ static mut LAST_DIM: u8 = 0xFF;
 static mut LAST_CX: i32 = i32::MAX;
 static mut LAST_CZ: i32 = i32::MAX;
 
+/// The demo encoder's match-finder tables (16 KiB, `.bss`). Only the recording
+/// path uses them: playback decodes from BUF with no tables at all.
+static mut DEMO_TABLES: fastlz::Tables = fastlz::Tables::new();
+
 static mut DEC: Decoder = Decoder::new(0, 0);
 static mut PLAY_INPUT_LEN: usize = 0;
 static mut PLAY_SIM_OFF: usize = 0;
@@ -449,6 +453,65 @@ pub(crate) fn cancel_recording() {
     reset_session();
 }
 
+/// Move a v3 compressed body's stored bytes to the end of `BUF`, decompress the
+/// logical body to `HEADER_LEN`, and return the logical file length.
+///
+/// BUF is 112 KiB and the largest demo is 32 KiB, so the two forms never meet:
+/// `HEADER_LEN + body_len` must end below where the stored bytes now start. The
+/// decoder reads its source and writes its destination as disjoint slices, so
+/// one buffer is enough and no new static is needed.
+#[inline(never)]
+#[optimize(size)]
+fn unpack_demo_body(stored_len: usize, h: &Header) -> Option<usize> {
+    let body = demo::body_len(h)?;
+    let total = HEADER_LEN.checked_add(body)?;
+    let src_len = stored_len.checked_sub(HEADER_LEN)?;
+    if src_len == 0 {
+        return None;
+    }
+    let buf = save::card_buf();
+    let tail = buf.len().checked_sub(src_len)?;
+    if total > tail {
+        // Would overlap the source: refuse rather than decode over itself.
+        return None;
+    }
+    buf.copy_within(HEADER_LEN..stored_len, tail);
+    let (head, rest) = buf.split_at_mut(tail);
+    let got = psx_mc::v2::decompress(&rest[..src_len], &mut head[HEADER_LEN..total])?;
+    if got != body {
+        return None;
+    }
+    Some(total)
+}
+
+/// Parse the demo stored in `BUF[..len]`, decompressing a v3 body in place, and
+/// validate its streams. Returns the header and the logical file length, so the
+/// demo list and playback share one definition of "this file is good".
+pub(crate) fn read_demo_header(len: usize) -> Option<(Header, usize)> {
+    // Each borrow of BUF ends before the next one starts: decompression takes
+    // it again, and two overlapping `&mut` views of the same static would be a
+    // lie the compiler cannot check.
+    let codec;
+    let h = {
+        let buf = save::card_buf();
+        if len > buf.len() {
+            return None;
+        }
+        codec = demo::body_codec(&buf[..len]);
+        demo::parse_stored(&buf[..len])?
+    };
+    let logical = match codec {
+        demo::CODEC_NONE => len,
+        demo::CODEC_V2 => unpack_demo_body(len, &h)?,
+        _ => return None,
+    };
+    let buf = save::card_buf();
+    if !demo::validate_body(&h, &buf[HEADER_LEN..logical]) {
+        return None;
+    }
+    Some((h, logical))
+}
+
 /// Prune the JOB snapshot to visited chunks, assemble one contiguous demo
 /// file in BUF and seal its header/checksum. Recording ends on success.
 #[inline(never)]
@@ -541,6 +604,11 @@ pub(crate) fn assemble_recording() -> Option<usize> {
     if !demo::seal(buf, total) {
         return None;
     }
+    // Then try the compressed body. It is written into BUF's own tail (the
+    // file starts at 44 bytes and the largest demo is 32 KiB of a 112 KiB
+    // buffer) and proved by decoding into the idle JOB scratch, so a demo that
+    // saves card blocks can never be one that cannot replay.
+    let stored = pack_demo_body(total).unwrap_or(total);
     unsafe {
         STATE = IDLE;
         INPUT_CAP = 0;
@@ -552,7 +620,53 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         SIM_LEN = 0;
     }
     save::reset_demo_scratch();
-    Some(total)
+    Some(stored)
+}
+
+/// Compress the sealed file in `BUF[..total]` as a v3 body. Returns the stored
+/// length when that is strictly smaller and decodes back byte-identical;
+/// otherwise the caller keeps the verbatim file.
+#[inline(never)]
+#[optimize(size)]
+fn pack_demo_body(total: usize) -> Option<usize> {
+    let body = total.checked_sub(HEADER_LEN)?;
+    if body == 0 {
+        return None;
+    }
+    let buf = save::card_buf();
+    let cap = buf.len().checked_sub(total)?;
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(DEMO_TABLES) };
+    let (src_part, dst_part) = buf.split_at_mut(total);
+    let n = fastlz_v2::compress_v2_stream(
+        &src_part[HEADER_LEN..total],
+        &mut dst_part[..cap],
+        tables,
+    )?;
+    if n >= body {
+        return None;
+    }
+    // Prove the stream before trusting it. JOB is idle here (the snapshot was
+    // copied into BUF above and is only cleared at the end of this function),
+    // and it is larger than any demo body.
+    let scratch = save::demo_snapshot_scratch();
+    if scratch.len() < body {
+        return None;
+    }
+    let buf = save::card_buf();
+    let got = psx_mc::v2::decompress(&buf[total..total + n], &mut scratch[..body])?;
+    if got != body || scratch[..body] != buf[HEADER_LEN..total] {
+        return None;
+    }
+    buf.copy_within(total..total + n, HEADER_LEN);
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr.copy_from_slice(&buf[..HEADER_LEN]);
+    demo::set_body_codec(&mut hdr, demo::CODEC_V2);
+    buf[..HEADER_LEN].copy_from_slice(&hdr);
+    let stored = HEADER_LEN + n;
+    if !demo::seal(buf, stored) {
+        return None;
+    }
+    Some(stored)
 }
 
 // ---- Playback --------------------------------------------------------------
@@ -729,29 +843,42 @@ fn block_prompt(
             return Some(chosen as u8);
         }
         prev = pad;
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
-        crate::immediate_text(font, 28, "RECORD DEMO", white);
+        // The menu dialog, laid out as a short form: the chosen budget in
+        // large print, the card's numbers under it, the hints on top.
+        crate::wash_now();
+        crate::panel_frame_now(
+            font,
+            MENU_PANEL_X,
+            MENU_PANEL_Y,
+            MENU_PANEL_W,
+            120,
+            "RECORD DEMO",
+        );
+        let x = crate::hint_now(font, MENU_PANEL_X + 14, 26, "<>", PS_KEY, "SIZE");
+        let x = crate::hint_now(font, x, 26, "X", PS_CROSS, "START");
+        let _ = crate::hint_now(font, x, 26, "O", PS_CIRCLE, "BACK");
         let mut ln = 0usize;
-        crate::push_bytes(&mut buf, &mut ln, b"RECORDING SIZE: ");
+        crate::push_bytes(&mut buf, &mut ln, b"SIZE ");
         crate::push_i32(&mut buf, &mut ln, chosen as i32);
-        crate::push_bytes(&mut buf, &mut ln, b" BLOCKS (MAX ");
+        crate::push_bytes(&mut buf, &mut ln, b" OF ");
         crate::push_i32(&mut buf, &mut ln, max_blocks as i32);
-        crate::push_bytes(&mut buf, &mut ln, b")");
+        crate::push_bytes(&mut buf, &mut ln, b" BLOCKS");
         let line = unsafe { core::str::from_utf8_unchecked(&buf[..ln]) };
-        crate::immediate_text(font, 68, line, amber);
+        crate::text_centred_now(font, 50, line, MC_INK);
         let mut ln = 0usize;
-        crate::push_bytes(&mut buf, &mut ln, b"FREE ");
+        crate::push_bytes(&mut buf, &mut ln, b"CARD FREE ");
         crate::push_i32(&mut buf, &mut ln, free as i32);
-        crate::push_bytes(&mut buf, &mut ln, b"  SNAPSHOT ");
-        crate::push_i32(&mut buf, &mut ln, snapshot_len as i32);
-        crate::push_bytes(&mut buf, &mut ln, b"  INPUT ");
-        crate::push_i32(&mut buf, &mut ln, demo::input_cap(chosen, snapshot_len).unwrap_or(0) as i32);
+        crate::push_bytes(&mut buf, &mut ln, b" BLOCKS");
         let line = unsafe { core::str::from_utf8_unchecked(&buf[..ln]) };
-        crate::immediate_text(font, 88, line, grey);
-        crate::immediate_text(font, 210, "< >: SIZE   X: START   O: BACK", white);
+        crate::text_centred_now(font, 70, line, MC_INK);
+        let mut ln = 0usize;
+        crate::push_bytes(&mut buf, &mut ln, b"SNAPSHOT ");
+        crate::push_i32(&mut buf, &mut ln, snapshot_len as i32);
+        crate::push_bytes(&mut buf, &mut ln, b" B   INPUT ");
+        crate::push_i32(&mut buf, &mut ln, demo::input_cap(chosen, snapshot_len).unwrap_or(0) as i32);
+        crate::push_bytes(&mut buf, &mut ln, b" B");
+        let line = unsafe { core::str::from_utf8_unchecked(&buf[..ln]) };
+        crate::text_centred_now(font, 86, line, MC_INK);
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
@@ -790,6 +917,20 @@ pub(crate) fn start_recording_flow(
         return false;
     }
     let free = card.free;
+    // The snapshot packs the edit store. A store that does not fit the packed
+    // layout would be recorded without its edits, so refuse up front the way
+    // the save path does (after the same coalescing pass).
+    {
+        let edits = unsafe { &mut *core::ptr::addr_of_mut!(EDITS) };
+        // Only a store that does not fit is worth repacking; see
+        // `Edits::compact_for_card`.
+        edits.compact_for_card();
+        if !edits.card_representable() {
+            unsafe { OPT_MSG = "WORLD TOO LARGE FOR DEMO" };
+            sfx::blip();
+            return false;
+        }
+    }
     let snapshot_len = {
         let scratch = save::demo_snapshot_scratch();
         save::serialize_into(scratch, player, *day)
@@ -864,6 +1005,7 @@ fn save_recording_behind_screen(fb: &mut screen::Screen, font: &FontAtlas) -> sa
     }
     settle_gpu();
     loading::set_kind(loading::Kind::DemoSave);
+    loading::set_slow_save(save::slow_save());
     loop {
         loading::draw(
             font,
@@ -941,18 +1083,17 @@ fn rec_choice(kind: u8, fb: &mut screen::Screen, font: &FontAtlas) -> usize {
             }
         }
         prev = pad;
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, crate::screen_w() as u16, 240, 0x18, 0x14, 0x10);
-        crate::immediate_text(
+        crate::wash_now();
+        crate::panel_frame_now(
             font,
-            28,
+            MENU_PANEL_X,
+            MENU_PANEL_Y,
+            MENU_PANEL_W,
+            160,
             match kind { 0 => "STOP RECORDING?", 1 => "DEMO BUFFER FULL", _ => "RECORDING ACTIVE" },
-            white,
         );
         if kind == 2 {
-            crate::immediate_text(font, 56, "THE CARD ACTION NEEDS THE DEMO SPACE.", grey);
+            crate::text_centred_now(font, 48, "THE CARD ACTION NEEDS THE DEMO SPACE.", MC_INK);
         } else {
             let mut ln = 0usize;
             crate::push_bytes(&mut text, &mut ln, b"FRAMES ");
@@ -961,7 +1102,7 @@ fn rec_choice(kind: u8, fb: &mut screen::Screen, font: &FontAtlas) -> usize {
             crate::push_i32(&mut text, &mut ln, (sim_ticks() / 60) as i32);
             crate::push_bytes(&mut text, &mut ln, b"S");
             let line = unsafe { core::str::from_utf8_unchecked(&text[..ln]) };
-            crate::immediate_text(font, 48, line, grey);
+            crate::text_centred_now(font, 48, line, MC_INK);
             let mut ln = 0usize;
             crate::push_bytes(&mut text, &mut ln, b"INPUT ");
             crate::push_i32(&mut text, &mut ln, input_used() as i32);
@@ -969,24 +1110,24 @@ fn rec_choice(kind: u8, fb: &mut screen::Screen, font: &FontAtlas) -> usize {
             crate::push_i32(&mut text, &mut ln, input_cap() as i32);
             crate::push_bytes(&mut text, &mut ln, b" BYTES");
             let line = unsafe { core::str::from_utf8_unchecked(&text[..ln]) };
-            crate::immediate_text(font, 60, line, grey);
+            crate::text_centred_now(font, 62, line, MC_INK);
             if !disc_ok && msg.is_empty() {
                 msg = "GAME DISC REMOVED";
             }
         }
         if !msg.is_empty() {
-            crate::immediate_text(font, 84, msg, amber);
+            crate::text_centred_now(font, 80, msg, WARN_INK);
         }
         let mut i = 0;
         while i < rows {
-            let y = 112 + i as i16 * 22;
-            if i == sel {
-                rect_now(54, y - 3, 212, 14, 0x40, 0x70, 0xE0);
-            }
-            crate::immediate_text(font, y, labels[i], if i == sel { white } else { grey });
+            let y = 86 + i as i16 * 16;
+            crate::row_button_now(y, i == sel);
+            let color = if i == sel { crate::MC_LABEL_SEL } else { crate::MC_LABEL };
+            crate::text_now(font, crate::MENU_TEXT_X, y + 3, labels[i], color);
             i += 1;
         }
-        crate::immediate_text(font, 208, "UP/DOWN: SELECT   X: CHOOSE   O: BACK", white);
+        let x = crate::hint_now(font, MENU_PANEL_X + 14, 140, "X", PS_CROSS, "CHOOSE");
+        let _ = crate::hint_now(font, x, 140, "O", PS_CIRCLE, "BACK");
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
@@ -1198,8 +1339,7 @@ fn finish_demo_load(
     fb: &mut screen::Screen,
     font: &FontAtlas,
 ) -> Result<(), LoadFailure> {
-    let buf = save::card_buf();
-    let Some(h) = demo::parse_file(&buf[..len]) else {
+    let Some((h, len)) = read_demo_header(len) else {
         return Err(LoadFailure::BadDemo);
     };
     if let Some(slot) = expected_slot {
@@ -1207,6 +1347,7 @@ fn finish_demo_load(
             return Err(LoadFailure::BadDemo);
         }
     }
+    let buf = save::card_buf();
     let snap_at = HEADER_LEN + h.input_len as usize + h.sim_len as usize + h.audio_len as usize;
     let snap_end = snap_at + h.snapshot_len as usize;
     if snap_end != len || !save::payload_valid(&buf[snap_at..snap_end]) {

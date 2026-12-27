@@ -97,6 +97,20 @@ thickness runs into ribbons, and the save/load compaction pass recognises
 existing box strips as ribbons. v1-v23 saves still load; old v23 readers reject
 v24 at the version field. `CARD_MAX` does not grow.
 
+## v27 card squeeze (`wip/mega-edits`)
+
+The `wip/mega-edits` branch raises the RAM store to `CAP = 20,000` records and
+`CHUNKS = 2,560`, and rewrites the packed card section (VOXS v27) so a full
+store fits one 14-block card file beside the settings file. The section is
+self-describing (`0xFFFF` marker word, then the header count) and uses 5-byte
+chunk headers: dim 2 bits, chunk x/z biased by 1,024 in 11 bits each, count 15
+bits with the protected flag on top (so edits are limited to ±1,024 chunks).
+Records are single cells 3 B, x-runs 4 B, chunk-local boxes 5 B, world boxes
+5 B when extents are <= 63 and height <= 15 (tag, full block byte, 6+6+4 bits),
+and a 7 B extended form (`0xFF` marker + u32 carrying block and shape) for
+oversized boxes, lines and ribbons. `CARD_MAX` is `4 + 1,280*5 + 20,000*5 =
+106,404 B`; v24..=v26 sections still load. See `docs/MEGA-EDITS.md`.
+
 ## RAM and rendering trade-off
 
 The 8-byte world-box table costs about 10 KB more RAM than the 5-byte

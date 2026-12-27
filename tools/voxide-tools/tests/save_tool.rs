@@ -234,12 +234,14 @@ fn inspector_and_vacuum_handle_v25_slot_saves() {
     assert!(!vrep[0].kept_stored);
     assert!(vrep[0].after_records < vrep[0].before_records);
     let new_payload = read_payload(&out, WORLD);
-    assert_eq!(&new_payload[..6], &payload[..6]);
+    assert_eq!(&new_payload[..4], &payload[..4]);
     assert_eq!(&new_payload[HDR..HDR + 116], &payload[HDR..HDR + 116]);
-    assert_eq!(validate_payload(&new_payload).unwrap().0, 25);
+    // Vacuum repacks the section into the v28 form and names the file v28;
+    // v25 and v26 share its payload layout, so only the version word moves.
+    assert_eq!(validate_payload(&new_payload).unwrap().0, 28);
     let reports2 = inspect_card(&out, None).unwrap();
     let st2 = reports2[0].edits.as_ref().unwrap();
-    assert_eq!(st2.version, 25);
+    assert_eq!(st2.version, 28);
     assert_eq!(st2.records, vrep[0].after_records);
 }
 
@@ -257,5 +259,115 @@ fn inspector_and_vacuum_handle_v26_sloped_rail_saves() {
     let (out, vrep) = vacuum_card(&image, None).unwrap();
     assert_eq!(vrep.len(), 1);
     let new_payload = read_payload(&out, WORLD);
-    assert_eq!(validate_payload(&new_payload).unwrap().0, 26);
+    assert_eq!(validate_payload(&new_payload).unwrap().0, 28);
+}
+
+fn idx(lx: u16, y: u16, lz: u16) -> u16 {
+    (y << 8) | (lz << 4) | lx
+}
+
+/// A v27 packed section by hand: the marker v28 replaced, one chunk with a
+/// single cell, a four-cell x-run and a 4x3x4 local box, all below y 64 so the
+/// forms are byte-identical in v27 and v28.
+fn v27_section() -> (Vec<u8>, usize) {
+    let mut s = Vec::new();
+    s.extend_from_slice(&0xFFFFu16.to_le_bytes()); // v27 marker
+    s.extend_from_slice(&1u16.to_le_bytes()); // one chunk header
+    // Chunk (0, 0), dimension 0, 3 records. x/z are stored biased by 1024:
+    // ux = 1024 splits into b0/b1, uz = 1024 into b1/b2.
+    s.extend_from_slice(&[0x00, 0x10, 0x80]);
+    s.extend_from_slice(&3u16.to_le_bytes());
+    let records = [
+        (idx(2, 5, 3), 3u8, Vec::new()),
+        (idx(1, 9, 4) | 0x8000, 5u8, vec![3]),
+        (
+            idx(0, 0, 0) | 0x4000,
+            7u8,
+            idx(3, 2, 3).to_le_bytes().to_vec(),
+        ),
+    ];
+    for (tag, blk, tail) in records {
+        s.extend_from_slice(&tag.to_le_bytes());
+        s.push(blk);
+        s.extend_from_slice(&tail);
+    }
+    (s, 3)
+}
+
+#[test]
+fn convert_rewrites_v27_sections_to_v28() {
+    let (section, records) = v27_section();
+    let mut payload = payload_with_edits(&section, records, 0, [0; 6]);
+    payload[4..6].copy_from_slice(&27u16.to_le_bytes());
+    let image = card_with(&[(WORLD, payload)]);
+    let (out, reports) = voxide_tools::save::convert_card(&image, None).unwrap();
+    assert_eq!(reports.len(), 1);
+    assert!(!reports[0].kept_stored);
+    assert_eq!(reports[0].cells, 1 + 4 + 4 * 3 * 4);
+    let new_payload = read_payload(&out, WORLD);
+    assert_eq!(validate_payload(&new_payload).unwrap().0, 28);
+    assert_eq!(&new_payload[HDR..HDR + 2], &[0xFE, 0xFF]);
+    let n = Edits::validate_packed(&new_payload[HDR..]).unwrap();
+    let mut back = Box::new(Edits::new());
+    assert_eq!(back.read_packed_direct(&new_payload[HDR..HDR + n], |b| b), Some(n));
+    let mut got = std::collections::HashMap::new();
+    back.for_each(|d, x, y, z, b| {
+        got.insert((d, x, y, z), b);
+    });
+    assert_eq!(got.len(), 1 + 4 + 4 * 3 * 4);
+    assert_eq!(got.get(&(0, 2, 5, 3)), Some(&3));
+    assert_eq!(got.get(&(0, 4, 9, 4)), Some(&5));
+    assert_eq!(got.get(&(0, 3, 2, 3)), Some(&7));
+    // A card that is already v28 is left untouched and reported as such.
+    let (again, none) = voxide_tools::save::convert_card(&out, None).unwrap();
+    assert!(none.is_empty());
+    assert_eq!(again, out);
+}
+
+#[test]
+fn vacuum_round_trips_cells_above_y_63() {
+    let mut e = Box::new(Edits::new());
+    // A tall box crossing the y=64 line and a chunk border, a run and a lone
+    // cell high up, and a vertical line at the top of the world.
+    assert!(e.record_box(0, 5, 60, 5, 30, 110, 25, 16));
+    assert!(e.record_box(0, -3, 100, 2, 4, 127, 9, 3));
+    assert!(e.record(0, 8, 70, 4, 3));
+    for y in 90..100 {
+        assert!(e.record(0, 40, y, 40, 4));
+    }
+    assert!(e.record(0, 100, 120, 100, 1));
+    let mut edits = vec![0u8; voxide_tools::edits::CARD_MAX];
+    let n = e.write_packed(&mut edits);
+    edits.truncate(n);
+    assert_eq!(&edits[..2], &[0xFE, 0xFF], "writer emits the v28 marker");
+    let mut cells = 0usize;
+    e.for_each(|_, _, _, _, _| cells += 1);
+    let payload = payload_with_edits(&edits, e.len(), 0, [0; 6]);
+    let mut payload = payload;
+    payload[4..6].copy_from_slice(&28u16.to_le_bytes());
+    let image = card_with(&[(WORLD, payload)]);
+    let reports = inspect_card(&image, None).unwrap();
+    let st = reports[0].edits.as_ref().unwrap();
+    assert_eq!(st.cells as usize, cells);
+    assert_eq!(st.version, 28);
+    let (out, vrep) = vacuum_card(&image, None).unwrap();
+    assert_eq!(vrep.len(), 1);
+    assert_eq!(vrep[0].cells as usize, cells);
+    let new_payload = read_payload(&out, WORLD);
+    assert_eq!(validate_payload(&new_payload).unwrap().0, 28);
+    let n = Edits::validate_packed(&new_payload[HDR..]).unwrap();
+    let mut back = Box::new(Edits::new());
+    assert_eq!(back.read_packed_direct(&new_payload[HDR..HDR + n], |b| b), Some(n));
+    let mut got = std::collections::HashMap::new();
+    back.for_each(|d, x, y, z, b| {
+        got.insert((d, x, y, z), b);
+    });
+    let mut want = std::collections::HashMap::new();
+    e.for_each(|d, x, y, z, b| {
+        want.insert((d, x, y, z), b);
+    });
+    assert_eq!(got, want);
+    assert_eq!(got.get(&(0, 30, 110, 25)), Some(&16));
+    assert_eq!(got.get(&(0, 40, 99, 40)), Some(&4));
+    assert_eq!(got.get(&(0, 100, 120, 100)), Some(&1));
 }

@@ -1,8 +1,9 @@
 //! Column run-length block store.
 //!
 //! Every resident chunk keeps its blocks as runs down each of its 256 columns:
-//! (block, length) byte pairs from y = 63 downwards, the lengths of a column
-//! summing to 64. Terrain is a few long runs per column (air, grass, dirt,
+//! (block, length) byte pairs from y = 127 downwards, the lengths of a column
+//! summing to 128 (a run length fits one byte). Terrain is a few long runs per
+//! column (air, grass, dirt,
 //! stone, the odd cave or ore), so a chunk averages ~3.4 KB here against
 //! 14,337 bytes 7-bit packed, and a read near the surface -- collision, the
 //! pick ray, mobs -- finds its run within the first few pairs.
@@ -143,17 +144,19 @@ pub(super) fn rset(s: usize, i: usize, b: u8) {
 /// (bit y is height y): one unpack and one repack for the whole column, where
 /// `rset` per cell costs an unpack, a repack and a shift of the chunk's
 /// data each. True if anything changed.
-// psx-numeric-allow-next-line: 64-row mesher bit set; Mask64 has no variable shift
-pub(super) fn rset_mask(s: usize, col: usize, ymask: u64, b: u8) -> bool {
+/// `mask` bit k is height `y0 + k`, which need not lie in the column: bits
+/// outside it are skipped. Callers pass a blast cube's y span, so this is a
+/// 32-bit mask and an offset rather than a 128-bit set.
+pub(super) fn rset_mask(s: usize, col: usize, y0: i32, mask: u32, b: u8) -> bool {
     let mut c = [0u8; CHU];
     col_unpack(s, col, &mut c);
     let mut changed = false;
-    let mut m = ymask;
+    let mut m = mask;
     while m != 0 {
-        let y = m.trailing_zeros() as usize;
+        let y = y0 + m.trailing_zeros() as i32;
         m &= m - 1;
-        if y < CHU && c[y] != b {
-            c[y] = b;
+        if y >= 0 && (y as usize) < CHU && c[y as usize] != b {
+            c[y as usize] = b;
             changed = true;
         }
     }
@@ -322,9 +325,9 @@ fn reverse(mut a: usize, mut b: usize) {
 }
 
 /// Run starts of each generator column, bit y (word y / 32) set when cell y
-/// differs from the cell above it; y = 63 always starts a run. Built once per
+/// differs from the cell above it; y = 127 always starts a run. Built once per
 /// chunk by gen_bounds, then read by every pack batch of that chunk.
-static mut GEN_BOUND: [[u32; 2]; CWU * CWU] = [[0; 2]; CWU * CWU];
+static mut GEN_BOUND: [[u32; 4]; CWU * CWU] = [[0; 4]; CWU * CWU];
 
 /// Fill GEN_BOUND from GEN_SCRATCH and return the chunk's total run count.
 /// Compares whole layers a word (four columns) at a time: run boundaries are
@@ -334,7 +337,7 @@ fn gen_bounds() -> usize {
     unsafe {
         let mut col = 0;
         while col < CWU * CWU {
-            GEN_BOUND[col] = [0, 1 << 31];
+            GEN_BOUND[col] = [0, 0, 0, 1 << 31];
             col += 1;
         }
         let mut runs = CWU * CWU;
@@ -387,7 +390,10 @@ pub(super) fn pack_cols(s: usize, c0: usize, c1: usize) -> bool {
             let mut starts = [0u8; CHU];
             let mut n = 0;
             let mut half = 0;
-            while half < 2 {
+            // Four words: a 128-tall column's run starts can sit anywhere, so
+            // walking only the first two would drop every boundary above y 63
+            // and decode the column past its end.
+            while half < 4 {
                 let mut m = GEN_BOUND[col][half];
                 while m != 0 {
                     starts[n] = (32 * half + m.trailing_zeros() as usize) as u8;
@@ -413,7 +419,7 @@ pub(super) fn pack_cols(s: usize, c0: usize, c1: usize) -> bool {
 }
 
 /// Blocks `y0..y0 + out.len()` of column `col` of resident slot `s`, one run
-/// walk for the whole span; cells outside 0..64 read AIR, as `get` answers.
+/// walk for the whole span; cells outside 0..128 read AIR, as `get` answers.
 pub(super) fn col_span(s: usize, col: usize, y0: i32, out: &mut [u8]) {
     unsafe {
         out.fill(AIR);
@@ -435,7 +441,7 @@ pub(super) fn col_span(s: usize, col: usize, y0: i32, out: &mut [u8]) {
 }
 
 /// The cells `y0..y1` (at most 32 of them) of column `col` of resident slot `s` that let light
-/// pass, bit `y - y0`; cells outside 0..64 do not. One run walk, a run at a time.
+/// pass, bit `y - y0`; cells outside 0..128 do not. One run walk, a run at a time.
 pub(super) fn col_open(s: usize, col: usize, y0: i32, y1: i32) -> u32 {
     unsafe {
         let mut mask = 0u32;
@@ -472,15 +478,15 @@ pub(super) fn decode_cols<const FULL: bool>(s: usize, c0: usize, c1: usize, top:
         while col < c1 {
             let mut o = region + COL_OFF[s][col] as usize;
             let mut y1 = CHU;
-            let mut mesh = Mask64::EMPTY;
-            let mut see = Mask64::EMPTY;
+            let mut mesh = Mask128::EMPTY;
+            let mut see = Mask128::EMPTY;
             let mut sky = false;
             while y1 > 0 {
                 let b = BLK[o];
                 let n = BLK[o + 1] as usize;
                 o += 2;
                 let y0 = y1 - n;
-                let bits = Mask64::range(y0, y1);
+                let bits = Mask128::range(y0, y1);
                 let mut i = y0 * CWU * CWU + col;
                 let mut k = 0;
                 while k < n {
@@ -559,8 +565,8 @@ pub(super) fn decode_cols<const FULL: bool>(s: usize, c0: usize, c1: usize, top:
                             {
                                 MESH_PLANTS[MESH_NPLANT] = lx as u32
                                     | ((ly as u32) << 4)
-                                    | ((lz as u32) << 10)
-                                    | ((b as u32) << 14);
+                                    | ((lz as u32) << 11)
+                                    | ((b as u32) << 15);
                                 MESH_NPLANT += 1;
                             }
                         }
@@ -624,7 +630,7 @@ fn self_test() {
         let short0 = BLK_SHORT;
         let mut bad = 0u32;
         // Stripe 12 columns in the first loaded slot: a column of
-        // alternating blocks is 64 runs, 128 bytes, so each chunk grows ~1.4 KB.
+        // alternating blocks is 128 runs, 256 bytes, so each chunk grows ~3 KB.
         let mut saved = [[0u8; CHU]; 12];
         let mut done = 0;
         let mut s = 0;

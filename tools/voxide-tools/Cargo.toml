@@ -6,7 +6,7 @@ publish     = false
 description = "VoXide dev tools: asset converters, renderer benchmark tapes, profile report, save inspector/vacuum."
 
 [dependencies]
-psx-mc = { path = "../../.psoxide/sdk/crates/psx-mc", default-features = false }
+psx-mc = { path = "../../.psoxide/sdk/crates/psx-mc", default-features = false, features = ["compress"] }
 
 [lints.rust]
 missing_docs = "warn"

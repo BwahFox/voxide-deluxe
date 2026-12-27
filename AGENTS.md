@@ -20,6 +20,9 @@ changes, then read the document that owns the area you are changing.
 - **`AUDIT.md`** — Java-parity tuning rules and deliberate PS1 deviations.
 - **`docs/1.0-ROADMAP.md`** — 1.0 scope, Alpha 1.1.2_01 target, polish and
   release checklist.
+- **`docs/1.2-ROADMAP.md`** — open 1.2 wishlist (128-tall world, VOXS v28,
+  title skybox at a random time of day, menu consistency). 1.2 is not released
+  until that list is done or dropped.
 - **`docs/SLOT-INVENTORY.md`** — proposed Minecraft-style slot inventory and
   VOXS v25 migration plan.
 - **`docs/PC-PARITY.md`** — true-port architecture and PC/PS1 parity matrix.
@@ -71,9 +74,11 @@ changes, then read the document that owns the area you are changing.
      release is done.** Do not name a v26 for big changes while v25 is still
      in development; fold them into v25 and bump the format only after the
      stable release freezes v25.
-   - World files: `BESLES-00000VOXIDE01..99`, title `VOXIDE DELUXE`.
-     Settings file: `BESLES-00000VOXSET1`, title `Voxide Deluxe`. Card image:
-     raw 128 KiB `.mcd`/`.mcr` using the standard PS1 filesystem.
+   - World files: `BESLES-00000VOXIDE01..99`, card title = the world's own name
+     plus its two-digit file number (`save::world_title`), so the BIOS manager
+     lists worlds by name. Settings file: `BESLES-00000VOXSET1`, title
+     `VoXide Settings`. Card image: raw 128 KiB `.mcd`/`.mcr` using the standard
+     PS1 filesystem.
    - Shared saves/inventory must not use independently deletable card files
      (the BIOS may delete one and corrupt a linked world). The old
      shared-inventory prototype is parked on `wip/shared-inventory` and is not
@@ -182,16 +187,18 @@ from a card save or CD demo for automation/AI experiments.
 - `main.rs` — game loop, screens/menus, input, simulation orchestration, render
   orchestration, HUD, save/load UI, tutorial, cheats. Large; prefer adding
   focused modules over growing it.
-- `world.rs` + `world/rle.rs` + `world/torchlight.rs` — streaming 16x16x64
+- `world.rs` + `world/rle.rs` + `world/torchlight.rs` — streaming 16x16x128
   chunks, terrain generator, meshing/render pools, edits, fluids, fire,
   blast/TNT queues, dimension transitions, lighting hooks, chunk reset.
 - `edits.rs` — world-coordinate edit store (4,096 disjoint axis-aligned boxes,
   straight diagonal lines and thickness-2..16 diagonal ribbons across 256 home
-  chunks, 8 B records, up to 128 cells per horizontal axis; overwrite/split,
-  cross-chunk clear/sync clipping and base-match sync; packed card format with
-  chunk protection bit, save v24).
-- `save.rs` — PS1 memory-card files, VOXS v24 serialization, exact block
-  preflight, settings save, in-place updates.
+  chunks, 8 B records plus a 7-bit kind stream, up to 128 cells per horizontal
+  axis; overwrite/split, cross-chunk clear/sync clipping and base-match sync;
+  packed card format with chunk protection bit, save v28). `wip/mega-edits`
+  raises the store to 20,000 records across 2,560 chunks and widens the packed
+  format (v28) to the 128-tall y range.
+- `save.rs` — PS1 memory-card files, VOXS serialization (v28; reads v26/v25),
+  exact block preflight, settings save, in-place updates.
 - `mob.rs` — passive/hostile mobs, wolves, spawning, AI, combat, drops,
   dimensions.
 - `redstone.rs`, `tnt.rs`, `blast.rs`, `flame.rs`, `firelab.rs` — redstone
@@ -259,7 +266,7 @@ scaling/input mapping, and the separate map editor/CLI tools.
 ### Shared simulation conventions
 
 - Coordinates: block cell = 64 world units (`BLOCK`); player eye height 104;
-  chunks are 16x16 wide and 64 tall; world columns stream in a radius around
+  chunks are 16x16 wide and 128 tall; world columns stream in a radius around
   the player. Negative division uses floor division (`floor_div`).
 - Simulation runs at 60 Hz (`tick_world`); Java game ticks are converted with
   `units::java_ticks(n)` (20 -> 60). Day length is `DAY_LEN = 24,000` game
@@ -330,6 +337,12 @@ scaling/input mapping, and the separate map editor/CLI tools.
 - Both demo recording and all demo playback (card, CD and title attract)
   require the game disc inserted; removing it ends playback with the reinsert
   warning. `assets/layouts/LAYOUT*.DAT` are normal non-licensed assets.
+- DEMO7 (Greenvale) still embeds a VOXS v24 snapshot. `save::demo_snapshot`
+  reads v24 only while a demo is loading, which keeps the pre-v25 inventory
+  path (`legacy`, `hand::decide`, the old tabbed inventory screen) linked:
+  **13,440 B** of code. Only data overlays come off the disc (LAYOUT<n>.DAT);
+  there is no code-overlay loader, so this cannot be moved to the disc. Leave
+  it alone unless DEMO7 is retired -- then the 13 KB comes back.
 
 ### Save-format changes
 

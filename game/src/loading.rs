@@ -309,6 +309,16 @@ fn draw_bar(x: i16, y: i16, filled: i16) {
     }
 }
 
+/// The save under way is big enough that the card write may take minutes.
+/// `present_saving` sets it from the staged payload before the first frame.
+static mut SLOW_SAVE: bool = false;
+
+/// Whether the saving screen should warn that this write is a long one.
+#[optimize(size)]
+pub fn set_slow_save(slow: bool) {
+    unsafe { SLOW_SAVE = slow };
+}
+
 /// Text with the one-pixel dark drop shadow the game's menus use, centred on
 /// the screen.
 #[optimize(size)]
@@ -412,17 +422,31 @@ pub fn draw(
     let done = done.min(total);
     let kind = unsafe { KIND };
     let card = card_lines(kind);
+    let slow = unsafe { SLOW_SAVE }
+        && matches!(kind, Kind::Save | Kind::DemoSave);
     if let Some((head1, head2, warn1, warn2)) = card {
         centred(font, 133, head1, (0xF0, 0xF0, 0xF0));
         centred(font, 143, head2, (0xF0, 0xF0, 0xF0));
         centred(font, 153, warn1, (0xD0, 0xD0, 0xD0));
         centred(font, 163, warn2, (0xD0, 0xD0, 0xD0));
+        if slow {
+            // A 14-block world is ~900 card frames of 128 B, each with the
+            // commit wait; say so rather than let it look hung.
+            centred(font, 175, "Large world: saving may", (0xE8, 0xB8, 0x48));
+            centred(font, 185, "take a minute or more.", (0xE8, 0xB8, 0x48));
+        }
     } else {
         centred(font, 132, title(kind), (0x80, 0x80, 0x80));
         centred(font, 146, stage_line(stage), (0x5A, 0x5A, 0x5A));
     }
     let x = SCREEN_W / 2 - BAR_W / 2;
-    let bar_y = if card.is_some() { 182 } else { 164 };
+    let bar_y = if slow {
+        198
+    } else if card.is_some() {
+        182
+    } else {
+        164
+    };
     draw_bar(x, bar_y, (done * BAR_W as usize / total) as i16);
     release_window();
 }

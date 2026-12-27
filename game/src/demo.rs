@@ -11,7 +11,18 @@ pub const HEADER_LEN: usize = 44;
 /// Magic at the start of every demo file.
 pub const MAGIC: [u8; 4] = *b"VXDM";
 /// Current demo format version.
-pub const VERSION: u16 = 2;
+///
+/// v3 adds a body codec byte at offset 43. A v3 file may store its body
+/// (input stream, sim ticks, jukebox table, snapshot) compressed; the logical
+/// lengths in the header describe the decompressed body, so every consumer
+/// works on it exactly as before. v2 files (no codec byte, always verbatim)
+/// stay readable.
+pub const VERSION: u16 = 3;
+/// Body codec byte: the body is stored verbatim (v2 behaviour).
+pub const CODEC_NONE: u8 = 0;
+/// Body codec byte: the whole body is one v2 LZSS+Huffman stream (the game's
+/// `fastlz_v2` encoder, the same bitstream `psx_mc` decodes).
+pub const CODEC_V2: u8 = 1;
 /// Header flag: the 7-byte jukebox command table is non-empty.
 pub const FLAG_AUDIO: u16 = 1;
 /// Header flag: the demo starts with GOD MODE enabled.
@@ -54,6 +65,9 @@ pub const AUDIO_CAP: usize = 256;
 pub const AUDIO_REC: usize = 7;
 /// Largest single-file budget the PS1 build offers.
 pub const MAX_BLOCKS: usize = 4;
+/// Largest body a demo file may describe, compressed or not (the file budget
+/// of [`MAX_BLOCKS`] less the header).
+pub const MAX_BODY: usize = MAX_BLOCKS * 8192;
 /// Minimal input budget reserved while choosing a block allocation.
 pub const MIN_INPUT: usize = 64;
 /// World display-name bytes in the header.
@@ -178,7 +192,14 @@ pub fn parse_header(buf: &[u8]) -> Option<Header> {
     if buf.len() < HEADER_LEN || buf[..4] != MAGIC {
         return None;
     }
-    if get_u16(buf, 4) != VERSION {
+    // v2 files are still readable: they have the same 44-byte header with the
+    // last byte unused (zero), which is exactly `CODEC_NONE`.
+    let version = get_u16(buf, 4);
+    if !(2..=VERSION).contains(&version) {
+        return None;
+    }
+    // A v2 header has no codec byte at all, so it can only mean "verbatim".
+    if version == 2 && buf[43] != CODEC_NONE {
         return None;
     }
     let flags = get_u16(buf, 6);
@@ -201,7 +222,7 @@ pub fn parse_header(buf: &[u8]) -> Option<Header> {
     let sim_len = get_u16(buf, 40);
     if slot as usize >= MAX_SLOTS
         || layout >= MAX_LAYOUT_ID
-        || buf[43] != 0
+        || buf[43] > CODEC_V2
         || !(25..=200).contains(&look_speed_x)
         || !(25..=200).contains(&look_speed_y)
         || profile_flags & !PROFILE_FLAGS_KNOWN != 0
@@ -237,10 +258,35 @@ pub fn parse_header(buf: &[u8]) -> Option<Header> {
         layout,
     };
     let total = h.file_len()?;
-    if total > buf.len() {
+    if buf[43] == CODEC_NONE {
+        if total > buf.len() {
+            return None;
+        }
+    } else if total > MAX_BODY + HEADER_LEN {
+        // A compressed body still has to describe a file the format allows:
+        // the decompressed form can never be larger than the verbatim budget.
         return None;
     }
     Some(h)
+}
+
+/// The body codec byte of a file (0 for a v2 file, which has none).
+#[inline(always)]
+pub fn body_codec(buf: &[u8]) -> u8 {
+    if buf.len() > 43 {
+        buf[43]
+    } else {
+        CODEC_NONE
+    }
+}
+
+/// Logical (decompressed) body length the header describes.
+#[inline]
+pub fn body_len(h: &Header) -> Option<usize> {
+    (h.input_len as usize)
+        .checked_add(h.sim_len as usize)?
+        .checked_add(h.audio_len as usize)?
+        .checked_add(h.snapshot_len as usize)
 }
 
 /// Serialize a header into `HEADER_LEN` bytes. The checksum field is written
@@ -286,7 +332,7 @@ pub fn seal(buf: &mut [u8], len: usize) -> bool {
 #[inline(never)]
 #[optimize(size)]
 pub fn patch_slot(buf: &mut [u8], slot: u8) -> bool {
-    if slot as usize >= MAX_SLOTS || parse_header(buf).is_none() {
+    if slot as usize >= MAX_SLOTS || parse_stored(buf).is_none() {
         return false;
     }
     let len = buf.len();
@@ -294,18 +340,95 @@ pub fn patch_slot(buf: &mut [u8], slot: u8) -> bool {
     seal(buf, len)
 }
 
-/// Validate a complete demo file: header, exact length, checksum, event and
-/// sim-tick streams, audio table and snapshot length. Does not parse the VOXS
-/// snapshot itself (the save loader does that).
+/// Patch the demo's display name and recompute the checksum. The name is
+/// space-padded to the header field; renaming never changes the file length, so
+/// the block allocation on the card is untouched.
+#[inline(never)]
+#[optimize(size)]
+pub fn patch_name(buf: &mut [u8], name: &[u8; NAME_BYTES]) -> bool {
+    if parse_stored(buf).is_none() {
+        return false;
+    }
+    let len = buf.len();
+    buf[28..36].copy_from_slice(name);
+    seal(buf, len)
+}
+
+/// Set the body codec byte in a header block, before sealing it.
+#[inline(always)]
+pub fn set_body_codec(hdr: &mut [u8; HEADER_LEN], codec: u8) {
+    hdr[43] = codec;
+}
+
+/// A rename field for the on-screen keyboard: printable ASCII only,
+/// right-padded with spaces.
+pub fn name_field(text: &[u8]) -> [u8; NAME_BYTES] {
+    let mut out = [b' '; NAME_BYTES];
+    let mut n = 0;
+    for &c in text {
+        if n == NAME_BYTES {
+            break;
+        }
+        if (0x20..=0x7E).contains(&c) {
+            out[n] = c;
+            n += 1;
+        }
+    }
+    out
+}
+
+/// Validate what is stored on the card: the header, the stored length and the
+/// checksum over the stored bytes. A verbatim file is additionally checked
+/// against its logical length. The streams are validated by [`validate_body`]
+/// once the body is uncompressed.
+#[inline(never)]
+#[optimize(size)]
+pub fn parse_stored(buf: &[u8]) -> Option<Header> {
+    let h = parse_header(buf)?;
+    let total = h.file_len()?;
+    let codec = body_codec(buf);
+    if codec == CODEC_NONE && total != buf.len() {
+        return None;
+    }
+    if codec != CODEC_NONE && (buf.len() <= HEADER_LEN || total < HEADER_LEN) {
+        return None;
+    }
+    if checksum(&buf[..HEADER_LEN], &buf[HEADER_LEN..]) != h.checksum {
+        return None;
+    }
+    Some(h)
+}
+
+/// Validate a complete, uncompressed demo file: header, exact length, checksum,
+/// event and sim-tick streams, audio table and snapshot length. Does not parse
+/// the VOXS snapshot itself (the save loader does that).
 #[inline(never)]
 #[optimize(size)]
 pub fn parse_file(buf: &[u8]) -> Option<Header> {
-    let h = parse_header(buf)?;
-    let total = h.file_len()?;
-    if total != buf.len() {
+    let h = parse_stored(buf)?;
+    if body_codec(buf) != CODEC_NONE {
         return None;
     }
     let body = &buf[HEADER_LEN..];
+    if !validate_body(&h, body) {
+        return None;
+    }
+    Some(h)
+}
+
+/// Validate the streams of an uncompressed body against its header: the event
+/// and sim-tick streams decode to the recorded frame and tick counts, and the
+/// jukebox table is well formed and fits the frames. `body` must hold at least
+/// the header's logical length.
+#[inline(never)]
+#[optimize(size)]
+pub fn validate_body(h: &Header, body: &[u8]) -> bool {
+    let Some(want) = body_len(h) else {
+        return false;
+    };
+    if body.len() < want {
+        return false;
+    }
     let input_end = h.input_len as usize;
     let sim_end = input_end + h.sim_len as usize;
     let audio_end = sim_end + h.audio_len as usize;
@@ -319,15 +442,9 @@ pub fn parse_file(buf: &[u8]) -> Option<Header> {
         h.sim_ticks,
         h.profile_flags & PROFILE_RAW_AXES != 0,
     ) {
-        return None;
+        return false;
     }
-    if !validate_audio(audio, h.frame_count) {
-        return None;
-    }
-    if checksum(&buf[..HEADER_LEN], body) != h.checksum {
-        return None;
-    }
-    Some(h)
+    validate_audio(audio, h.frame_count)
 }
 
 // ---- Input stream codec ----------------------------------------------------

@@ -9,6 +9,7 @@ pub mod edits;
 #[allow(missing_docs)]
 #[path = "../../../game/src/demo.rs"]
 pub mod demo;
+pub mod demo_pack;
 #[allow(missing_docs)]
 #[path = "../../../game/src/layoutfile.rs"]
 pub mod layoutfile;

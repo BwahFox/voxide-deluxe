@@ -85,6 +85,15 @@ mod sfxdata;
 mod shape;
 mod slack;
 mod sign;
+/// The v1 long-match finder (its tokenizer is the v2 encoder's) and the v2
+/// entropy coder, shared by the demo encoder and the world save. The decoder
+/// lives in the card crate (`psx_mc::v2`), so playback, the demo list and a
+/// world load all decode through one implementation; the unused halves here
+/// are dead-stripped.
+#[allow(dead_code)]
+mod fastlz;
+#[allow(dead_code)]
+mod fastlz_v2;
 mod sleep;
 mod telemetry;
 mod tex;
@@ -226,7 +235,7 @@ fn sync_screen_mode() {
 // cut, the fog ramp and the meshed ring (world::RENDER_R) together.
 const DRAW_BLOCKS: i32 = match option_env!("VOXIDE_DRAW_BLOCKS") {
     Some(s) => parse_const_i32(s),
-    None => 20,
+    None => 16,
 };
 const _: () = assert!(
     DRAW_BLOCKS >= 8 && DRAW_BLOCKS <= 32,
@@ -1084,7 +1093,7 @@ static mut RESPAWN_BX: i32 = SPAWN_BX;
 static mut RESPAWN_BZ: i32 = SPAWN_BZ;
 
 const OT_LEN: usize = 1024;
-const MAX_QUADS: usize = 1536;
+const MAX_QUADS: usize = 512;
 const RECIP_LEN: usize = (FAR_Z + 1) as usize; // 1/z table for the perspective divide
                                                // Profiling toggles (ship = all false; const-folded, zero runtime cost). Flip one
                                                // to true and read `cmd_log fills=N` from `make smoke` as a CPU dynamometer:
@@ -1092,7 +1101,7 @@ const RECIP_LEN: usize = (FAR_Z + 1) as usize; // 1/z table for the perspective 
                                                // only moves in 60/N steps and hides real gains.
 const PROFILE_SKIP_WORLD: bool = false; // skip world face render (isolate world cost)
 const PROFILE_SKIP_SUBMIT: bool = false; // build OT but skip GPU draw (isolate fill cost)
-const PROFILE_SKIP_TITLE: bool = false; // TEMP: bypass the title screen for headless in-game captures
+const PROFILE_SKIP_TITLE: bool = false; // skip the title screen (capture harnesses only)
 const FORCE_TIME: i32 = -1;
 const SHOW_FPS: bool = false;
 const VISTA_VIEW: bool = false;
@@ -1109,6 +1118,11 @@ const PLACE_TEST: bool = false;
 // TEMP capture knob: grow a small field of young/ripe wheat + saplings ahead of
 // spawn (and aim the camera at it) to verify the cross-sprite plant billboards.
 const PLANT_TEST: bool = false;
+// TEMP capture knob: record edits above y 63 at the first gameplay frame so a
+// headless journey can save them and prove the console writer's v28 forms (a
+// box straddling y 64, a box wholly above it, an x-run above 63 and a lone
+// cell in the top row).
+const HIGH_EDIT: bool = false;
 // TEMP capture knob: (on, tab, filter). Stocks a few planks and sticks, then
 // forces the crafting menu open on the given tab with the affordability filter
 // as given, so headless captures can verify the tabbed menu. Use with
@@ -1154,7 +1168,7 @@ static mut SET_SNEAK_TOGGLE: bool = false; // Circle toggles sneak instead of ho
 /// Latched sneak state for the toggle option (session only).
 static mut SNEAK_LATCH: bool = false;
 const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
-const SETTINGS_TITLE: &str = "Voxide Deluxe";
+const SETTINGS_TITLE: &str = "VoXide Settings";
 const ACT_FORWARD: usize = 0;
 const ACT_BACK: usize = 1;
 const ACT_LEFT: usize = 2;
@@ -1172,7 +1186,7 @@ static mut SETTINGS_DIRTY: bool = false;
 /// Game flag: the tutorial is switched off. Clear means on, so older records
 /// keep it. Bit 1 is taken: earlier builds marked "controls seen" with it.
 const TUTORIAL_OFF: u8 = 1 << 2;
-/// Default UI SAFE AREA level for a fresh profile: 1 = 90%.
+/// Default UI SAFE AREA level for a fresh profile: 1 = 88%.
 const UI_SAFE_DEFAULT: u8 = 1;
 /// Game flag: walk view-bobbing is enabled. Clear means off, so older records
 /// default to level camera.
@@ -1530,7 +1544,7 @@ const EMPTY_GOURAUD_TRI: TriTexturedGouraud = TriTexturedGouraud {
 /// Close greedy faces are expanded into block-sized, clipped triangle cells.
 /// Four maximum-size visible faces can all take the slow path without dropping
 /// geometry; in normal play the high-water mark is far below this.
-const MAX_NEAR_TRIS: usize = 1536;
+const MAX_NEAR_TRIS: usize = 512;
 static mut NEAR_TRIS: [[TriTexturedGouraud; MAX_NEAR_TRIS]; RENDER_ARENAS] = [
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
@@ -1572,7 +1586,7 @@ const AO_BAND: usize = 4;
 /// Separate packet pool for the AO faces: a Gouraud textured quad is 13 data
 /// words against the flat one's 9, so the two cannot share an array. Faces past
 /// this cap draw flat rather than not at all.
-const MAX_AO_QUADS: usize = 384; // 1024 -> 896 signs -> 768 -> 640 boxed edits -> 384 world boxes; overflow draws flat
+const MAX_AO_QUADS: usize = 32; // 1024 -> ... -> 32: max edit-store branch; overflow draws flat
 static mut AO_QUADS: [[QuadTexturedGouraud; MAX_AO_QUADS]; RENDER_ARENAS] = [
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
@@ -3026,10 +3040,10 @@ pub fn main() {
         RESPAWN_BX = spawn_bx;
         RESPAWN_BZ = spawn_bz;
     }
-    // No synchronous boot gen: the main menu appears immediately and pumps the
-    // streaming machinery while it is up, so the world assembles behind the
-    // buttons. PLAY finishes any remainder behind the plain progress bar
-    // (usually nothing is left by the time a human has picked an option).
+    // No boot gen at all: the title is sky only, so nothing is generated until
+    // a world is actually wanted. NEW WORLD / a save / a demo prepare the
+    // world on its own path (behind the plain progress bar); boot_prepare only
+    // stamps the tables and the spawn slot before anything can read them.
     world::boot_prepare(spawn_bx, spawn_bz);
     // One pass of this loop is one visit to the title screen and the world
     // after it; SAVE AND QUIT TO TITLE ends the pass. Continuous attract mode
@@ -3621,11 +3635,15 @@ pub fn main() {
                             save::apply_edits();
                             mob::settle_dragon(false, 0, 0);
                         }
+                        // A death ends the ride; the boat or cart stays behind.
+                        vehicle::leave();
                         // The inventory survives a death, so the armour on your
-                        // back goes into it, and the off hand stays.
-                        equip::take_all_off(&mut player);
+                        // back goes into it, and the off hand stays -- after the
+                        // respawn, so a piece the pack has no room for drops
+                        // beside the new spawn rather than where you died.
                         player = spawn_player();
                         unstuck_player(&mut player);
+                        equip::take_all_off(&mut player);
                         unsafe {
                             SNEAK_LATCH = false;
                             if HAS_DEATH {
@@ -3754,9 +3772,18 @@ pub fn main() {
                                 previous = pad;
                             } else {
                                 // Put the saving screen up before the synchronous
-                                // edit compaction / payload pack can block the CPU.
+                                // edit compaction / payload pack can block the CPU,
+                                // then keep flipping it while that runs: a frozen
+                                // screen reads as a crash, and the pack of a huge
+                                // store is the one part of a save that cannot be
+                                // spread over card frames.
                                 present_saving(&mut fb, &font);
-                                save::begin(&player, day);
+                                {
+                                    let mut tick = |_: usize, _: usize| {
+                                        present_saving(&mut fb, &font);
+                                    };
+                                    save::begin_with(&player, day, &mut tick);
+                                }
                                 previous = pad;
                                 frame = frame.wrapping_add(1);
                                 continue;
@@ -3849,6 +3876,10 @@ pub fn main() {
                 // equips it and better never hurts (no durability here).
                 hotbar_sync(&mut player);
                 equip::sync(&mut player);
+                // A screen closed by START or a death rather than CIRCLE leaves
+                // the carried stack in the hand; put it back before reopening
+                // the screen clears it. A full pack drops it at your feet.
+                inv::settle_hand(&player);
                 grid::return_all(); // whatever the 2x2 grid held goes back when its screen closes
                 if pad.pressed_since(previous, button::R1)
                     || pad.pressed_since(previous, button::L1)
@@ -4880,6 +4911,48 @@ pub fn main() {
             }
             #[cfg(feature = "edit-lab")]
             edit_lab::tick(&mut player, frame);
+            // The marker cell (glass in the top row) says whether the block
+            // has landed: on the first frames after the world opens its ring
+            // is still streaming and `set` drops a cell whose chunk is not
+            // resident, so retry until it reads back. Each cell goes through
+            // `record_edit` as well as `set`: only the edit store survives a
+            // save, the live chunk is regenerated. Three records only (one per
+            // packed form): a batch big enough to split the Sprawl's boxes
+            // stalls the frame loop for seconds and can fill the store.
+            if HIGH_EDIT
+                && frame >= 60
+                && world::get(
+                    world_to_block_x(player.x) + 2,
+                    127,
+                    world_to_block_z(player.z) + 2,
+                ) != GLASS
+            {
+                let bx = world_to_block_x(player.x);
+                let bz = world_to_block_z(player.z);
+                let mut put = |x: i32, y: i32, z: i32, b: u8| {
+                    world::set(x, y, z, b);
+                    record_edit(x, y, z, b);
+                };
+                // A single cell at y >= 64: the zero-length-run form.
+                put(bx + 2, 127, bz + 2, GLASS);
+                // A vertical run above y 63: the run form's y0 high bit.
+                put(bx + 4, 100, bz + 2, STONE);
+                put(bx + 4, 101, bz + 2, STONE);
+                put(bx + 4, 102, bz + 2, STONE);
+                // A chunk-local box straddling y 64: the box hi bits.
+                let mut y = 70;
+                while y <= 71 {
+                    let mut x = 6;
+                    while x <= 7 {
+                        put(bx + x, y, bz + 2, COBBLE);
+                        put(bx + x, y, bz + 3, COBBLE);
+                        x += 1;
+                    }
+                    y += 1;
+                }
+                let ok = world::get(bx + 2, 127, bz + 2) == GLASS;
+                tty::println(if ok { "hi-edit landed" } else { "hi-edit retry" });
+            }
             if PLACE_TEST && frame == 5 {
                 // A row of the once-corrupted placeables 5 blocks ahead (+Z).
                 let bx = world_to_block_x(player.x);
@@ -4959,6 +5032,7 @@ pub fn main() {
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
+            draw_sign_text(&cam, &font);
             if !render_only {
                 plant_adaptive_update(unsafe { PLANT_CROSS_N });
             }
@@ -5199,37 +5273,224 @@ fn menu_world_pump() -> u32 {
     n + f
 }
 
+/// The encoder's worst case on the console: 32 KiB with no redundancy, encoded
+/// once on the way into the title screen. Every position scans the whole 4 KB
+/// window and finds nothing, so this is the slowest the SDK codec can be; the
+/// freeze it makes in the route log is the number. A hundred-kilobyte payload
+/// costs this times 3.1.
+///
+/// `cmp-lab-chain` runs the same bytes through `fastlz` instead, with the same
+/// buffers and its own 16 KB of tables, so the two discs differ only in the
+/// match finder.
+#[cfg(any(
+    feature = "cmp-lab",
+    feature = "cmp-lab-chain",
+    feature = "cmp-lab-v2"
+))]
+#[no_mangle]
+static mut VOXIDE_LAB_CMP_LEN: u32 = 0;
+
+#[cfg(any(
+    feature = "cmp-lab",
+    feature = "cmp-lab-chain",
+    feature = "cmp-lab-v2"
+))]
+#[inline(never)]
+fn cmp_lab() {
+    // 24 KiB: the v2 variant needs five buffers of this size (source, token
+    // scratch, output, decode-back and the SDK's one), and 32 KiB overflowed
+    // the lab image's .bss by 1,896 B. Worst-case time scales with this, so the
+    // documented console figure is for 24 KiB of incompressible input.
+    const N: usize = 24 * 1024;
+    const DST: usize = N + N / 8 + 64;
+    #[cfg(feature = "cmp-lab-v2")]
+    const TOK_N: usize = N + N / 8 + 64;
+    #[cfg(feature = "cmp-lab-v2")]
+    const V2_DST: usize = fastlz_v2::v2_bound(N);
+    static mut SRC: [u8; N] = [0; N];
+    static mut OUT: [u8; DST] = [0; DST];
+    // The chain finder's tables are static too, so the variant pays its RAM.
+    static mut TABLES: fastlz::Tables = fastlz::Tables::new();
+    unsafe {
+        let src = &mut *core::ptr::addr_of_mut!(SRC);
+        let mut x: u32 = 0x1234_5678;
+        let mut i = 0;
+        while i + 4 <= N {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            src[i..i + 4].copy_from_slice(&x.to_le_bytes());
+            i += 4;
+        }
+        let out = &mut *core::ptr::addr_of_mut!(OUT);
+        #[cfg(feature = "cmp-lab-v2")]
+        let stored = {
+            // v2 needs a token scratch and a larger destination, and decodes
+            // back so a wrong stream shows up as a length mismatch, not a
+            // plausible-looking timing.
+            static mut TOK: [u8; TOK_N] = [0; TOK_N];
+            static mut V2OUT: [u8; V2_DST] = [0; V2_DST];
+            static mut BACK: [u8; N] = [0; N];
+            let n = fastlz_v2::compress_v2_cfg(
+                src,
+                &mut *core::ptr::addr_of_mut!(V2OUT),
+                &mut *core::ptr::addr_of_mut!(TABLES),
+                &mut *core::ptr::addr_of_mut!(TOK),
+                fastlz::SEARCH_LIMIT,
+            );
+            let back = &mut *core::ptr::addr_of_mut!(BACK);
+            let ok = match n {
+                Some(n) => {
+                    let v2 = &*core::ptr::addr_of!(V2OUT);
+                    let got = psx_mc::v2::decompress(&v2[..n], back);
+                    (got == Some(N)) && *back == *src
+                }
+                None => false,
+            };
+            // Bit 31 records the round trip: a wrong stream is visible in the
+            // route log as a different number, not a silent pass.
+            n.map(|n| n as u32 | if ok { 0x8000_0000 } else { 0 })
+        };
+        #[cfg(all(not(feature = "cmp-lab-v2"), feature = "cmp-lab-chain"))]
+        let stored = fastlz::compress(src, out, &mut *core::ptr::addr_of_mut!(TABLES));
+        #[cfg(all(
+            not(feature = "cmp-lab-v2"),
+            not(feature = "cmp-lab-chain")
+        ))]
+        let stored = psx_mc::compress::compress(src, out);
+        // Volatile: a plain store to a static nobody reads is dead code, and
+        // the first attempt at this measurement timed an optimised-away lab.
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(VOXIDE_LAB_CMP_LEN),
+            stored.unwrap_or(0) as u32,
+        );
+        #[cfg(feature = "cmp-lab-spin")]
+        {
+            // A known-duration marker: if the route log does not grow by this
+            // loop's cost, the lab is not being called at all.
+            static mut SPIN: u32 = 0;
+            let mut k = 0u32;
+            while k < 20_000_000 {
+                let v = core::ptr::read_volatile(core::ptr::addr_of!(SPIN));
+                core::ptr::write_volatile(core::ptr::addr_of_mut!(SPIN), v.wrapping_add(1));
+                k += 1;
+            }
+        }
+    }
+}
+
+/// Nothing when the lab is off; the call site stays one line.
+#[cfg(not(any(
+    feature = "cmp-lab",
+    feature = "cmp-lab-chain",
+    feature = "cmp-lab-v2"
+)))]
+#[inline(always)]
+fn cmp_lab() {}
+
+/// The title's sky clock: the frames of sky painted since this visit began,
+/// and the hour the visit rolled. A screen with its own loop paints the sky
+/// with these, so the clouds and the sun keep moving behind its panel rather
+/// than freezing on the last frame the title drew.
+static mut TITLE_FRAME: u32 = 0;
+static mut TITLE_DAY0: u32 = 0;
+
+/// One title frame's sky: the whole screen, no world, tilted ~16 deg up so the
+/// horizon sits low and the sky (clouds, stars, the low sun) fills the shot.
+/// The camera has no position; the sky is a screen-space dome, so only its
+/// angles matter. Shared by the title menu and the screens over it (WORLDS,
+/// DEMOS), which would otherwise sit on a still picture.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn title_sky_frame() {
+    let t = unsafe {
+        TITLE_FRAME = TITLE_FRAME.wrapping_add(1);
+        TITLE_FRAME
+    };
+    // The hour advances with the menu clock, starting wherever this visit
+    // rolled. FORCE_TIME pins it for captures.
+    let tod = if FORCE_TIME >= 0 {
+        FORCE_TIME as u32
+    } else {
+        unsafe { TITLE_DAY0.wrapping_add(t) % DAY_LEN }
+    };
+    // A slow orbit; the sun/moon cross the dome as the hour moves.
+    let yaw = (t.wrapping_mul(5) & 0x0FFF) as u16;
+    let pitch = (180i32 & 0x0FFF) as u16;
+    let cam = Camera {
+        x: 0,
+        y: 0,
+        z: 0,
+        sy: sincos::sin_q12(yaw),
+        cy: sincos::cos_q12(yaw),
+        sp: sincos::sin_q12(pitch),
+        cp: sincos::cos_q12(pitch),
+        roll: 0, // the menu orbit does not bob
+    };
+    let light = day_light(tod, 0, 0);
+    unsafe {
+        LIGHT = light;
+    }
+    let lf = light as i32 - NIGHT_LIGHT;
+    let ld = 128 - NIGHT_LIGHT;
+    let sky = (
+        lerp_u8(SKY_NIGHT.0, SKY_DAY.0, lf, ld),
+        lerp_u8(SKY_NIGHT.1, SKY_DAY.1, lf, ld),
+        lerp_u8(SKY_NIGHT.2, SKY_DAY.2, lf, ld),
+    );
+    let sky = apply_sunset(sky, tod, false);
+    unsafe { FOG_RGB = sky };
+    refresh_mat_ccmd(); // tint words follow LIGHT and the horizon colour
+                        // No fb.clear: draw_sky covers every pixel (same as the game loop).
+    ui_frame_begin();
+    draw_sky(&cam, t, tod, light, sky, false); // menu is always fair weather
+    ui_finish_sky(true);
+}
+
 /// The Minecraft-style main menu: the VOXIDE mark and widgets.png-bevel
-/// buttons over the live spawn vista, which is GENERATING while you look at
-/// it -- boot reaches this screen with no world at all, the pump assembles
-/// terrain behind the buttons over the first few seconds, and PLAY finishes
-/// whatever is left behind the plain progress bar. NEW WORLD reseeds and the
-/// vista dissolves into the fresh terrain without leaving the menu.
+/// buttons over the title's live sky. No world is generated, streamed or
+/// drawn here -- boot reaches this screen with no chunks at all, and NEW
+/// WORLD, a save or a demo builds the world on its own path.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 #[inline(never)] // once, at boot: kept out of main() so the size attribute holds
 fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
-    // The world loads FIRST, behind the plain bar, and the menu appears over a
-    // COMPLETE vista. The previous design assembled the world behind the live
-    // menu, which read nicely in still captures -- and made every menu frame
-    // pay burst-tier streaming on real hardware, where it crawled. First
-    // pad-in-hand test caught it in seconds; the bar takes a moment and then
-    // the menu is one cheap static scene.
-    finish_world_gen(fb, font);
+    // No world behind the title. The old menu generated, streamed and drew a
+    // vista first: the same in-world tick and chunk machinery as gameplay, so
+    // it could never hold 60 fps. The title is sky only now -- the world is
+    // built when a save, demo or new world actually needs it -- and the menu
+    // appears as soon as the boot intro ends.
     if PROFILE_SKIP_TITLE || POSE_TEST {
         return;
     }
+    cmp_lab();
     music::enter_title();
     unsafe {
         TITLE_LOAD = false;
         TITLE_DEMO = false;
         TITLE_DEMO_CD = false;
         TITLE_ATTRACT = false;
-        TITLE_PROBE = save::probe();
+        // Not asked yet: the card probe costs about a second and is taken
+        // after the first frame is on screen, so the title comes up at once.
+        TITLE_PROBE = save::Probe::NoSave;
     }
+    let mut probed = false;
     let mut prev = poll_pad().buttons;
     // The splash picks a new random line each cycle, seeded by this visit to
     // the title so two sessions do not show the same order.
     let splash_seed = interrupts::vblank_count();
+    // The hour a visit opens at. The PS1 has no clock the game trusts, so the
+    // boot/disc timing behind the splash seed is the entropy: a slow or fast
+    // disc brings up a different sky, and the same visit keeps its hour while
+    // the menu is open. The statics let a screen with its own loop (WORLDS,
+    // DEMOS) paint the same sky, still moving, behind its panel.
+    unsafe {
+        TITLE_FRAME = 0;
+        let mut h = splash_seed ^ 0x9E37_79B9;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x85EB_CA6B);
+        h ^= h >> 13;
+        TITLE_DAY0 = h % DAY_LEN;
+    }
     // 0 = play game (the worlds list), 1 = controls, 2 = settings, 3 = credits,
     // 4 = attract mode (continuous demos until pad input).
     // Back from a save that would not read, the cursor waits on PLAY GAME.
@@ -5265,10 +5526,6 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         // Only a poll that begins on the title can activate a title row.
         // Otherwise Cross or Start closing a card would immediately reopen it.
         let mut go = false;
-        // The ring is complete; one idle-tier tick keeps it centred and
-        // services stragglers without costing the menu anything.
-        world::recenter(unsafe { WORLD_BX }, unsafe { WORLD_BZ });
-        advance_streaming(false);
         if controls {
             if controls::input(pad, prev) {
                 controls = false;
@@ -5459,47 +5716,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             );
         }
 
-        // The vista: a slow orbit over the spawn surface, exactly the game's
-        // sky + world pass. surface_y answers from the noise field before the
-        // chunk exists, so the camera height is right even at frame zero.
-        let (sbx, sbz) = unsafe { (WORLD_BX, WORLD_BZ) };
-        let yaw = (t.wrapping_mul(5) & 0x0FFF) as u16; // slow orbit
-        let pitch = ((-340i32) & 0x0FFF) as u16; // tilt down ~30deg over the terrain
-        let cam = Camera {
-            x: block_to_world_x(sbx) + BLOCK / 2,
-            y: world::surface_y(sbx, sbz) * BLOCK + 4 * BLOCK,
-            z: block_to_world_z(sbz) + BLOCK / 2,
-            sy: sincos::sin_q12(yaw),
-            cy: sincos::cos_q12(yaw),
-            sp: sincos::sin_q12(pitch),
-            cp: sincos::cos_q12(pitch),
-            roll: 0, // the menu orbit does not bob
-        };
-        let light = day_light(t % DAY_LEN, 0, 0);
-        unsafe {
-            LIGHT = light;
-        }
-        let lf = light as i32 - NIGHT_LIGHT;
-        let ld = 128 - NIGHT_LIGHT;
-        let sky = (
-            lerp_u8(SKY_NIGHT.0, SKY_DAY.0, lf, ld),
-            lerp_u8(SKY_NIGHT.1, SKY_DAY.1, lf, ld),
-            lerp_u8(SKY_NIGHT.2, SKY_DAY.2, lf, ld),
-        );
-        let sky = apply_sunset(sky, t % DAY_LEN, false);
-        unsafe { FOG_RGB = sky };
-        refresh_mat_ccmd(); // tint words follow LIGHT and the horizon colour
-                            // No fb.clear: draw_sky covers every pixel (same as the game loop).
-        ui_frame_begin();
-        draw_sky(&cam, t, t % DAY_LEN, light, sky, false); // menu is always fair weather
-        ui_finish_sky(true);
-        gte_load_camera(&cam);
-        render_world(&cam, false);
-        // SAFETY: the title frame's packets live in the static render arena
-        // and are not rebuilt until this blocking walk returns.
-        unsafe {
-            gpu::submit_linked_list_raw(OT[RENDER_ARENA].submit_head());
-        }
+        title_sky_frame();
         draw_fade_now();
         // Drop shadow first: the mark must read over a bright sky and pale
         // terrain alike, the job the Minecraft logo's dark outline does.
@@ -5519,7 +5736,9 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             menu_button_now(font, 148, "SETTINGS", sel == 2, true);
             menu_button_now(font, 168, "CREDITS", sel == 3, true);
             menu_button_now(font, 188, "ATTRACT MODE", sel == 4, true);
-            let notice = if unsafe { TITLE_NOTICE_T > 0 } {
+            let notice = if !probed {
+                "READING THE CARD..."
+            } else if unsafe { TITLE_NOTICE_T > 0 } {
                 unsafe { TITLE_NOTICE }
             } else if sel == 0 && unsafe { TITLE_UNREADABLE } {
                 "SAVE CANNOT BE READ"
@@ -5537,6 +5756,12 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         draw_brightness_now();
         gpu::draw_sync();
         fb.swap();
+        if !probed {
+            // Look at the card now that the menu is up. The frame above says
+            // so, and the answer lands on the next one.
+            probed = true;
+            unsafe { TITLE_PROBE = save::probe() };
+        }
         unsafe {
             if TITLE_NOTICE_T > 0 {
                 TITLE_NOTICE_T -= 1;
@@ -5907,7 +6132,7 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_SCREEN_X => return SETTINGS_PROFILE.screen_offset.label_x().copy_into(buf),
             S_SCREEN_Y => return SETTINGS_PROFILE.screen_offset.label_y().copy_into(buf),
             S_UI_SAFE => {
-                let labels = [b"100%".as_slice(), b"90%".as_slice(), b"80%".as_slice(), b"75%".as_slice()];
+                let labels = [b"100%".as_slice(), b"88%".as_slice(), b"75%".as_slice(), b"63%".as_slice()];
                 let l = labels[(SETTINGS_PROFILE.game_bytes[0] as usize).min(3)];
                 buf[..l.len()].copy_from_slice(l);
                 return l.len();
@@ -5956,6 +6181,56 @@ fn panel_now(x: i16, y: i16, w: i16, h: i16) {
     rect_now(x, y, 1, h, 0xFF, 0xFF, 0xFF);
     rect_now(x, y + h - 1, w, 1, 0x55, 0x55, 0x55);
     rect_now(x + w - 1, y, 1, h, 0x55, 0x55, 0x55);
+}
+
+/// The backdrop for a screen with its own loop over a world: an opaque dark
+/// wash, the same job the old tool screens did with a brown fill. It cannot be
+/// [`dim_screen`]'s half-blend: the world is not redrawn under these screens,
+/// so a blend would compound on every frame and fade the whole background to
+/// black in about eight. (On the title they paint the live sky instead; see
+/// `title_sky_frame`.)
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn wash_now() {
+    // Screen coordinates, not `rect_now`: the UI is drawn inside the TV-safe
+    // inset, and a world frame peeking around the card would read as a
+    // mistake. This one covers every pixel.
+    gpu::draw_rect_flat(0, 0, screen_w() as u16, SCREEN_H, 0x14, 0x14, 0x18);
+}
+
+/// Centred text written straight to the GPU.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn text_centred_now(font: &FontAtlas, y: i16, s: &str, c: (u8, u8, u8)) {
+    let x = (screen_w() - s.len() as i16 * 8) / 2;
+    text_now(font, x, y, s, c);
+}
+
+/// The immediate twin of [`menu_frame`]'s panel: outline, face, bevel and a
+/// centred title, at any box rather than the pause menu's.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn panel_frame_now(font: &FontAtlas, x: i16, y: i16, w: i16, h: i16, title: &str) {
+    panel_now(x, y, w, h);
+    let tx = x + (w - title.len() as i16 * 8) / 2;
+    text_now(font, tx, y + 6, title, MC_INK);
+}
+
+/// The immediate twin of [`hint_item`]: badge + dark action label, on the
+/// panel face. Returns the next free x.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn hint_now(
+    font: &FontAtlas,
+    x: i16,
+    y: i16,
+    key: &str,
+    tint: (u8, u8, u8),
+    action: &str,
+) -> i16 {
+    let nx = badge_now(font, x, y, key, tint) + 3;
+    text_now(font, nx, y, action, MC_INK);
+    nx + action.len() as i16 * 8 + 8
 }
 
 /// Immediate twin of ui_badge: the rounded dark pill with a PlayStation
@@ -6343,6 +6618,10 @@ pub(crate) fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
         loading::set_kind(loading::Kind::Save);
         unsafe { SAVING_SCREEN = true };
     }
+    // The first saving frame is drawn before `save::begin` packs the payload, so
+    // the payload size (and with it the "large world" warning) is only known
+    // from the next frame on: keep the flag in step with the job.
+    loading::set_slow_save(save::slow_save());
     loading::draw(
         font,
         unsafe { &BLOCK_TEX },
@@ -6724,6 +7003,7 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
                 save::Outcome::CardChanged => CARD_CHANGED,
                 save::Outcome::Full => "MEMORY CARD FULL",
                 save::Outcome::WrongCard => "WRONG CARD FOR THIS WORLD",
+                save::Outcome::TooManyEdits => "WORLD EDIT LIMIT - NOT SAVED",
                 save::Outcome::Removed => "CARD REMOVED - NOT SAVED",
                 save::Outcome::Failed => "SAVE FAILED - CHECK THE CARD",
             };
@@ -6813,7 +7093,7 @@ fn reset_chunk_select(
         sfx::blip();
         return false;
     }
-    const ROWS: usize = 12;
+    const ROWS: usize = 10;
     let mut sel = if cur_idx < n { cur_idx } else { 0 };
     let mut top = if sel >= ROWS { sel + 1 - ROWS } else { 0 };
     let mut confirm = false;
@@ -6867,10 +7147,7 @@ fn reset_chunk_select(
             top = sel + 1 - ROWS;
         }
 
-        let white = (0xF0, 0xF0, 0xF0);
-        let grey = (0x90, 0x90, 0x98);
-        let amber = (0xFF, 0xD0, 0x60);
-        gpu::draw_rect_flat(0, 0, screen_w() as u16, 240, 0x18, 0x14, 0x10);
+        wash_now();
         if confirm {
             let chosen = if mask != 0 { mask } else { 1u32 << sel };
             let mut count = 0u32;
@@ -6903,14 +7180,13 @@ fn reset_chunk_select(
             let title = unsafe {
                 core::str::from_utf8_unchecked(core::slice::from_raw_parts(row_buf.as_ptr(), ln))
             };
-            let tx = (SCREEN_W as i16 - ln as i16 * 8) / 2;
-            text_now(font, tx, 48, title, white);
+            panel_frame_now(font, MENU_PANEL_X, MENU_PANEL_Y, MENU_PANEL_W, 140, title);
             if single {
-                immediate_text(font, 80, "Builds and mining in this", grey);
-                immediate_text(font, 92, "16 X 16 chunk will be erased.", grey);
+                text_centred_now(font, 46, "Builds and mining in this", MC_INK);
+                text_centred_now(font, 58, "16 X 16 chunk will be erased.", MC_INK);
             } else {
-                immediate_text(font, 80, "Builds and mining in these", grey);
-                immediate_text(font, 92, "chunks will be erased.", grey);
+                text_centred_now(font, 46, "Builds and mining in these", MC_INK);
+                text_centred_now(font, 58, "chunks will be erased.", MC_INK);
             }
             let mut fn_ = 0usize;
             push_bytes(&mut row_buf, &mut fn_, b"EDITS FREED: ");
@@ -6918,26 +7194,36 @@ fn reset_chunk_select(
             let freed = unsafe {
                 core::str::from_utf8_unchecked(core::slice::from_raw_parts(row_buf.as_ptr(), fn_))
             };
-            immediate_text(font, 108, freed, white);
-            immediate_text(font, 128, "THIS CANNOT BE UNDONE.", amber);
-            immediate_text(
+            text_centred_now(font, 76, freed, MC_INK);
+            text_centred_now(font, 92, "THIS CANNOT BE UNDONE.", WARN_INK);
+            let hx = hint_now(
                 font,
-                190,
-                if single { "X: RESET CHUNK" } else { "X: RESET CHUNKS" },
-                white,
+                MENU_PANEL_X + 14,
+                120,
+                "X",
+                PS_CROSS,
+                if single { "RESET CHUNK" } else { "RESET CHUNKS" },
             );
-            immediate_text(font, 202, "O: BACK", white);
+            let _ = hint_now(font, hx, 120, "O", PS_CIRCLE, "BACK");
         } else {
-            immediate_text(font, 12, "RESET CHUNK", white);
-            immediate_text(font, 26, "LOADED CHUNKS WITH EDITS", grey);
+            panel_frame_now(
+                font,
+                MENU_PANEL_X,
+                MENU_PANEL_Y,
+                MENU_PANEL_W,
+                MENU_PANEL_TALL_H,
+                "RESET CHUNK",
+            );
+            text_centred_now(font, 26, "LOADED CHUNKS WITH EDITS", MC_INK);
+            let hx = hint_now(font, MENU_PANEL_X + 10, 38, "[]", PS_SQUARE, "MARK");
+            let hx = hint_now(font, hx, 38, "/\\", PS_TRIANGLE, "PROTECT");
+            let hx = hint_now(font, hx, 38, "X", PS_CROSS, "RESET");
+            let _ = hint_now(font, hx, 38, "O", PS_CIRCLE, "BACK");
             let mut i = 0usize;
             while i < ROWS && top + i < n {
                 let idx = top + i;
-                let y = 44 + i as i16 * 12;
+                let y = MENU_ROWS_Y + i as i16 * MENU_ROW_H as i16 + 12;
                 let (cx, cz, count) = unsafe { *list.get_unchecked(idx) };
-                if idx == sel {
-                    rect_now(24, y - 2, 272, 11, 0x40, 0x70, 0xE0);
-                }
                 let mut ln = 0usize;
                 let prefix: &[u8] = if unsafe { EDITS.is_protected(dim, cx, cz) } {
                     b"[P] "
@@ -6963,7 +7249,9 @@ fn reset_chunk_select(
                         ln,
                     ))
                 };
-                text_now(font, 28, y, row, if idx == sel { white } else { grey });
+                row_button_now(y, idx == sel);
+                let color = if idx == sel { MC_LABEL_SEL } else { MC_LABEL };
+                text_now(font, MENU_TEXT_X, y + 3, row, color);
                 i += 1;
             }
             if mask != 0 {
@@ -6977,12 +7265,10 @@ fn reset_chunk_select(
                         ln,
                     ))
                 };
-                let lx = (SCREEN_W as i16 - ln as i16 * 8) / 2;
-                text_now(font, lx, 188, label, amber);
+                text_centred_now(font, 200, label, WARN_INK);
             } else if n > ROWS {
-                immediate_text(font, 188, "UP/DOWN: SCROLL", grey);
+                text_centred_now(font, 200, "UP/DOWN: SCROLL", MC_INK);
             }
-            immediate_text(font, 204, "[]:MARK X:RESET /\\:PROTECT O:BACK", white);
         }
         draw_brightness_now();
         gpu::draw_sync();
@@ -7207,7 +7493,9 @@ fn load_game(
     loading::set_kind(loading::Kind::Load);
     present_loading(fb, font, 0, 1);
     let mut failure = save::LoadError::Missing;
-    let Some((dim, meta)) = save::load(player, &mut failure, slot) else {
+    let Some((dim, meta)) = save::load(player, &mut failure, slot, &mut |done, total| {
+        draw_loading(fb, font, done, total)
+    }) else {
         return Err(failure);
     };
     restore_world_state(player, day, fb, font, dim, &meta);
@@ -7222,6 +7510,7 @@ fn load_game(
 fn enter_dimension(dim: u8, bx: i32, bz: i32, fb: &mut screen::Screen, font: &FontAtlas) {
     settle_gpu();
     music::jukebox_stop();
+    vehicle::leave(); // it stays behind in its own dimension
     loading::set_kind(match dim {
         world::DIM_INFERNO => loading::Kind::Inferno,
         world::DIM_VOID => loading::Kind::Void,
@@ -8835,6 +9124,9 @@ fn emit_box(
     emit_box_masked(cam, x0, y0, z0, x1, y1, z1, base, count, 0x3F);
 }
 
+/// Units nearer the flat boxes sort than they are: a cart's, over its rails.
+static mut BOX_BIAS: i32 = 0;
+
 /// emit_box with a direction bitmask (bit d = draw dir d); mob heads mask out
 /// the +Z front (bit 4) because it wears a textured FACE quad instead.
 #[allow(clippy::too_many_arguments)]
@@ -8911,8 +9203,8 @@ fn emit_box_masked(
                     (base.1 as u32 * s / 128) as u8,
                     (base.2 as u32 * s / 128) as u8,
                 );
-                let depth = (p0.z + p1.z + p2.z + p3.z) >> 2;
-                let slot = depth_slot(depth);
+                let depth = ((p0.z + p1.z + p2.z + p3.z) >> 2) - unsafe { BOX_BIAS };
+                let slot = depth_slot(depth.max(NEAR_Z));
                 let packet = QuadFlat::new(
                     [(p0.x, p0.y), (p1.x, p1.y), (p2.x, p2.y), (p3.x, p3.y)],
                     col.0,
@@ -8934,10 +9226,6 @@ fn emit_box_masked(
     }
 }
 
-/// First-person held item in the bottom-right: the arm, then the item as Java
-/// holds it (a flat icon, or the block's 3D model in its real tiles), with an
-/// idle bob and a downward dip while swinging (mining/placing).
-#[inline(never)]
 /// Horizontal shift from the 320-wide UI origin to the actual screen edge.
 /// The held item/arm is a right-edge first-person overlay, not part of the
 /// centred 320px HUD; in widescreen/PC mode it must stay at the right edge.
@@ -8946,6 +9234,23 @@ pub(crate) fn hand_dx() -> i16 {
     screen_w() - SCREEN_W as i16
 }
 
+/// UVs for a held icon: the far edges stop one texel short of the tile
+/// boundary.
+///
+/// A textured quad whose uv lands exactly on 16 samples texel 16, and the GPU's
+/// texture window (E2) masks that back onto the tile's own first row/column. A
+/// tool icon's first row is the blade's lit top edge, so the quad painted a
+/// bright sliver dangling past the icon -- the "white line under the shovel"
+/// that every tool showed, since every tool tile is lit along row 0. Sprites
+/// are immune (a 0x64 sprite samples texel centres, never the boundary); this
+/// icon is a polygon, so it is not. Sampling 0..15 keeps all sixteen texels
+/// (the last one only along its left half) and squeezes the icon by 1/16,
+/// instead of sampling across the wrap.
+const ICON_UVS: [(u8, u8); 4] = [(15, 0), (0, 0), (15, 15), (0, 15)];
+
+/// First-person held item in the bottom-right: the arm, then the item as Java
+/// holds it (a flat icon, or the block's 3D model in its real tiles), with an
+/// idle bob and a downward dip while swinging (mining/placing).
 fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     let bob = (sincos::sin_q12(((tick * 18) & 0x0FFF) as u16) >> 9) as i16; // ~-8..8, 1.9 s cycle
     let dip = (swing * 3) as i16; // dips down + nudges right on a swing
@@ -9062,7 +9367,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
                     (wx - 44, wy - 4),
                     (wx + 22, wy + 10),
                 ],
-                [(16, 0), (0, 0), (16, 16), (0, 16)],
+                ICON_UVS,
                 mat,
             );
         }
@@ -9093,7 +9398,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
                 (wx - 44, wy - 4),
                 (wx + 22, wy + 10),
             ],
-            [(16, 0), (0, 0), (16, 16), (0, 16)],
+            ICON_UVS,
             mat,
         );
         return;
@@ -9117,7 +9422,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
                 (wx - 44, wy - 4),
                 (wx + 22, wy + 10),
             ],
-            [(16, 0), (0, 0), (16, 16), (0, 16)],
+            ICON_UVS,
             mat,
         );
         return;
@@ -9382,6 +9687,10 @@ const fn uv4(u0: u8, v0: u8, u1: u8, v1: u8) -> u32 {
 
 /// Head box with the textured face on an arbitrary side. `dir` is a face index
 /// (0 +X, 1 -X, 4 +Z, 5 -Z); the remaining five sides draw flat.
+///
+/// The sticker and the box are two frames rather than one: the boxes are drawn
+/// on the 1 KB scratchpad stack, and building the textured packet in this frame
+/// put the mob path 44 bytes over its budget.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 #[optimize(size)]
@@ -9399,6 +9708,30 @@ fn emit_head_box_dir(
     uv: u32,
     count: &mut usize,
 ) {
+    emit_head_face(cam, x0, y0, z0, x1, y1, z1, tile, dir, uv);
+    // Every side but the one wearing the face.
+    let mask = 0x3F & !(1 << dir);
+    emit_box_masked(cam, x0, y0, z0, x1, y1, z1, base, count, mask as u8);
+}
+
+/// The textured face of a head box, as one packet on the face plane. Separate
+/// from [`emit_head_box_dir`] so the packet build is not on the same stack
+/// frame as the masked box.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+#[optimize(size)]
+fn emit_head_face(
+    cam: &Camera,
+    x0: i32,
+    y0: i32,
+    z0: i32,
+    x1: i32,
+    y1: i32,
+    z1: i32,
+    tile: u8,
+    dir: usize,
+    uv: u32,
+) {
     let (u0, v0) = (uv as u8, (uv >> 8) as u8);
     let (u1, v1) = ((uv >> 16) as u8, (uv >> 24) as u8);
     // Only bother with the sticker when that side actually faces the camera.
@@ -9408,49 +9741,49 @@ fn emit_head_box_dir(
         4 => cam.z > z1 - 8,
         _ => cam.z < z0 + 8,
     };
-    if facing && unsafe { HEAD_N } < 16 {
-        let verts = match dir {
-            0 => [(x1, y1, z0), (x1, y1, z1), (x1, y0, z0), (x1, y0, z1)],
-            1 => [(x0, y1, z1), (x0, y1, z0), (x0, y0, z1), (x0, y0, z0)],
-            4 => [(x1, y1, z1), (x0, y1, z1), (x1, y0, z1), (x0, y0, z1)],
-            _ => [(x0, y1, z0), (x1, y1, z0), (x0, y0, z0), (x1, y0, z0)],
-        };
-        if let Some(p) = project_quad_gte(cam, &verts) {
-            let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
-            if depth < FAR_Z && !quad_exploded(&p) {
-                let slot = depth_slot(depth);
-                let tint = face_tint(dir);
-                let bt = unsafe { &BLOCK_TEX };
-                let (tux, tuy) = tex::tile_uv(tile);
-                let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
-                let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint)
-                    .with_texture_window(win);
-                let packet = QuadTexturedMaterial::with_material(
-                    [
-                        (p[0].x, p[0].y),
-                        (p[1].x, p[1].y),
-                        (p[2].x, p[2].y),
-                        (p[3].x, p[3].y),
-                    ],
-                    [(u0, v0), (u1, v0), (u0, v1), (u1, v1)],
-                    mat,
-                );
-                unsafe {
-                    let n = HEAD_N;
-                    HEAD_QUADS[RENDER_ARENA][n] = packet;
-                    OT[RENDER_ARENA].insert(
-                        slot,
-                        &mut HEAD_QUADS[RENDER_ARENA][n] as *mut QuadTexturedMaterial as *mut u32,
-                        QuadTexturedMaterial::WORDS,
-                    );
-                    HEAD_N = n + 1;
-                }
-            }
-        }
+    if !facing || unsafe { HEAD_N } >= 16 {
+        return;
     }
-    // Every side but the one wearing the face.
-    let mask = 0x3F & !(1 << dir);
-    emit_box_masked(cam, x0, y0, z0, x1, y1, z1, base, count, mask as u8);
+    let verts = match dir {
+        0 => [(x1, y1, z0), (x1, y1, z1), (x1, y0, z0), (x1, y0, z1)],
+        1 => [(x0, y1, z1), (x0, y1, z0), (x0, y0, z1), (x0, y0, z0)],
+        4 => [(x1, y1, z1), (x0, y1, z1), (x1, y0, z1), (x0, y0, z1)],
+        _ => [(x0, y1, z0), (x1, y1, z0), (x0, y0, z0), (x1, y0, z0)],
+    };
+    let Some(p) = project_quad_gte(cam, &verts) else {
+        return;
+    };
+    let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
+    if depth >= FAR_Z || quad_exploded(&p) {
+        return;
+    }
+    let slot = depth_slot(depth);
+    let tint = face_tint(dir);
+    let bt = unsafe { &BLOCK_TEX };
+    let (tux, tuy) = tex::tile_uv(tile);
+    let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
+    let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint)
+        .with_texture_window(win);
+    let packet = QuadTexturedMaterial::with_material(
+        [
+            (p[0].x, p[0].y),
+            (p[1].x, p[1].y),
+            (p[2].x, p[2].y),
+            (p[3].x, p[3].y),
+        ],
+        [(u0, v0), (u1, v0), (u0, v1), (u1, v1)],
+        mat,
+    );
+    unsafe {
+        let n = HEAD_N;
+        HEAD_QUADS[RENDER_ARENA][n] = packet;
+        OT[RENDER_ARENA].insert(
+            slot,
+            &mut HEAD_QUADS[RENDER_ARENA][n] as *mut QuadTexturedMaterial as *mut u32,
+            QuadTexturedMaterial::WORDS,
+        );
+        HEAD_N = n + 1;
+    }
 }
 
 /// Where a mob's face sits, and which way its long axis runs, from the 2-bit
@@ -10294,12 +10627,12 @@ const CROSS_PLANTS: bool = true; // false = old cube rendering (A/B knob)
 /// Inside this squared distance a plant draws both diagonals; past it, one.
 /// 8 blocks -- beyond that a cross sprite is a few pixels wide.
 const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
-const MAX_PLANT_QUADS: usize = 256; // quads a frame across plants, shapes and dust
+const MAX_PLANT_QUADS: usize = 128; // quads a frame across plants, shapes and dust
 /// Quads kept back from the cross-sprite plants for shaped blocks and dust: a
 /// meadow's tufts, drawn first in chunk order, must not starve a door. Leaves
-/// 192 for cross plants.
-const SHAPE_RESERVE: usize = 64;
-/// Cross-sprite plants get their own 192-quad budget; the other 64 stay
+/// 112 for cross plants.
+const SHAPE_RESERVE: usize = 16;
+/// Cross-sprite plants get their own 112-quad budget; the other 16 stay
 /// available for shaped blocks and drops even when they were emitted first.
 const CROSS_PLANT_QUADS: usize = MAX_PLANT_QUADS - SHAPE_RESERVE;
 /// Adaptive cross-sprite distance: when the cross-plant quads get near their
@@ -10309,8 +10642,8 @@ const CROSS_PLANT_QUADS: usize = MAX_PLANT_QUADS - SHAPE_RESERVE;
 /// scale is a Q8 factor of the linear far radius (256 = full PLANT_SPRITE_FAR).
 const PLANT_SCALE_MAX: u16 = 256;
 const PLANT_SCALE_MIN: u16 = 64;
-const PLANT_HIGH_WATER: usize = 188; // ~98% of the 192 cross-plant budget
-const PLANT_LOW_WATER: usize = 120; // ~62% -- a wide hysteresis band
+const PLANT_HIGH_WATER: usize = CROSS_PLANT_QUADS - CROSS_PLANT_QUADS / 50; // ~98% of the cross-plant budget
+const PLANT_LOW_WATER: usize = CROSS_PLANT_QUADS * 62 / 100; // ~62% -- a wide hysteresis band
 const PLANT_RELAX_FRAMES: u16 = 60; // grow one step only after ~2 s below low
 static mut PLANT_SCALE: u16 = PLANT_SCALE_MAX;
 static mut PLANT_RELAX: u16 = 0;
@@ -10777,8 +11110,99 @@ fn emit_shape(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
                 d += 1;
             }
         }
-        emit_part(cam, &ps[i], wx, wy, wz);
+        // A rail lies on the ground like dust does, so it sorts in front of
+        // it; its two iron rails go over the wooden ties.
+        let bias = match kind_of(blk) {
+            RAIL if ps[i].tile[2] == tex::T_COBBLE => 48,
+            RAIL => 40,
+            _ => 0,
+        };
+        emit_part(cam, &ps[i], wx, wy, wz, bias);
         i += 1;
+    }
+    if bstate::is_sign(blk) {
+        let (dx, dz) = (cam.x - wx - BLOCK / 2, cam.z - wz - BLOCK / 2);
+        let d = dx * dx + dz * dz;
+        unsafe {
+            if d < SIGN_NEAR.0 {
+                SIGN_NEAR = (d, wx, wy, wz, bstate::sign_slot(blk));
+            }
+        }
+    }
+}
+
+/// How far off a sign's words are drawn, squared: past this they are smears.
+const SIGN_READ: i32 = (6 * BLOCK) * (6 * BLOCK);
+/// The nearest sign drawn this frame: distance squared, cell corner, slot.
+static mut SIGN_NEAR: (i32, i32, i32, i32, u8) = (SIGN_READ, 0, 0, 0, 0);
+
+/// The words on the nearest sign, on its board and sorted with the world. One
+/// sign a frame: 64 letters are as much as the packet pool should give it.
+#[inline(never)]
+#[optimize(size)]
+fn draw_sign_text(cam: &Camera, font: &FontAtlas) {
+    let (d, wx, wy, wz, slot) =
+        unsafe { core::mem::replace(&mut *(&raw mut SIGN_NEAR), (SIGN_READ, 0, 0, 0, 0)) };
+    if d >= SIGN_READ {
+        return;
+    }
+    let face = sign::face(slot);
+    let f = (face & 3) as usize;
+    let (fx, fz) = (bstate::FDX[f], bstate::FDZ[f]);
+    // The board's front, from the middle of the cell (shape.rs), and its top.
+    let (out, top) = if face & sign::WALL != 0 { (-23, 46) } else { (5, 58) };
+    let (cx, cz) = (wx + BLOCK / 2 + fx * out, wz + BLOCK / 2 + fz * out);
+    if (cam.x - cx) * fx + (cam.z - cz) * fz <= 0 {
+        return; // seen from behind
+    }
+    // Letters as large as the text leaves room for on the 56 by 28 units of
+    // the board: `wide` in quarter units, the lines used centred on it.
+    let (mut rows, mut long) = (1, 1);
+    let mut line = 0;
+    while line < sign::LINES {
+        let n = sign::line(slot, line).len() as i32;
+        if n > 0 {
+            rows = line as i32 + 1;
+            long = long.max(n);
+        }
+        line += 1;
+    }
+    let pitch = (28 / rows).min(14);
+    let wide = (224 / long).min(pitch * 3);
+    let high = (pitch - 1).min(wide / 2);
+    let mut line = 0;
+    while line < sign::LINES {
+        let text = sign::line(slot, line);
+        let n = text.len() as i32;
+        let y1 = wy + top - 14 + rows * pitch / 2 - line as i32 * pitch;
+        line += 1;
+        if n == 0 {
+            continue;
+        }
+        let (hx, hz) = (-fz * n * wide / 8, fx * n * wide / 8);
+        let Some(q) = project_quad_gte(
+            cam,
+            &[
+                (cx - hx, y1, cz - hz),
+                (cx + hx, y1, cz + hz),
+                (cx - hx, y1 - high, cz - hz),
+                (cx + hx, y1 - high, cz + hz),
+            ],
+        ) else {
+            continue;
+        };
+        if quad_exploded(&q) || off_screen(&q) {
+            continue;
+        }
+        let depth = (q[0].z + q[1].z + q[2].z + q[3].z) >> 2;
+        text_run(font, 0, 0, text, (24, 20, 16), Some(&q));
+        unsafe {
+            let arena = RENDER_ARENA;
+            ui_flush(
+                &mut (*core::ptr::addr_of_mut!(OT))[arena],
+                depth_slot((depth - 24).max(NEAR_Z)),
+            );
+        }
     }
 }
 
@@ -10797,12 +11221,12 @@ fn turned_uv(u: (u8, u8), v: (u8, u8), t: u8) -> [(u8, u8); 4] {
 
 /// One box of a shape: each face that points at the camera.
 #[inline(never)]
-fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32) {
+fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32, bias: i32) {
     let mut dir = 0usize;
     while dir < 6 {
         let tile = p.tile[dir];
         if tile != shape::NO_TILE {
-            emit_part_face(cam, p, dir, wx, wy, wz);
+            emit_part_face(cam, p, dir, wx, wy, wz, bias);
         }
         dir += 1;
     }
@@ -10810,7 +11234,7 @@ fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32) {
 
 /// One face of a box, if the camera is on its side of it, cut from its tile.
 #[inline(never)]
-fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, wz: i32) {
+fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, wz: i32, bias: i32) {
     let [bx0, by0, bz0, bx1, by1, bz1] = p.b;
     let (x0, y0, z0) = (
         wx + bx0 as i32 * 4,
@@ -10872,7 +11296,7 @@ fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, w
     } else {
         face_tint(dir)
     };
-    push_world_quad(cam, &verts, uvs, tile, tint, 0);
+    push_world_quad(cam, &verts, uvs, tile, tint, bias);
 }
 
 /// One textured world quad into the plant pool and the OT, `bias` units nearer
@@ -11304,6 +11728,33 @@ pub(crate) fn spawn_player_drop(player: &Player, drop: inventory::ItemStack, see
     )
 }
 
+/// Every drop slot is taken: add `st` to a lying stack of the same item and
+/// bring that stack to (wx, wy, wz), so nothing is lost.
+#[inline(never)]
+#[optimize(size)]
+fn join_drop(st: inventory::ItemStack, wx: i32, wy: i32, wz: i32) -> bool {
+    let mut i = 0usize;
+    while i < MAX_DROPS {
+        unsafe {
+            if DROP_ITEM[i] == st.item
+                && DROP_DUR[i] == 0
+                && DROP_FLY[i] == 0
+                && st.durability == 0
+            {
+                DROP_N[i] = DROP_N[i].saturating_add(st.count as u16);
+                DROP_X[i] = wx << 2;
+                DROP_Y[i] = wy << 2;
+                DROP_Z[i] = wz << 2;
+                DROP_AGE[i] = 0;
+                DROP_REST[i] = false;
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Drop overflow from a full player inventory on the ground at the player's
 /// current position (split into normal max-size stacks).
 #[optimize(size)]
@@ -11328,7 +11779,9 @@ pub(crate) fn drop_overflow_item(item: u8, n: u16, durability: u16) {
         } else {
             inventory::ItemStack::new(item, take)
         };
-        if !spawn_stack_drop(px, py + EYE_HEIGHT - 8, pz, st, seed, 0, 12, 0) {
+        if !spawn_stack_drop(px, py + EYE_HEIGHT - 8, pz, st, seed, 0, 12, 0)
+            && !join_drop(st, px, py + EYE_HEIGHT - 8, pz)
+        {
             break;
         }
         left -= take as u16;
@@ -12762,11 +13215,11 @@ struct FaceChunk {
 fn face_fields(f: u32) -> (i32, i32, i32, usize, usize, u8) {
     (
         (f & 15) as i32,
-        ((f >> 4) & 63) as i32,
-        ((f >> 10) & 15) as i32,
-        ((f >> 24) & 15) as usize + 1,
-        ((f >> 28) & 7) as usize + 1,
-        ((f >> 17) & 127) as u8,
+        ((f >> 4) & 127) as i32,
+        ((f >> 11) & 15) as i32,
+        ((f >> 25) & 15) as usize + 1,
+        ((f >> 29) & 7) as usize + 1,
+        ((f >> 18) & 127) as u8,
     )
 }
 
@@ -14459,6 +14912,8 @@ fn draw_count(x: i16, y: i16, n: u16) {
     }
 }
 
+#[inline(never)]
+#[optimize(size)]
 fn draw_hotbar(_tool: (u8, u8)) {
     let bt = unsafe { BLOCK_TEX };
     let slot = HOTBAR_SLOT;
@@ -14531,6 +14986,8 @@ fn draw_hotbar(_tool: (u8, u8)) {
 
 /// Ten heart pips, left of the hotbar (2 hp each, rounded up).
 /// Experience bar (green) just above the hotbar, filling toward the next level.
+#[inline(never)]
+#[optimize(size)]
 fn draw_xp(xp: i32) {
     let l = xp_level(xp);
     let prog = xp - xp_total(l);
@@ -14549,6 +15006,8 @@ fn draw_xp(xp: i32) {
 /// points each (minecraft.wiki/w/Armor), a half pip for an odd point, so a full
 /// diamond set fills it and a lone helmet is one pip. Grey for iron, cyan once
 /// a diamond piece is worn; hidden when bare.
+#[inline(never)]
+#[optimize(size)]
 fn draw_armor(p: &Player) {
     let (points, _) = armor_points(p);
     if points == 0 {
@@ -14588,6 +15047,8 @@ fn draw_armor(p: &Player) {
     }
 }
 
+#[inline(never)]
+#[optimize(size)]
 fn draw_hearts(health: i32) {
     let total = (MAX_HEALTH / 2) as i16;
     let hearts = ((health + 1) / 2).clamp(0, MAX_HEALTH / 2) as i16;
@@ -14610,6 +15071,8 @@ fn draw_hearts(health: i32) {
 }
 
 /// Ten hunger pips, right of the hotbar (2 food each, rounded up).
+#[inline(never)]
+#[optimize(size)]
 fn draw_food(food: i32) {
     let total = (MAX_FOOD / 2) as i16;
     let pips = ((food + 1) / 2).clamp(0, MAX_FOOD / 2) as i16;
@@ -14715,9 +15178,9 @@ fn menu_scroll_hint(font: &FontAtlas, n: usize, vis: usize, start: usize, x: i16
 // first packet built ends up first in the chain, which is the painter order
 // the immediate-mode code had.
 // 7168, was 8192: the tail of each arena was headroom, and the RAM ceiling
-// wanted it back when the settings card landed. ui_alloc drops a primitive,
-// not the frame, if this ever binds.
-const UI_WORDS: usize = 7168;
+// wanted it back when the settings card landed. The mega-edits branch takes
+// it to 3072; ui_alloc drops a primitive, not the frame, if this ever binds.
+const UI_WORDS: usize = 3072;
 const UI_MAX_PACKETS: usize = 1536;
 static mut UI_POOL: [[u32; UI_WORDS]; RENDER_ARENAS] = [[0; UI_WORDS]; RENDER_ARENAS];
 static mut UI_POOL_N: usize = 0;
@@ -14729,6 +15192,10 @@ static mut UI_FLUSHED: usize = 0;
 /// Start a fresh frame's UI list. Must run before the first sky primitive.
 fn ui_reset() {
     unsafe {
+        if UI_POOL_N > BARS_AT {
+            // The last frame needed the memory the kept bars are in.
+            BARS_FOR = [[0; BARS_KEY]; RENDER_ARENAS];
+        }
         UI_POOL_N = 0;
         UI_N = 0;
         UI_FLUSHED = 0;
@@ -14776,7 +15243,17 @@ fn ui_flush<const N: usize>(ot: &mut OrderingTable<N>, slot: usize) {
         let mut i = UI_N;
         while i > UI_FLUSHED {
             i -= 1;
-            let p = UI_POOL[RENDER_ARENA].as_mut_ptr().add(UI_OFF[i] as usize);
+            let pool = UI_POOL[RENDER_ARENA].as_mut_ptr();
+            let p = pool.add(UI_OFF[i] as usize);
+            if UI_WC[i] == BARS_WC {
+                // An empty node takes the slot; then it leads to the first of
+                // the bars, and the last of them to what the slot held.
+                ot.insert(slot, p, 0);
+                let (last, words) = BARS_LAST[RENDER_ARENA];
+                *pool.add(last as usize) = (words as u32) << 24 | (*p & 0x00FF_FFFF);
+                *p = p.add(1) as u32 & 0x00FF_FFFF;
+                continue;
+            }
             ot.insert(slot, p, UI_WC[i]);
         }
         UI_FLUSHED = UI_N;
@@ -14956,8 +15433,14 @@ fn ui_quad_add_depth(v: [(i16, i16); 4], c: (u8, u8, u8), slot: usize) {
 /// Monochrome line (GP0 0x40).
 /// UI safe-area scale, Q8: 256 is the full 320x240 UI, the smaller steps
 /// shrink the HUD and menus toward the centre for televisions that overscan.
-static mut UI_SCALE_Q8: u16 = 230;
-const UI_SAFE_SCALES: [u16; 4] = [256, 230, 205, 192];
+static mut UI_SCALE_Q8: u16 = 224;
+/// The steps hold an 8-px glyph cell on whole screen pixels -- 8, 7, 6 and 5
+/// px (Q8 256, 224, 192, 160). A fractional shrink (the old 230 and 205)
+/// resampled the font instead: a texel column dropped out of the middle of
+/// some letters and the advance alternated 7/8 px, so shrunk text read badly.
+/// Whole cells also make the advance exactly 7/6/5 px per character, so the
+/// spacing of a line stays even.
+const UI_SAFE_SCALES: [u16; 4] = [256, 224, 192, 160];
 
 // -- PC-only mouse cursor navigation for menus/inventory --------------------
 #[cfg(not(target_arch = "mips"))]
@@ -15138,27 +15621,67 @@ fn ui_quad_textured(v: [(i16, i16); 4], uvs: [(u8, u8); 4], mat: TextureMaterial
 }
 
 /// Text, as one GP0 0x64 sprite per glyph out of the font atlas.
+fn ui_text(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
+    text_run(font, x, y, text, tint, None);
+}
+
+/// One run of text: on the screen, scaled as the UI is, or with `board` over
+/// that quad (a line of a sign), an equal share of its width to each letter.
 ///
 /// The SDK owns atlas padding, packed origins and glyph advances. This sink
 /// only copies its packets into the deferred UI arena.
-fn ui_text(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
-    if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
-        let _ = font.emit_text_packets(x, y, text, tint, ui_packet);
-        return;
-    }
-    let _ = font.emit_text_packets(x, y, text, tint, |words: &[u32]| {
-        if words.len() != 4 {
-            return ui_packet(words);
+#[inline(never)]
+fn text_run(
+    font: &FontAtlas,
+    x: i16,
+    y: i16,
+    text: &str,
+    tint: (u8, u8, u8),
+    board: Option<&[Proj; 4]>,
+) {
+    let plain = unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0;
+    let n = text.len() as i32;
+    let mut mode = 0;
+    let _ = font.emit_text_packets(x, y, text, tint, |w: &[u32]| {
+        if w.len() != 4 {
+            mode = w[0] & 0x9FF;
+            return ui_packet(w);
         }
-        let px = (words[1] & 0xFFFF) as u16 as i16;
-        let py = (words[1] >> 16) as u16 as i16;
-        let pw = (words[3] & 0xFFFF) as u16 as i16;
-        let ph = (words[3] >> 16) as u16 as i16;
+        if let Some(q) = board {
+            // The run's x is 8 pixels a letter: which letter this is.
+            let i = (w[1] & 0xFFFF) as i32 / 8;
+            let at = |a: usize, i: i32| {
+                let (p, r) = (&q[a], &q[a + 1]);
+                xy(
+                    (p.x as i32 + (r.x as i32 - p.x as i32) * i / n) as i16,
+                    (p.y as i32 + (r.y as i32 - p.y as i32) * i / n) as i16,
+                )
+            };
+            let (uv, clut) = (w[2] & 0xFFFF, w[2] & 0xFFFF_0000);
+            return ui_packet(&[
+                packet::FLAT_TEXTURED_QUAD | (w[0] & 0xFF_FFFF),
+                at(0, i),
+                uv | clut,
+                at(0, i + 1),
+                (uv + 8) | (mode << 16),
+                at(2, i),
+                uv + 0x800,
+                at(2, i + 1),
+                uv + 0x808,
+            ]);
+        }
+        if plain {
+            return ui_packet(w);
+        }
+        let px = (w[1] & 0xFFFF) as u16 as i16;
+        let py = (w[1] >> 16) as u16 as i16;
+        let pw = (w[3] & 0xFFFF) as u16 as i16;
+        let ph = (w[3] >> 16) as u16 as i16;
         let mx = ui_map_x(px);
         let my = ui_map_y(py);
         let mw = (ui_map_x(px.wrapping_add(pw)) - mx).max(1);
         let mh = (ui_map_y(py.wrapping_add(ph)) - my).max(1);
-        ui_packet(&[words[0], xy(mx, my), words[2], xy(mw, mh)])
+        ui_packet(&[w[0], xy(mx, my), w[2], xy(mw, mh)])
     });
 }
 
@@ -15263,6 +15786,11 @@ const MENU_PANEL_W: i16 = 272;
 const MENU_PANEL_H: i16 = 176;
 /// Dark ink for text that sits on the panel face rather than on a button.
 const MC_INK: (u8, u8, u8) = (0x3A, 0x3A, 0x3A);
+/// The panel's own warning ink: a card that refused the write, a value that
+/// will not parse. Amber reads on the light face without looking like a label.
+pub(crate) const WARN_INK: (u8, u8, u8) = (0x8A, 0x50, 0x08);
+/// A taller dialog than the pause menu's: full pages (worlds, demos).
+pub(crate) const MENU_PANEL_TALL_H: i16 = 214;
 // PlayStation glyph tints for the button badges.
 const PS_CROSS: (u8, u8, u8) = (0x6E, 0x96, 0xF0);
 const PS_CIRCLE: (u8, u8, u8) = (0xF0, 0x64, 0x5A);
@@ -15478,6 +16006,101 @@ fn screen_tint(player: &Player) {
     }
 }
 
+// The hotbar and the bars above it are over a hundred packets that change a few
+// times a minute. Each arena keeps the ones it last built, chained in draw
+// order, in the last BARS_WORDS of its UI pool behind an empty node, and links
+// them in as one entry while everything they show is the same.
+const BARS_WORDS: usize = 1280;
+const BARS_AT: usize = UI_WORDS - BARS_WORDS;
+/// Pool words left below the bars for what `draw_all_hud` draws after them.
+const BARS_TAIL: usize = 512;
+/// `UI_WC` of that entry; a real packet is never this long.
+const BARS_WC: u8 = 0xFF;
+const BARS_KEY: usize = HOTBAR_VIS + 9;
+/// What each arena's kept bars show. All zero: none kept (the scale is in it).
+static mut BARS_FOR: [[u32; BARS_KEY]; RENDER_ARENAS] = [[0; BARS_KEY]; RENDER_ARENAS];
+/// Pool offset and data words of the last kept packet.
+static mut BARS_LAST: [(u16, u8); RENDER_ARENAS] = [(0, 0); RENDER_ARENAS];
+
+/// Everything `bars_build` reads that can change.
+#[inline(always)]
+fn bars_key(p: &Player) -> [u32; BARS_KEY] {
+    let word = |s: inventory::ItemStack| {
+        s.item as u32 | (s.count as u32) << 8 | (s.durability as u32) << 16
+    };
+    let mut key = [0u32; BARS_KEY];
+    let mut i = 0;
+    unsafe {
+        while i < HOTBAR_VIS {
+            key[i] = word(STOCK.slots[i]);
+            i += 1;
+        }
+        let mut k = 0;
+        while k < 4 {
+            key[i + k] = word(STOCK.armor[k]);
+            k += 1;
+        }
+        key[i + 4] = word(STOCK.offhand);
+        key[i + 5] = UI_SCALE_Q8 as u32 | (ui_offset_x() as u16 as u32) << 16;
+        key[i + 6] = STOCK.selected as u32 | (crate::mode::creative() as u32) << 8;
+    }
+    key[i + 7] = p.xp as u32;
+    key[i + 8] = p.health as u16 as u32 | (p.food as u16 as u32) << 16;
+    key
+}
+
+#[inline(never)]
+#[optimize(size)] // while playing, only when something on them changes
+fn bars_build(p: &Player, tool: (u8, u8), hotbar: bool) {
+    if hotbar {
+        draw_hotbar(tool);
+    }
+    if !crate::mode::creative() {
+        draw_xp(p.xp);
+        draw_armor(p);
+        draw_hearts(p.health);
+        draw_food(p.food);
+    }
+}
+
+/// Queue the kept bars, building them first if they show something else. With
+/// the pool too full to keep them, draw them like everything else.
+#[inline(never)]
+fn bars_link(p: &Player, tool: (u8, u8)) {
+    unsafe {
+        let arena = RENDER_ARENA;
+        let (words, n) = (UI_POOL_N, UI_N);
+        if words + BARS_TAIL > BARS_AT || n >= UI_MAX_PACKETS {
+            return bars_build(p, tool, true);
+        }
+        let key = bars_key(p);
+        if key != BARS_FOR[arena] {
+            BARS_FOR[arena] = [0; BARS_KEY];
+            UI_POOL_N = BARS_AT + 1;
+            bars_build(p, tool, true);
+            let (end, count) = (UI_POOL_N, UI_N);
+            UI_POOL_N = words;
+            UI_N = n;
+            // Close to either limit a packet may have been dropped.
+            if end + 32 > UI_WORDS || count == n || count == UI_MAX_PACKETS {
+                return bars_build(p, tool, true);
+            }
+            let pool = UI_POOL[arena].as_mut_ptr();
+            let mut i = n;
+            while i + 1 < count {
+                let next = pool.add(UI_OFF[i + 1] as usize) as u32 & 0x00FF_FFFF;
+                *pool.add(UI_OFF[i] as usize) = (UI_WC[i] as u32) << 24 | next;
+                i += 1;
+            }
+            BARS_LAST[arena] = (UI_OFF[i], UI_WC[i]);
+            BARS_FOR[arena] = key;
+        }
+        UI_OFF[n] = BARS_AT as u16;
+        UI_WC[n] = BARS_WC;
+        UI_N = n + 1;
+    }
+}
+
 /// The whole HUD stack in one call. Pulled out of the gameplay loop for the
 /// same reason as everything else here: MIPS branches reach +/-128KB and the
 /// loop is at the edge -- the telemetry build, which adds instrumentation to it,
@@ -15503,17 +16126,16 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
         draw_tutorial(font);
         draw_sleep_prompt(font);
     }
-    if menu != MENU_INV && !(1..=3).contains(&menu) {
-        draw_hotbar(tool); // these menus draw it over their dimming
-    }
-    if !crate::mode::creative() {
-        draw_xp(player.xp);
-        draw_armor(&player);
-        draw_hearts(player.health);
-        draw_food(player.food);
+    if menu == 0 {
+        bars_link(&player, tool);
+    } else {
+        // These menus draw the hotbar over their dimming.
+        bars_build(&player, tool, menu != MENU_INV && !(1..=3).contains(&menu));
     }
     draw_hud(font, player);
-    if menu == 0 {
+    // The chunk slot belongs to the coordinate readout: with SHOW COORDINATES
+    // off it is a second line of jargon over the world.
+    if menu == 0 && coords_enabled() {
         draw_chunk_label(font, &player);
     }
 }
@@ -16699,6 +17321,20 @@ const ARMOR_NAMES: [&str; 8] = [
     "DIAMOND BOOTS",
 ];
 
+/// Tool names by class (pick, axe, shovel, sword) and tier (wood, stone, iron,
+/// diamond), spelled the way the crafting list spells them.
+const TOOL_NAMES: [[&str; 4]; 4] = [
+    [
+        "WOOD PICKAXE",
+        "STONE PICKAXE",
+        "IRON PICKAXE",
+        "DIAMOND PICKAXE",
+    ],
+    ["WOOD AXE", "STONE AXE", "IRON AXE", "DIAMOND AXE"],
+    ["WOOD SHOVEL", "STONE SHOVEL", "IRON SHOVEL", "DIAMOND SHOVEL"],
+    ["WOOD SWORD", "STONE SWORD", "IRON SWORD", "DIAMOND SWORD"],
+];
+
 const WOOL_NAMES: [&str; 16] = [
     "WOOL",
     "ORANGE WOOL",
@@ -16807,12 +17443,11 @@ fn block_name(block: u8) -> &'static str {
         FLOWER_R | FLOWER_Y => "FLOWER",
         TALL_GRASS => "TALLGRASS",
         94..=101 => ARMOR_NAMES[(block - ARMOR0) as usize],
-        _ if inventory::tool_item_info(block).is_some() => match inventory::tool_item_info(block).unwrap().0 {
-            TOOL_AXE => "AXE",
-            TOOL_SHOVEL => "SHOVEL",
-            TOOL_SWORD => "SWORD",
-            _ => "PICKAXE",
-        },
+        _ if inventory::is_tool_item(block) => {
+            // The tier is part of the name: a diamond pickaxe is not a pickaxe.
+            let (class, tier) = inventory::tool_item_info(block).unwrap_or((TOOL_PICK, 1));
+            TOOL_NAMES[(class - 1) as usize][(tier - 1) as usize]
+        }
         _ => "BLOCK",
     }
 }
@@ -17259,7 +17894,11 @@ fn furn_tick() {
         unsafe {
             if FURN_USED[i] && FURN_IN_N[i] > 0 && FURN_FUEL[i] >= FUEL_PER_SMELT {
                 let r = smelt_result(FURN_IN[i]);
-                if r != AIR && (FURN_OUT[i] == AIR || FURN_OUT[i] == r) {
+                // A full output slot stops the furnace, as in Java: smelting
+                // into it anyway burned the input and fuel for nothing. Old
+                // demos replay without the limit they were recorded on.
+                let room = FURN_OUT_N[i] < inventory::MAX_STACK as u16 || legacy::active();
+                if r != AIR && (FURN_OUT[i] == AIR || (FURN_OUT[i] == r && room)) {
                     FURN_PROG[i] += 1;
                     if FURN_PROG[i] >= SMELT_TIME {
                         FURN_PROG[i] = 0;

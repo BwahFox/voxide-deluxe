@@ -341,7 +341,7 @@ disc as usual. Audio-CD entries are hidden/refused while recording, and
 the disc-removed recording pause. The side table is tiny and optional; if it
 fills, stop recording or disable further jukebox changes while keeping the take.
 
-## Demo file (v2)
+## Demo file (v3)
 
 ### Card name
 
@@ -380,7 +380,7 @@ All integers little-endian. Header, 44 bytes:
 | 39 | 1 | profile flags: bit 0 invert Y, bit 1 toggle sprint, bit 2 toggle sneak, bit 3 view bobbing, bit 4 raw signed axes (`PROFILE_RAW_AXES`, converted v1 demos) |
 | 40 | 2 | `sim_len` (sim-tick RLE bytes) |
 | 42 | 1 | frozen UI layout revision (`0..99`, `LAYOUT<n>.DAT`; old v2 demos have 0 = historical tables) |
-| 43 | 1 | reserved (0) |
+| 43 | 1 | body codec: `0` = verbatim (a v2 file is exactly this), `1` = one `fastlz_v2` stream |
 
 Body, in order:
 
@@ -388,6 +388,15 @@ Body, in order:
 2. `sim_len` bytes of sim-tick RLE stream;
 3. `audio_len` bytes of 7-byte jukebox command records (present when flag bit 0);
 4. `snapshot_len` bytes of a pruned standard `VOXS` payload (the starting world).
+
+The four length fields always describe the **logical** (decompressed) body.
+When the codec byte is `1` the stored file is shorter than their sum; the block
+count follows the stored length, and the checksum covers the bytes as stored
+(`demo::parse_stored`). `demo::parse_file` and `validate_body` work on the
+logical body, so the stream rules below are unchanged. Version `2` files have
+the same header with byte 43 zero and are read unchanged; a v3 file is only
+written when it is strictly smaller than the verbatim form and decodes back
+byte-identical (`docs/MEGA-EDITS.md` has the sizes).
 
 Total `44 + input_len + sim_len + audio_len + snapshot_len` must fit
 `save::BUF` (`32,560 B`) and the chosen block budget. Use the exact card rule
@@ -406,7 +415,7 @@ The input header checksum covers the final compact header + input + sim + audio
 Legacy v1 (40-byte header, four raw quantised stick axes, `sim_n` inline in
 the event stream, reserved bytes 37..39) is not read by the game; use
 `demo-convert` to rewrite existing `.VXD` files and every `VXDEMO` card file to
-v2. The converter uses deadzone 60 for both sticks, the game defaults (v24 demo snapshots still replay through `legacy.rs` with the old count inventory and inventory-screen rules; v26 reads v25/v24 snapshots, so older v23 snapshots need a build that reads v23);
+v3 (it also re-packs an already-current file when the body codec shrinks it). The converter uses deadzone 60 for both sticks, the game defaults (v24 demo snapshots still replay through `legacy.rs` with the old count inventory and inventory-screen rules; v26 reads v25/v24 snapshots, so older v23 snapshots need a build that reads v23);
 `--move-dz`/`--look-dz` override them for a recording made with other settings,
 and writes exact signed deadzone-scaled axes with `PROFILE_RAW_AXES` so the
 converted replay matches the v1 recording's integer gameplay input exactly.
@@ -836,7 +845,11 @@ Add loading kinds/lines:
   `sim_ticks / 60`). Invalid/truncated demo files are shown as `BAD DEMO` or
   cleaned up.
 - Controls: Cross = play (loads and runs the demo), Square = delete with the
-  same confirm pattern as world delete, Circle = back.
+  same confirm pattern as world delete, Triangle = rename, Circle = back.
+- Rename edits the 8-byte display name at offset 28 on the on-screen keyboard
+  (`demo::name_field`/`demo::patch_name`, `save::rename_demo`). It rewrites the
+  file in place with the same length, so it can never need a block, and it works
+  on a compressed body because only a header field and the checksum change.
 - Deleting calls `card.delete(demo_name)` and refreshes free space. It never
   affects `BESLES-00000VOXIDE..`, `VOXR..`, settings or region files.
 - Demos remain hidden from the normal WORLDS list and from the title PLAY list.
@@ -932,6 +945,14 @@ Add loading kinds/lines:
   and assert return to title; delete demo and assert blocks freed; run a card
   demo with recorded menu/save/exit inputs and assert `card_unchanged` and no
   world save/exit occurs during playback.
+- **v3 body codec:** `tools/voxide-tools/tests/demos.rs` re-packs every
+  committed `assets/demos/DEMO*.VXD`, compares the body byte for byte and pins
+  the total sizes; `tests/demo.rs` covers the container (a v2 file still reads,
+  a compressed body validates only after decompression, a rename on a
+  compressed file keeps the codec and the length) and
+  `tests/codec_v2.rs` proves the two-pass encoder used on console is
+  byte-identical to the buffered one. `examples/demo-card.rs` builds a card
+  image from demo files for the emulator journeys below.
 - **CD demo journey:** boot test disc with a `DEMO1.VXD`, wait for title song end
   (music-lab short length if available), assert CD loading text/world playback
   and return to title; simulate disc removal during load/playback (gate drive

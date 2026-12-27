@@ -9,7 +9,7 @@ mod light;
 use light::{BRIGHT_REACH, COLS, TIERS, TORCH_REACH};
 
 fn empty() -> light::Cols {
-    [[[0; 2]; COLS]; TIERS]
+    [[[0; 4]; COLS]; TIERS]
 }
 
 fn tier(rows: &light::Cols, x: i32, y: i32, z: i32) -> u16 {
@@ -68,7 +68,7 @@ fn the_tiers_are_nested_so_the_count_is_the_level() {
     light::flood(&mut rows, 3, 20, 12, &TORCH_REACH);
     light::flood(&mut rows, 13, 25, 2, &BRIGHT_REACH);
     for col in 0..COLS {
-        for w in 0..2 {
+        for w in 0..4 {
             assert_eq!(rows[2][col][w] & !rows[1][col][w], 0, "tier 3 inside tier 2, column {col}");
             assert_eq!(rows[1][col][w] & !rows[0][col][w], 0, "tier 2 inside tier 1, column {col}");
         }
@@ -130,7 +130,7 @@ fn a_source_too_far_away_sets_nothing() {
     let mut rows = empty();
     assert!(!light::flood(&mut rows, -11, 30, 8, &TORCH_REACH));
     assert!(!light::flood(&mut rows, 8, 30, 27, &TORCH_REACH));
-    assert!(rows.iter().all(|t| t.iter().all(|c| c[0] == 0 && c[1] == 0)));
+    assert!(rows.iter().all(|t| t.iter().all(|c| c.iter().all(|&w| w == 0))));
     // The ring of columns one outside the chunk counts: nine from -1 is -10.
     assert!(!light::reaches_chunk(-11, 8, &TORCH_REACH));
     assert!(light::reaches_chunk(-10, 8, &TORCH_REACH));
@@ -143,7 +143,7 @@ fn a_source_too_far_away_sets_nothing() {
 fn a_flood_never_reads_or_writes_outside_the_rows() {
     // Sources at every corner, edge and just outside of the volume.
     for &x in &[-12, -1, 0, 7, 15, 16, 27] {
-        for &y in &[-12, -1, 0, 31, 63, 64, 75] {
+        for &y in &[-12, -1, 0, 31, 63, 64, 75, 127, 128, 140] {
             for &z in &[-12, -1, 0, 7, 15, 16, 27] {
                 let mut rows = empty();
                 light::flood(&mut rows, x, y, z, &BRIGHT_REACH);
@@ -386,7 +386,7 @@ fn two_torches_take_the_brighter_tier_and_the_runs_are_nested() {
     light::apply(&mut cols, &bits, 4, 30, 8);
     light::apply(&mut cols, &bits, 12, 30, 8);
     for col in 0..COLS {
-        for w in 0..2 {
+        for w in 0..4 {
             assert_eq!(cols[2][col][w] & !cols[1][col][w], 0);
             assert_eq!(cols[1][col][w] & !cols[0][col][w], 0);
         }
@@ -413,9 +413,15 @@ fn the_ring_of_columns_round_the_chunk_holds_the_light_its_faces_take() {
     assert_eq!(tier(&rows, 16, 30, 0), 0, "the far ring is out of reach");
     // Heights off the world have no light and are not read.
     assert_eq!(tier(&rows, 0, -1, 0), 0);
-    assert_eq!(tier(&rows, 0, 64, 0), 0);
+    assert_eq!(tier(&rows, 0, 127, 0), 0);
+    assert_eq!(tier(&rows, 0, 128, 0), 0);
     let mut rows = empty();
     light::flood(&mut rows, 15, 63, 15, &TORCH_REACH);
     assert_eq!(tier(&rows, 16, 63, 16), 3);
-    assert_eq!(tier(&rows, 16, 64, 16), 0);
+    // 64 is a real height now: one step diagonally up and out is still inside
+    // the torch's tier 3.
+    assert_eq!(tier(&rows, 16, 64, 16), 3);
+    assert_eq!(tier(&rows, 16, 67, 16), 2, "six steps: tier 2");
+    assert_eq!(tier(&rows, 16, 73, 16), 0);
+    assert_eq!(tier(&rows, 16, 128, 16), 0);
 }

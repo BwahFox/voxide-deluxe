@@ -31,6 +31,13 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.2 (demo pacing/menu-close replay, startup jump fix, PC-port merge) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism, quick move, furnace texture/UI) | 2,760 B (`psoxide-pgo ram`; 872 B boot-overlay headroom; cache/inline gates pass) |
 
+The `wip/mega-edits` experiment (not for release) spends draw distance and the
+world-quad/AO/UI pools on a 20,000-record edit store, restoring most of 1.1.3's
+plant density (128 plant quads vs 256; 192 per-chunk entries unchanged): `.bss`
+is 718,224 B (375,936 B below 1.1.3) with 382,648 B of boot-overlay headroom, a
+3x3 loaded chunk ring, 512 world quads and 32 AO quads. See
+`docs/MEGA-EDITS.md` for the full budget and the save-cap behaviour.
+
 The diagnostic receipts/gate disc adds state blocks and helper code on top of
 the shipping image; its build uses `GATE_PGO_VARIANT=hot=250` (less inlining
 than shipping's `hot=500`) so it fits again (the old `hot=500` receipts link
@@ -78,17 +85,20 @@ small helper over the existing 24-drop pool; no new save fields or buffers.
 ## World edits
 
 Edits are kept (edits.rs) as disjoint axis-aligned boxes of one block each in world
-coordinates: 4,096 records across at most 256 home chunks, 8 B per record (x/z 15-bit
-offset, 7-bit extents, y0/y1 6-bit, block u8; dimension implicit in sorted runs). A single
-cell, line, wall, floor, roof or filled cuboid of one block is one record, even across
-chunk borders, up to 128 cells (8 chunks) per horizontal axis and x/z ±16,384 blocks.
-Overwriting a cell splits its box around it. A save (VOXS v26; same layout as v25, reads and migrates v25/v24) writes packed
-records: single cell 3 B, x-run 4 B, chunk-local box 5 B, world box/line/ribbon
-6 B. Older saves go through `docs/SAVE-CONVERSION.md`; adjacent same-block v21
-boxes merge into one world box on load. When the store
-is full an edit that needs a new or split record is refused and the toast WORLD EDIT LIMIT
-shows; a blast logs its craters only if all of them fit, so a crater never comes back half
-filled. On chunk regeneration `sync_chunk` drops matching cells inside that chunk (clipping
+coordinates: 4,096 records (`wip/mega-edits`: 20,000) across at most 256 home chunks
+(2,560), 8 B per record (x/z 15-bit offset, 7-bit extents, block u8; dimension implicit
+in sorted runs) plus a 7-bit kind stream that also carries the y0/y1 high bit for the
+128-tall chunks. A single cell, line, wall, floor, roof or filled cuboid of one block is
+one record, even across chunk borders, up to 128 cells (8 chunks) per horizontal axis
+and x/z ±16,384 blocks. Overwriting a cell splits its box around it. A save
+(VOXS v28; reads and migrates v26/v25, not the unreleased v27) writes packed records:
+single cell 3 B (4 B as a zero-length run at y >= 64), x-run 4 B, chunk-local box 5 B,
+small world box 5 B, a 7 B extended record for lines and ribbons, and an 8 B one for
+oversized world boxes; chunk headers are 5 B and a save may name 1,280 of them. Older saves go through
+`docs/SAVE-CONVERSION.md`; adjacent same-block v21 boxes merge into one world box on
+load. When the store is full an edit that needs a new or split record is refused and
+the toast WORLD EDIT LIMIT shows; a blast logs its craters only if all of them fit, so
+a crater never comes back half filled. On chunk regeneration `sync_chunk` drops matching cells inside that chunk (clipping
 a cross-chunk box if needed); `clear_chunk` clips boxes to the rest of the world and is
 atomic if the split cannot fit.
 
@@ -98,6 +108,27 @@ ascending +Z/+X/-Z/-X. The six extra states take ids 233..238 after the 16-id
 tool-item reserve (217..232), so no old world-cell or inventory stack id moved.
 No new pool, buffer or save section is added: rail state is the existing block
 byte in the edit store and save payload.
+
+The `wip/mega-edits` experiment raises the in-RAM store to 20,000 records
+across 2,560 chunk names and packs the shape kind to 5 bits a record. It pays
+for the extra RAM from the render side (draw distance, world quads, AO) and
+keeps 1.1.3's plant density: 128 plant-pool quads and 192 per-chunk
+plant/shape entries. VOXS v27 spends 14 of the card's 15 data blocks on a world
+and keeps one for the settings file: `CARD_MAX` 106,404 B over 1,280 five-byte
+chunk headers. That holds 35,461 single-cell edits, a full 20,000-record store
+of small world boxes, or about 15,200 extended (7 B) records; anything over the
+budget gets an explicit `WORLD EDIT LIMIT - NOT SAVED`. The wider `BUF`/`JOB`
+costs about 163 KB of `.bss`, paid from the banked render trades. A coalescing
+pass runs before the check, so fragmented pieces are repacked first. Proven on
+the PS1 build: a full 20,000-record world loads and re-saves in its 14 blocks
+with one block free, and again with the settings file in the last free block
+(a same-name save reuses its own chain). The card file is written through the
+game's own codec, so those 14 blocks are the ceiling, not the norm: the Sprawl
+writes back as **one** block, and the raw budget is what the preflight reserves
+for a store the encoder cannot shrink. The v2 encoder adds a 16 KiB
+`SAVE_TABLES` static (the 24 KiB `PACKED` scratch was already there), leaving
+124,104 B free RAM in the shipping variant.
+Details and the RAM trades are in `docs/MEGA-EDITS.md`.
 
 ## Redstone
 

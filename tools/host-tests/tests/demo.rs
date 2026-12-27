@@ -8,6 +8,10 @@
 mod demo;
 #[path = "../../../game/src/edits.rs"]
 mod edits;
+#[path = "../../../game/src/fastlz.rs"]
+mod fastlz;
+#[path = "../../../game/src/fastlz_v2.rs"]
+mod fastlz_v2;
 
 use demo::*;
 use edits::{Edits, CARD_MAX};
@@ -271,6 +275,58 @@ fn header_checksum_and_slot_patch_round_trip() {
 }
 
 #[test]
+fn a_rename_keeps_the_file_valid_and_only_touches_the_name() {
+    let body = b"hello demo body";
+    let mut file = vec![0u8; HEADER_LEN + body.len()];
+    let h = Header {
+        flags: 0,
+        frame_count: 0,
+        sim_ticks: 0,
+        input_len: 0,
+        sim_len: 0,
+        audio_len: 0,
+        snapshot_len: body.len() as u32,
+        checksum: 0,
+        world_name: *b"WORLD 01",
+        slot: 7,
+        look_speed_x: 100,
+        look_speed_y: 100,
+        profile_flags: 0,
+        layout: 0,
+    };
+    let mut hdr = [0u8; HEADER_LEN];
+    write_header(&mut hdr, &h);
+    file[..HEADER_LEN].copy_from_slice(&hdr);
+    file[HEADER_LEN..].copy_from_slice(body);
+    let len = file.len();
+    assert!(seal(&mut file, len));
+    let before = file.clone();
+
+    let name = name_field(b"castle keep");
+    assert_eq!(name, *b"castle k");
+    let n = file.len();
+    assert!(patch_name(&mut file, &name));
+    assert_eq!(file.len(), n, "a rename never changes the length");
+
+    let parsed = parse_file(&file).expect("still sealed and valid");
+    assert_eq!(parsed.world_name, *b"castle k");
+    // Everything else is byte-identical apart from the name and the checksum.
+    for (i, (&a, &b)) in before.iter().zip(file.iter()).enumerate() {
+        if (28..36).contains(&i) || (24..28).contains(&i) {
+            continue;
+        }
+        assert_eq!(a, b, "byte {i} changed");
+    }
+    // Short names pad with spaces, and a non-ASCII byte is dropped.
+    assert_eq!(name_field(b"AB"), *b"AB      ");
+    assert_eq!(name_field(b"A\xFFB"), *b"AB      ");
+    assert_eq!(name_field(b""), *b"        ");
+    // A file that is not a demo is refused rather than half-written.
+    let mut junk = vec![0u8; 64];
+    assert!(!patch_name(&mut junk, &name));
+}
+
+#[test]
 fn header_cheat_flags_round_trip_and_unknown_bits_are_rejected() {
     let body = b"body";
     let mut file = vec![0u8; HEADER_LEN + body.len()];
@@ -476,4 +532,197 @@ fn prune_keeps_a_cross_chunk_v24_ribbon_whole() {
     assert_eq!(pr.records, 0);
     r.truncate(pr.len);
     assert_eq!(Edits::validate_packed(&r), Some(r.len()));
+}
+
+/// The v3 container: a demo whose body is one v2 stream. The header keeps
+/// describing the *logical* body, so every field means the same thing it did
+/// in v2; only `body_codec` and the stored length change.
+#[test]
+fn a_compressed_body_round_trips_through_the_container() {
+    // A real body: an event stream, a sim stream and a snapshot.
+    let frames = 600u32;
+    let ticks = frames;
+    let states: Vec<FrameState> = (0..frames)
+        .map(|f| FrameState::with_buttons(if f % 3 == 0 { 0x4000 } else { 0 }, 1))
+        .collect();
+    let (input, sim) = encode_frames(&states);
+    let snapshot = vec![0x5Au8; 4096];
+    let mut body = Vec::new();
+    body.extend_from_slice(&input);
+    body.extend_from_slice(&sim);
+    body.extend_from_slice(&snapshot);
+
+    let h = Header {
+        flags: FLAG_MODAL_FRAMES,
+        frame_count: frames,
+        sim_ticks: ticks,
+        input_len: input.len() as u16,
+        sim_len: sim.len() as u16,
+        audio_len: 0,
+        snapshot_len: snapshot.len() as u32,
+        checksum: 0,
+        world_name: *b"WORLD 01",
+        slot: 3,
+        look_speed_x: 100,
+        look_speed_y: 100,
+        profile_flags: 0,
+        layout: 0,
+    };
+    let mut file = vec![0u8; HEADER_LEN + body.len()];
+    let mut hdr = [0u8; HEADER_LEN];
+    write_header(&mut hdr, &h);
+    file[..HEADER_LEN].copy_from_slice(&hdr);
+    file[HEADER_LEN..].copy_from_slice(&body);
+    let len = file.len();
+    assert!(seal(&mut file, len));
+    assert!(parse_file(&file).is_some(), "the verbatim form is valid");
+
+    // Compress it the way the recording path does.
+    let mut t = fastlz::Tables::new();
+    let mut packed = vec![0u8; fastlz_v2::v2_bound(body.len())];
+    let n = fastlz_v2::compress_v2_stream(&body, &mut packed, &mut t).expect("encode");
+    assert!(n < body.len(), "a repeating body must compress ({n} of {})", body.len());
+
+    let mut file2 = vec![0u8; HEADER_LEN + n];
+    file2[..HEADER_LEN].copy_from_slice(&file[..HEADER_LEN]);
+    file2[HEADER_LEN..].copy_from_slice(&packed[..n]);
+    // Same sequence the recording path uses: patch the header copy, then seal.
+    let mut hdr2 = [0u8; HEADER_LEN];
+    hdr2.copy_from_slice(&file2[..HEADER_LEN]);
+    set_body_codec(&mut hdr2, CODEC_V2);
+    file2[..HEADER_LEN].copy_from_slice(&hdr2);
+    assert_eq!(file2[43], CODEC_V2);
+    let stored = file2.len();
+    assert!(seal(&mut file2, stored));
+
+    // The container reads it, and knows it is compressed.
+    assert_eq!(body_codec(&file2), CODEC_V2);
+    let parsed = parse_stored(&file2).expect("stored header + checksum");
+    assert_eq!(parsed.slot, 3);
+    assert_eq!(parsed.frame_count, frames);
+    assert_eq!(body_len(&parsed), Some(body.len()));
+    // ... while the strict verbatim reader refuses it: the streams are not at
+    // the offsets the header names until the body is decompressed.
+    assert!(parse_file(&file2).is_none(), "parse_file is verbatim-only");
+
+    // Decompress and validate exactly as playback does.
+    let mut back = vec![0u8; body.len()];
+    assert_eq!(
+        psx_mc::v2::decompress(&file2[HEADER_LEN..], &mut back),
+        Some(body.len())
+    );
+    assert_eq!(back, body);
+    assert!(validate_body(&parsed, &back));
+
+    // Any damage to the stored body fails the checksum before the codec sees it.
+    let mut bad = file2.clone();
+    let mid = HEADER_LEN + n / 2;
+    bad[mid] ^= 0xFF;
+    assert!(parse_stored(&bad).is_none());
+
+    // Renaming works on the stored form: the header field moves and the
+    // checksum is recomputed over the compressed bytes, with no decoding and no
+    // change of length.
+    let stored_len = file2.len();
+    let name = name_field(b"DEEP MINE");
+    assert!(patch_name(&mut file2, &name));
+    assert_eq!(file2.len(), stored_len, "a rename never changes the length");
+    let renamed = parse_stored(&file2).expect("still sealed");
+    assert_eq!(renamed.world_name, *b"DEEP MIN");
+    assert_eq!(body_codec(&file2), CODEC_V2, "a rename keeps the codec");
+    let mut back = vec![0u8; body.len()];
+    assert_eq!(
+        psx_mc::v2::decompress(&file2[HEADER_LEN..], &mut back),
+        Some(body.len())
+    );
+    assert_eq!(back, body, "the renamed body still decodes");
+    assert!(validate_body(&renamed, &back));
+}
+
+/// A v2 file (one byte shorter header semantics: byte 43 unused, always zero)
+/// is still a demo this build plays. It is exactly a v3 file whose body codec
+/// is `CODEC_NONE`, and it must keep validating without being rewritten.
+#[test]
+fn a_v2_file_is_still_readable_as_v3_verbatim() {
+    // The smallest well-formed file: no frames, no audio, a one-byte snapshot.
+    let h = Header {
+        flags: 0,
+        frame_count: 0,
+        sim_ticks: 0,
+        input_len: 0,
+        sim_len: 0,
+        audio_len: 0,
+        snapshot_len: 1,
+        checksum: 0,
+        world_name: *b"WORLD 01",
+        slot: 2,
+        look_speed_x: 100,
+        look_speed_y: 100,
+        profile_flags: 0,
+        layout: 0,
+    };
+    let mut hdr = [0u8; HEADER_LEN];
+    write_header(&mut hdr, &h);
+    let mut file = vec![0u8; HEADER_LEN + 1];
+    file[..HEADER_LEN].copy_from_slice(&hdr);
+    file[HEADER_LEN] = 0x11;
+    let len = file.len();
+    assert!(parse_file(&file).is_none(), "unsealed");
+    assert!(seal(&mut file, len));
+    assert_eq!(body_codec(&file), CODEC_NONE);
+    // Re-stamp the header to v2 and reseal.
+    file[4..6].copy_from_slice(&2u16.to_le_bytes());
+    let len = file.len();
+    assert!(seal(&mut file, len), "a v2 header still seals");
+    assert_eq!(body_codec(&file), CODEC_NONE);
+    let h = parse_file(&file).expect("a v2 file is readable");
+    let stored = parse_stored(&file).expect("stored container");
+    assert_eq!(h.frame_count, stored.frame_count);
+    // An unknown codec byte or version is not a file this build can play.
+    let mut bad = file.clone();
+    bad[43] = CODEC_V2 + 1;
+    assert!(parse_header(&bad).is_none(), "unknown codec");
+    let mut bad = file.clone();
+    bad[4..6].copy_from_slice(&1u16.to_le_bytes());
+    assert!(parse_header(&bad).is_none(), "v1 is not a v2 header");
+    // A v2 header has no codec byte, so it cannot claim a compressed body.
+    let mut bad = file.clone();
+    bad[43] = CODEC_V2;
+    assert!(parse_header(&bad).is_none(), "v2 claims a codec");
+    let mut bad = file;
+    bad[4..6].copy_from_slice(&(VERSION + 1).to_le_bytes());
+    assert!(parse_header(&bad).is_none(), "a newer version is refused");
+}
+
+/// The display name is exactly eight bytes, space-padded. A rename must keep
+/// the spaces a name can contain (only the padding is trimmed for editing), and
+/// it must never accept a byte the card manager would reject.
+#[test]
+fn the_name_field_pads_truncates_and_keeps_inner_spaces() {
+    assert_eq!(name_field(b"CASTLE T"), *b"CASTLE T");
+    assert_eq!(name_field(b"AB"), *b"AB      ");
+    assert_eq!(name_field(b""), *b"        ");
+    assert_eq!(name_field(b"TOO LONG NAME"), *b"TOO LONG");
+    // Non-printable bytes cannot reach the field through the keyboard, but a
+    // corrupt header must not smuggle them into a reseal: they are dropped.
+    assert_eq!(name_field(&[0x00, 0x7F, b'O', b'K']), *b"OK      ");
+
+    // A name with a space survives a patch/reseal round trip.
+    let mut file = vec![0u8; HEADER_LEN + 1];
+    let h = Header {
+        world_name: *b"CASTLE T",
+        slot: 1,
+        look_speed_x: 100,
+        look_speed_y: 100,
+        snapshot_len: 1,
+        ..Header::EMPTY
+    };
+    let mut hdr = [0u8; HEADER_LEN];
+    write_header(&mut hdr, &h);
+    file[..HEADER_LEN].copy_from_slice(&hdr);
+    let len = file.len();
+    assert!(seal(&mut file, len));
+    assert!(patch_name(&mut file, &name_field(b"OLD MINE")));
+    let h = parse_file(&file).expect("renamed file");
+    assert_eq!(h.world_name, *b"OLD MINE");
 }

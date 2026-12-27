@@ -64,6 +64,21 @@ tune-lab = []
 # clock as VOXIDE_LAB_DAY and moves the respawn point 7 blocks east and 5
 # north of the world spawn once, as sleeping in a bed would. Never ship.
 save-lab = []
+# Headless encoder timing only (main_menu -> cmp_lab): compresses 32 KiB with
+# no redundancy on the way into the title screen, so the route log's freeze is
+# the codec's worst case. Never ship.
+cmp-lab = []
+# cmp-lab through src/fastlz.rs instead of the SDK's linear scan: the same
+# 32 KiB in the same buffers, so the two discs' stalls are one comparison.
+# Never ship.
+cmp-lab-chain = []
+# cmp-lab through src/fastlz_v2.rs: long matches, lazy search and split Huffman,
+# and it decodes its own output before returning so a wrong stream shows in the
+# route log. Never ship.
+cmp-lab-v2 = []
+# cmp-lab-v2 plus a 20 M-iteration volatile spin, to prove the lab is reached
+# and to calibrate the route log against a known workload. Never ship.
+cmp-lab-spin = ["cmp-lab-v2"]
 # save-lab plus a pulled card: the first save stops after its third card
 # frame as if the card were removed there. Never ship.
 save-pull = ["save-lab"]
@@ -114,7 +129,7 @@ psx-math = { path = "../.psoxide/sdk/crates/psx-math" }
 psx-gte  = { path = "../.psoxide/sdk/crates/psx-gte" }
 psx-spu  = { path = "../.psoxide/sdk/crates/psx-spu" }
 psx-pack = { path = "../.psoxide/sdk/crates/psx-pack" }
-psx-mc   = { path = "../.psoxide/sdk/crates/psx-mc" }
+psx-mc   = { path = "../.psoxide/sdk/crates/psx-mc", features = ["compress"] }
 psx-settings = { path = "../.psoxide/sdk/crates/psx-settings" }
 psx-fx   = { path = "../.psoxide/sdk/crates/psx-fx" }
 qrcodegen-no-heap = { version = "1.8.1", optional = true }

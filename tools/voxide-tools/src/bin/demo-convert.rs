@@ -1,4 +1,4 @@
-//! Convert legacy VXDM v1 demos to the current v2 format.
+//! Convert legacy VXDM v1 demos to the current v3 format.
 //!
 //! Converted sticks use `PROFILE_RAW_AXES`: the v1 raw quantised axes are
 //! passed through the chosen deadzones once and stored as exact signed
@@ -288,19 +288,47 @@ fn convert_v1(data: &[u8], move_dz: i16, look_dz: i16) -> Result<(Vec<u8>, V1Hea
     Ok((out, h))
 }
 
+/// True for a demo this tool already understands: a v2 (verbatim) or v3
+/// (possibly compressed body) container.
+fn is_current(data: &[u8]) -> bool {
+    data.len() >= 6 && &data[..4] == b"VXDM" && get_u16(data, 4) >= 2 && get_u16(data, 4) <= demo::VERSION
+}
+
+/// Rewrite a current container as a v3 file when its body compresses, and leave
+/// it alone when it does not. `pack` validates the container and proves the
+/// stream by decoding it back, so handing it an already-compressed file is a
+/// no-op.
+fn repack(mut data: Vec<u8>) -> Vec<u8> {
+    voxide_tools::demo_pack::pack(&mut data);
+    data
+}
+
 fn convert_file(path: &std::path::Path, move_dz: i16, look_dz: i16) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if data.len() >= 6 && &data[..4] == b"VXDM" && get_u16(&data, 4) == demo::VERSION {
-        if demo::parse_file(&data).is_some() {
-            println!("{}: already v2 ({} bytes)", path.display(), data.len());
-            return Ok(());
+    if is_current(&data) {
+        if demo::parse_stored(&data).is_none() {
+            return Err(format!("{}: current demo is invalid", path.display()));
         }
-        return Err(format!("{}: v2 demo is invalid", path.display()));
+        let out = repack(data.clone());
+        if out.len() < data.len() {
+            std::fs::write(path, &out).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!(
+                "{}: v3 pack {} -> {} bytes, {} blocks",
+                path.display(),
+                data.len(),
+                out.len(),
+                demo::blocks_for_len(out.len())
+            );
+        } else {
+            println!("{}: already current ({} bytes)", path.display(), data.len());
+        }
+        return Ok(());
     }
     let (out, h) = convert_v1(&data, move_dz, look_dz)?;
+    let out = repack(out);
     std::fs::write(path, &out).map_err(|e| format!("{}: {e}", path.display()))?;
     println!(
-        "{}: v1 -> v2 ({} -> {} bytes, {} frames, slot {})",
+        "{}: v1 -> v3 ({} -> {} bytes, {} frames, slot {})",
         path.display(),
         data.len(),
         out.len(),
@@ -336,15 +364,34 @@ fn convert_card(path: &std::path::Path, move_dz: i16, look_dz: i16) -> Result<()
             .read(&name, &mut buf)
             .map_err(|e| format!("{}: {name}: {e:?}", path.display()))?;
         let data = &buf[..len];
-        if len >= 6 && &data[..4] == b"VXDM" && get_u16(data, 4) == demo::VERSION {
-            if demo::parse_file(data).is_none() {
-                return Err(format!("{}: {name}: existing v2 demo is invalid", path.display()));
+        if is_current(data) {
+            if demo::parse_stored(data).is_none() {
+                return Err(format!("{}: {name}: existing demo is invalid", path.display()));
             }
-            println!("{}: {name} already v2 ({len} bytes, {} blocks)", path.display(), e.blocks);
+            let packed = repack(data.to_vec());
+            if packed.len() < len {
+                match card.write(&name, DEMO_TITLE, &packed) {
+                    Ok(()) => {}
+                    Err(psx_mc::Error::NoSpace) => card
+                        .write_in_place(&name, DEMO_TITLE, &packed)
+                        .map_err(|e| format!("{}: {name} write_in_place: {e:?}", path.display()))?,
+                    Err(e) => return Err(format!("{}: {name} write: {e:?}", path.display())),
+                }
+                converted += 1;
+                println!(
+                    "{}: {name} v3 pack {len} -> {} bytes, {} blocks",
+                    path.display(),
+                    packed.len(),
+                    demo::blocks_for_len(packed.len())
+                );
+            } else {
+                println!("{}: {name} already current ({len} bytes, {} blocks)", path.display(), e.blocks);
+            }
             continue;
         }
         let (out, h) = convert_v1(data, move_dz, look_dz)
             .map_err(|e| format!("{}: {name}: {e}", path.display()))?;
+        let out = repack(out);
         match card.write(&name, DEMO_TITLE, &out) {
             Ok(()) => {}
             Err(psx_mc::Error::NoSpace) => card
@@ -354,7 +401,7 @@ fn convert_card(path: &std::path::Path, move_dz: i16, look_dz: i16) -> Result<()
         }
         converted += 1;
         println!(
-            "{}: {name} v1 -> v2 ({} -> {} bytes, {} blocks, {} frames, slot {})",
+            "{}: {name} v1 -> v3 ({} -> {} bytes, {} blocks, {} frames, slot {})",
             path.display(),
             len,
             out.len(),
