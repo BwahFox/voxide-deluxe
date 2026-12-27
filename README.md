@@ -314,15 +314,18 @@ Holding up or down in any menu autorepeats after a beat.
 
 Craft a JUKEBOX at a crafting table from 8 planks and a diamond (8 planks and
 one diamond ore here). L2 on a placed jukebox opens its picker: the eleven
-in-game SOUNDTRACK pieces are listed. Square cycles the play mode (ONCE /
-LOOP / ALL; ONCE plays a track and stops), Cross plays the highlighted track,
-Triangle stops playback, and Circle closes the picker while playback
-continues. Normal background music waits while the jukebox is active and
-resumes after it stops.
+in-game SOUNDTRACK pieces are listed first, followed by the tracks of an audio
+CD in the drive. Square cycles the play mode (ONCE / LOOP / ALL; ONCE plays a
+track and stops), Cross plays the highlighted track, Triangle stops playback,
+and Circle closes the picker while playback continues. Normal background music
+waits while the jukebox is active and resumes after it stops.
 
-The mega-edits branch dropped audio-CD (CD-DA) playback to free RAM: the
-soundtrack list requires the game disc in the drive, and with no disc the
-picker says `INSERT DISC`. The disc can no longer be swapped for a music CD.
+The console has one disc drive: to play a real music CD, open the lid and swap
+the game disc for the CD when the picker says `AUDIO CD: INSERT DISC`; the game
+keeps running from RAM and swaps back the same way for the soundtrack or a
+restart. Audio CDs show numbered tracks, not song names. The soundtrack list
+is hidden unless the game disc is in the drive (with an audio CD inserted only
+its tracks are listed, and with no disc the picker says `INSERT DISC`).
 
 ### Demos
 
@@ -351,8 +354,8 @@ STOP RECORDING..., which offers resume, save or discard. Saving prunes the
 starting snapshot to the chunks the take visited and writes one hidden
 `BESLES-00000VXDEMO01..99` card file. If the game disc is removed, recording
 pauses with `GAME DISC REMOVED` until the disc returns or the take is saved or
-discarded. The jukebox offers only built-in soundtrack pieces and replays the
-chosen play/stop actions.
+discarded. The jukebox only offers built-in soundtrack pieces during recording
+and replays the chosen play/stop actions; audio CDs are blocked.
 
 Triangles on the WORLDS screen opens the hidden DEMOS list: Cross plays a
 demo, Square deletes it after confirmation, Circle backs out. The title

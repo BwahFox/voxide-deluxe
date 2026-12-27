@@ -38,7 +38,6 @@ These are the measured steps, not estimates. Each row is a build that linked.
 
 | Trade | Freed |
 | --- | ---: |
-| Jukebox CD-DA support removed (soundtrack is XA only) | 2,856 B `.text`, 64 B `.data` |
 | `GRID` 5x5 -> 3x3 loaded chunk ring (render ring was already 3x3) | ~105,700 B |
 | `CHUNKS` 8,000 (first draft) -> 2,560 home/protected-chunk tables | 27,200 B vs the 8,000 draft (1.1.3 held 256) |
 | World quads 1536 -> 512, near tris 1536 -> 512 | 180,224 B |
@@ -48,6 +47,10 @@ These are the measured steps, not estimates. Each row is a build that linked.
 | Face arena 1224 -> 1150 faces/slot | 4,440 B |
 | 5-bit packed shape kind (was one byte per record) | 7,499 B at 20,000 (24,574 B at 65,535) |
 | Draw distance 20 -> 16 blocks (`DRAW_BLOCKS`; `RENDER_R` 2 -> 1) | mesh ring, plant and AO pools sized from it |
+
+CD-DA playback was dropped for a while (2,856 B `.text`, 64 B `.data`) and has
+since been restored: with 219.7 KB of boot overlay and the store's own headroom
+left, 2.9 KB of code buys back a player feature and costs no RAM.
 
 The load-bearing ones are the draw distance and the chunk ring. At
 `DRAW_BLOCKS = 16` the render ring is 3x3 chunks, so the fifth ring of loaded
