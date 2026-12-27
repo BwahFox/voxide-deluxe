@@ -1168,7 +1168,7 @@ static mut SET_SNEAK_TOGGLE: bool = false; // Circle toggles sneak instead of ho
 /// Latched sneak state for the toggle option (session only).
 static mut SNEAK_LATCH: bool = false;
 const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
-const SETTINGS_TITLE: &str = "Voxide Deluxe";
+const SETTINGS_TITLE: &str = "VoXide Settings";
 const ACT_FORWARD: usize = 0;
 const ACT_BACK: usize = 1;
 const ACT_LEFT: usize = 2;

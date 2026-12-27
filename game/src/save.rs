@@ -120,8 +120,36 @@ pub(crate) fn demo_name_str(buf: &[u8; psx_mc::MAX_NAME_LEN]) -> &str {
     // SAFETY: demo_name writes ASCII digits into an ASCII template.
     unsafe { core::str::from_utf8_unchecked(buf) }
 }
-/// Human-readable label shown by the console's memory-card manager.
-const FILE_TITLE: &str = "VOXIDE DELUXE";
+/// The label the console's memory-card manager lists a file under: the world's
+/// own eight-character name, trailing spaces trimmed, and the file's two-digit
+/// number, so two worlds called the same still read apart (GTA2 titles each
+/// save with the player's name and a number).
+#[inline]
+fn world_title<'a>(
+    name: &[u8; NAME_BYTES],
+    slot: u8,
+    out: &'a mut [u8; NAME_BYTES + 3],
+) -> &'a str {
+    let mut len = 0;
+    while len < NAME_BYTES {
+        out[len] = name[len];
+        len += 1;
+    }
+    while len > 0 && out[len - 1] == b' ' {
+        len -= 1;
+    }
+    if len == 0 {
+        out[..5].copy_from_slice(b"WORLD");
+        len = 5;
+    }
+    let n = slot as u16 + 1;
+    out[len] = b' ';
+    out[len + 1] = b'0' + (n / 10) as u8;
+    out[len + 2] = b'0' + (n % 10) as u8;
+    // SAFETY: clean_name keeps every byte printable ASCII, and the number is
+    // two digits.
+    unsafe { core::str::from_utf8_unchecked(&out[..len + 3]) }
+}
 /// Demo files' memory-card title.
 pub(crate) const DEMO_TITLE: &str = "VOXIDE DEMO";
 
@@ -1867,12 +1895,18 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
         return Err(McError::NoSpace);
     }
     let icon = crate::card_icon::grass_block();
+    let mut title_name = [b' '; NAME_BYTES];
+    if main.len() >= OFF_NAME + NAME_BYTES {
+        title_name.copy_from_slice(&main[OFF_NAME..OFF_NAME + NAME_BYTES]);
+    }
+    let mut title_buf = [0u8; NAME_BYTES + 3];
+    let title = world_title(&title_name, target, &mut title_buf);
     if !part.is_empty() {
         let s = next[region] as usize - 1;
         crate::card_icon::write_in_place_with_icon(
             card,
             REGION_NAMES[region][s],
-            FILE_TITLE,
+            title,
             part,
             &icon,
         )?;
@@ -1890,7 +1924,7 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     crate::card_icon::write_packed_with_icon(
         card,
         target_name,
-        FILE_TITLE,
+        title,
         main,
         stored,
         psx_mc::Codec::V2,
