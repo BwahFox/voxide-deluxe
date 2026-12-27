@@ -362,12 +362,16 @@ Two things this does **not** do yet:
   used 13 blocks now leaves 13 free), not a bigger `CAP`. Turning the win into
   capacity means encoding before the preflight — which is the staged encoder
   again, not a new format.
-* **It is not in-place.** `write_compressed` goes through `write_inner`, which
-  keeps the old file allocated until the new one is complete, unlike the
-  `write_in_place` the save path used. A compressed replacement is 2–3 blocks so
-  this fits in practice, but on a card with no free block at all the re-save is
-  refused. The fix is a `write_compressed_in_place` in the SDK next to
-  `write_in_place` (`write_in_place_inner` is private today).
+* **It is not in-place, and that is a regression today.** `write_compressed`
+  goes through `write_inner`, which allocates the *whole* new file before
+  releasing the old one, unlike the `write_in_place` the save path used. A card
+  whose world already fills it has no second copy of room, so a 14-block world
+  that re-saves fine today would now be refused with `MEMORY CARD FULL`. Any
+  compressed replacement is only 2–3 blocks, so this disappears the moment the
+  world is stored compressed — but the *first* save on an already-full card
+  fails, which makes this build a measurement build, not a shippable one. The
+  fix is a `write_compressed_in_place` in the SDK next to `write_in_place`
+  (`write_in_place_inner` is private today).
 
 ### The encoder's finder is the real blocker, and it has a measured fix
 
