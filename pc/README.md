@@ -373,9 +373,10 @@ felt: the mean/median/p95 height step between adjacent columns, and the share of
 it runs over ssh, in a build log, or headless, and produces the same pixels
 every time. The far plane is whatever you ask for: `--radius 1024` samples
 2049x2049 columns (about a second), `--radius 2048` samples four times that.
-Useful extras: `--haze F` / `--haze-from F` control the distance wash (0.35 and
-0.55 by default, `--haze 0` removes it), `--fov DEG` sets the field of view, and
-`--flat` / `--sky` inspect those world types.
+Useful extras: `--haze F` sets how strongly distance washes to sky colour
+(0.55 by default, `--haze 0` removes it entirely) and `--haze-from F` where the
+wash starts as a fraction of `--radius` (0.55 by default); `--fov DEG` sets the
+field of view, and `--flat` / `--sky` inspect those world types.
 
 Both share `--seed`, and `map` also takes `--origin X,Z` and `--scale PX`.
 
