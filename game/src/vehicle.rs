@@ -882,14 +882,22 @@ pub fn render(cam: &Camera, count: &mut usize) {
                     emit_box(cam, x - 14, y + 10, z - 24, x + 14, y + 16, z + 24, dark, count);
                 }
             } else {
+                // An open iron tub on its rails: a floor, two long sides and
+                // two ends, so there is an inside to sit in.
                 let iron = (156, 160, 168);
                 let dark = (78, 82, 90);
-                emit_box(cam, x - 22, y + 4, z - 22, x + 22, y + 20, z + 22, iron, count);
-                emit_box(cam, x - 15, y + 14, z - 15, x + 15, y + 20, z + 15, dark, count);
-                emit_box(cam, x - 22, y, z - 20, x - 16, y + 7, z - 14, dark, count);
-                emit_box(cam, x + 16, y, z - 20, x + 22, y + 7, z - 14, dark, count);
-                emit_box(cam, x - 22, y, z + 14, x - 16, y + 7, z + 20, dark, count);
-                emit_box(cam, x + 16, y, z + 14, x + 22, y + 7, z + 20, dark, count);
+                let (_, fx, fz) = facing_axis(bstate::facing_of_yaw(yaw));
+                unsafe { crate::BOX_BIAS = 72 };
+                for (fwd, side, hf, hs, y0, y1, c) in [
+                    (0, 0, 28, 20, 5, 9, dark),
+                    (0, -20, 32, 3, 4, 34, iron),
+                    (0, 20, 32, 3, 4, 34, iron),
+                    (-29, 0, 3, 17, 4, 34, iron),
+                    (29, 0, 3, 17, 4, 34, iron),
+                ] {
+                    emit_facing_box(cam, x, z, fx, fz, fwd, side, hf, hs, y + y0, y + y1, c, count);
+                }
+                unsafe { crate::BOX_BIAS = 0 };
             }
         }
         i += 1;

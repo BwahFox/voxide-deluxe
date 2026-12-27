@@ -976,9 +976,13 @@ The 1.2 title/menu pass (title skybox, live-sky backdrop, WORLDS/DEMOS restyle)
 settles 992 B under that. Folding in the upstream 0.4.6 correctness fixes (the
 carried stack settled when a screen closes, joined drops, the full furnace
 output, the death/ride and unloaded-vehicle fixes) costs a further 1,328 B: the
-shipping `hot=500` + lockstep link now measures **49,768 B** free with
-**47,880 B** of boot-overlay headroom, which is the `PGO_RAM_FLOOR` the Makefile
-carries.
+shipping `hot=500` + lockstep link measured **49,768 B** free with
+**47,880 B** of boot-overlay headroom. The 1.2 sign, rail and cart art (a sign
+that faces a way and is drawn as a post and a board, the words of the nearest
+sign painted on its board, two iron rails over plank ties, an open iron tub of a
+cart) cost a further 2,992 B: the shipping build now measures **46,776 B** free
+with **44,888 B** of boot-overlay headroom, which is the `PGO_RAM_FLOOR` the
+Makefile carries.
 
 The wide-but-mechanical part was exactly that: every column mask, light tier,
 sky/pick/mob loop and the meshers now walk 128 planes. Two spots caught array

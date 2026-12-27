@@ -1101,7 +1101,7 @@ const RECIP_LEN: usize = (FAR_Z + 1) as usize; // 1/z table for the perspective 
                                                // only moves in 60/N steps and hides real gains.
 const PROFILE_SKIP_WORLD: bool = false; // skip world face render (isolate world cost)
 const PROFILE_SKIP_SUBMIT: bool = false; // build OT but skip GPU draw (isolate fill cost)
-const PROFILE_SKIP_TITLE: bool = false; // TEMP: bypass the title screen for headless in-game captures
+const PROFILE_SKIP_TITLE: bool = false; // skip the title screen (capture harnesses only)
 const FORCE_TIME: i32 = -1;
 const SHOW_FPS: bool = false;
 const VISTA_VIEW: bool = false;
@@ -5032,6 +5032,7 @@ pub fn main() {
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
+            draw_sign_text(&cam, &font);
             if !render_only {
                 plant_adaptive_update(unsafe { PLANT_CROSS_N });
             }
@@ -9123,6 +9124,9 @@ fn emit_box(
     emit_box_masked(cam, x0, y0, z0, x1, y1, z1, base, count, 0x3F);
 }
 
+/// Units nearer the flat boxes sort than they are: a cart's, over its rails.
+static mut BOX_BIAS: i32 = 0;
+
 /// emit_box with a direction bitmask (bit d = draw dir d); mob heads mask out
 /// the +Z front (bit 4) because it wears a textured FACE quad instead.
 #[allow(clippy::too_many_arguments)]
@@ -9199,8 +9203,8 @@ fn emit_box_masked(
                     (base.1 as u32 * s / 128) as u8,
                     (base.2 as u32 * s / 128) as u8,
                 );
-                let depth = (p0.z + p1.z + p2.z + p3.z) >> 2;
-                let slot = depth_slot(depth);
+                let depth = ((p0.z + p1.z + p2.z + p3.z) >> 2) - unsafe { BOX_BIAS };
+                let slot = depth_slot(depth.max(NEAR_Z));
                 let packet = QuadFlat::new(
                     [(p0.x, p0.y), (p1.x, p1.y), (p2.x, p2.y), (p3.x, p3.y)],
                     col.0,
@@ -11107,8 +11111,99 @@ fn emit_shape(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
                 d += 1;
             }
         }
-        emit_part(cam, &ps[i], wx, wy, wz);
+        // A rail lies on the ground like dust does, so it sorts in front of
+        // it; its two iron rails go over the wooden ties.
+        let bias = match kind_of(blk) {
+            RAIL if ps[i].tile[2] == tex::T_COBBLE => 48,
+            RAIL => 40,
+            _ => 0,
+        };
+        emit_part(cam, &ps[i], wx, wy, wz, bias);
         i += 1;
+    }
+    if bstate::is_sign(blk) {
+        let (dx, dz) = (cam.x - wx - BLOCK / 2, cam.z - wz - BLOCK / 2);
+        let d = dx * dx + dz * dz;
+        unsafe {
+            if d < SIGN_NEAR.0 {
+                SIGN_NEAR = (d, wx, wy, wz, bstate::sign_slot(blk));
+            }
+        }
+    }
+}
+
+/// How far off a sign's words are drawn, squared: past this they are smears.
+const SIGN_READ: i32 = (6 * BLOCK) * (6 * BLOCK);
+/// The nearest sign drawn this frame: distance squared, cell corner, slot.
+static mut SIGN_NEAR: (i32, i32, i32, i32, u8) = (SIGN_READ, 0, 0, 0, 0);
+
+/// The words on the nearest sign, on its board and sorted with the world. One
+/// sign a frame: 64 letters are as much as the packet pool should give it.
+#[inline(never)]
+#[optimize(size)]
+fn draw_sign_text(cam: &Camera, font: &FontAtlas) {
+    let (d, wx, wy, wz, slot) =
+        unsafe { core::mem::replace(&mut *(&raw mut SIGN_NEAR), (SIGN_READ, 0, 0, 0, 0)) };
+    if d >= SIGN_READ {
+        return;
+    }
+    let face = sign::face(slot);
+    let f = (face & 3) as usize;
+    let (fx, fz) = (bstate::FDX[f], bstate::FDZ[f]);
+    // The board's front, from the middle of the cell (shape.rs), and its top.
+    let (out, top) = if face & sign::WALL != 0 { (-23, 46) } else { (5, 58) };
+    let (cx, cz) = (wx + BLOCK / 2 + fx * out, wz + BLOCK / 2 + fz * out);
+    if (cam.x - cx) * fx + (cam.z - cz) * fz <= 0 {
+        return; // seen from behind
+    }
+    // Letters as large as the text leaves room for on the 56 by 28 units of
+    // the board: `wide` in quarter units, the lines used centred on it.
+    let (mut rows, mut long) = (1, 1);
+    let mut line = 0;
+    while line < sign::LINES {
+        let n = sign::line(slot, line).len() as i32;
+        if n > 0 {
+            rows = line as i32 + 1;
+            long = long.max(n);
+        }
+        line += 1;
+    }
+    let pitch = (28 / rows).min(14);
+    let wide = (224 / long).min(pitch * 3);
+    let high = (pitch - 1).min(wide / 2);
+    let mut line = 0;
+    while line < sign::LINES {
+        let text = sign::line(slot, line);
+        let n = text.len() as i32;
+        let y1 = wy + top - 14 + rows * pitch / 2 - line as i32 * pitch;
+        line += 1;
+        if n == 0 {
+            continue;
+        }
+        let (hx, hz) = (-fz * n * wide / 8, fx * n * wide / 8);
+        let Some(q) = project_quad_gte(
+            cam,
+            &[
+                (cx - hx, y1, cz - hz),
+                (cx + hx, y1, cz + hz),
+                (cx - hx, y1 - high, cz - hz),
+                (cx + hx, y1 - high, cz + hz),
+            ],
+        ) else {
+            continue;
+        };
+        if quad_exploded(&q) || off_screen(&q) {
+            continue;
+        }
+        let depth = (q[0].z + q[1].z + q[2].z + q[3].z) >> 2;
+        text_run(font, 0, 0, text, (24, 20, 16), Some(&q));
+        unsafe {
+            let arena = RENDER_ARENA;
+            ui_flush(
+                &mut (*core::ptr::addr_of_mut!(OT))[arena],
+                depth_slot((depth - 24).max(NEAR_Z)),
+            );
+        }
     }
 }
 
@@ -11127,12 +11222,12 @@ fn turned_uv(u: (u8, u8), v: (u8, u8), t: u8) -> [(u8, u8); 4] {
 
 /// One box of a shape: each face that points at the camera.
 #[inline(never)]
-fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32) {
+fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32, bias: i32) {
     let mut dir = 0usize;
     while dir < 6 {
         let tile = p.tile[dir];
         if tile != shape::NO_TILE {
-            emit_part_face(cam, p, dir, wx, wy, wz);
+            emit_part_face(cam, p, dir, wx, wy, wz, bias);
         }
         dir += 1;
     }
@@ -11140,7 +11235,7 @@ fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32) {
 
 /// One face of a box, if the camera is on its side of it, cut from its tile.
 #[inline(never)]
-fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, wz: i32) {
+fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, wz: i32, bias: i32) {
     let [bx0, by0, bz0, bx1, by1, bz1] = p.b;
     let (x0, y0, z0) = (
         wx + bx0 as i32 * 4,
@@ -11202,7 +11297,7 @@ fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, w
     } else {
         face_tint(dir)
     };
-    push_world_quad(cam, &verts, uvs, tile, tint, 0);
+    push_world_quad(cam, &verts, uvs, tile, tint, bias);
 }
 
 /// One textured world quad into the plant pool and the OT, `bias` units nearer
@@ -15503,27 +15598,67 @@ fn ui_quad_textured(v: [(i16, i16); 4], uvs: [(u8, u8); 4], mat: TextureMaterial
 }
 
 /// Text, as one GP0 0x64 sprite per glyph out of the font atlas.
+fn ui_text(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
+    text_run(font, x, y, text, tint, None);
+}
+
+/// One run of text: on the screen, scaled as the UI is, or with `board` over
+/// that quad (a line of a sign), an equal share of its width to each letter.
 ///
 /// The SDK owns atlas padding, packed origins and glyph advances. This sink
 /// only copies its packets into the deferred UI arena.
-fn ui_text(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
-    if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
-        let _ = font.emit_text_packets(x, y, text, tint, ui_packet);
-        return;
-    }
-    let _ = font.emit_text_packets(x, y, text, tint, |words: &[u32]| {
-        if words.len() != 4 {
-            return ui_packet(words);
+#[inline(never)]
+fn text_run(
+    font: &FontAtlas,
+    x: i16,
+    y: i16,
+    text: &str,
+    tint: (u8, u8, u8),
+    board: Option<&[Proj; 4]>,
+) {
+    let plain = unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0;
+    let n = text.len() as i32;
+    let mut mode = 0;
+    let _ = font.emit_text_packets(x, y, text, tint, |w: &[u32]| {
+        if w.len() != 4 {
+            mode = w[0] & 0x9FF;
+            return ui_packet(w);
         }
-        let px = (words[1] & 0xFFFF) as u16 as i16;
-        let py = (words[1] >> 16) as u16 as i16;
-        let pw = (words[3] & 0xFFFF) as u16 as i16;
-        let ph = (words[3] >> 16) as u16 as i16;
+        if let Some(q) = board {
+            // The run's x is 8 pixels a letter: which letter this is.
+            let i = (w[1] & 0xFFFF) as i32 / 8;
+            let at = |a: usize, i: i32| {
+                let (p, r) = (&q[a], &q[a + 1]);
+                xy(
+                    (p.x as i32 + (r.x as i32 - p.x as i32) * i / n) as i16,
+                    (p.y as i32 + (r.y as i32 - p.y as i32) * i / n) as i16,
+                )
+            };
+            let (uv, clut) = (w[2] & 0xFFFF, w[2] & 0xFFFF_0000);
+            return ui_packet(&[
+                packet::FLAT_TEXTURED_QUAD | (w[0] & 0xFF_FFFF),
+                at(0, i),
+                uv | clut,
+                at(0, i + 1),
+                (uv + 8) | (mode << 16),
+                at(2, i),
+                uv + 0x800,
+                at(2, i + 1),
+                uv + 0x808,
+            ]);
+        }
+        if plain {
+            return ui_packet(w);
+        }
+        let px = (w[1] & 0xFFFF) as u16 as i16;
+        let py = (w[1] >> 16) as u16 as i16;
+        let pw = (w[3] & 0xFFFF) as u16 as i16;
+        let ph = (w[3] >> 16) as u16 as i16;
         let mx = ui_map_x(px);
         let my = ui_map_y(py);
         let mw = (ui_map_x(px.wrapping_add(pw)) - mx).max(1);
         let mh = (ui_map_y(py.wrapping_add(ph)) - my).max(1);
-        ui_packet(&[words[0], xy(mx, my), words[2], xy(mw, mh)])
+        ui_packet(&[w[0], xy(mx, my), w[2], xy(mw, mh)])
     });
 }
 

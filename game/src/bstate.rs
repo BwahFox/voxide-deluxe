@@ -395,9 +395,9 @@ pub fn sign_slot(b: u8) -> u8 {
     state_of(b)
 }
 
-// ---- Rails: flat NS/EW and ascending directions (state 2..5 = +Z/+X/-Z/-X).
-// A slope block sits in the lower cell and rises toward its direction; its
-// high port is at y+1 and its low port at y.
+// ---- Rails: state 0 is the legacy unoriented flat rail (drawn NS), 1 flat NS,
+// 2 flat EW, and 3..6 ascending +Z/+X/-Z/-X. A slope block sits in the lower
+// cell and rises toward its direction; its high port is at y+1, its low at y.
 
 #[inline]
 pub fn rail(state: u8) -> u8 {

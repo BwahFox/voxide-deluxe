@@ -44,6 +44,16 @@ pub mod tex {
     pub const T_SIGN: u8 = 127;
 }
 
+/// Signs keep the way they face beside their words, not in the block state
+/// (the state is the text slot). The test sets `FACE` to reach both shapes.
+pub mod sign {
+    pub const WALL: u8 = 4;
+    pub static mut FACE: u8 = 0;
+    pub fn face(_slot: u8) -> u8 {
+        unsafe { FACE }
+    }
+}
+
 #[path = "../../../game/src/bstate.rs"]
 pub mod bstate;
 #[path = "../../../game/src/shape.rs"]
@@ -119,13 +129,33 @@ fn settle(n: &mut Net, g: &Grid) -> Vec<Effect> {
 
 
 #[test]
+fn a_sign_stands_on_a_post_or_hangs_flat_on_a_wall() {
+    let mut ps = [shape::EMPTY; shape::MAX_PARTS];
+    let slot = bstate::sign(3);
+    unsafe { sign::FACE = 0 };
+    let n = shape::parts(slot, &mut ps);
+    assert_eq!(n, 2, "a standing sign is a post and a board");
+    assert_eq!(ps[0].b, [7, 0, 7, 9, 7, 9], "post");
+    assert_eq!(ps[1].b, [0, 7, 7, 16, 15, 9], "board");
+    unsafe { sign::FACE = sign::WALL };
+    let n = shape::parts(slot, &mut ps);
+    assert_eq!(n, 1, "a wall sign is the board alone");
+    assert_eq!(ps[0].b, [0, 4, 0, 16, 12, 2]);
+    unsafe { sign::FACE = 0 };
+
+    // It is a shape with no body of its own: you can walk through a sign.
+    assert!(shape::is_shape(slot));
+    assert_eq!(shape::solid(slot), shape::Solid::No);
+}
+
+#[test]
 fn rail_shapes_are_flat_or_stepped_slopes() {
     use shape::MAX_PARTS;
     let mut out = [shape::EMPTY; MAX_PARTS];
     for s in 0..bstate::RAIL_STATES {
         let n = shape::parts(bstate::rail(s), &mut out);
         if s < 3 {
-            assert_eq!(n, 3, "flat rail {s}");
+            assert_eq!(n, 4, "flat rail {s}: two iron rails and two ties");
             for p in &out[..n] {
                 assert!(p.b[4] <= 2, "flat rail stays low: {:?}", p.b);
             }
