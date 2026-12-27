@@ -347,6 +347,25 @@ voxide-map-editor --shot preview.ppm --seed 0 --frames 2
 `--save` writes the card and exits, which makes scripted or batch map creation
 possible too.
 
+## Example world generator
+
+`pc/examples/kingdoms.rs` builds the showcase world shipped as
+`VoXide Kingdoms/` in `VoXide-Example-Saves.zip`: four 161x161 walled towns
+(curtain wall, towers, gatehouse, stepped keep, cathedral, market plaza, then
+~60 townhouses, cottages and pocket parks each) joined by double-track rail to
+a central glazed terminus. It reserves town lots per kingdom, builds them
+round-robin in a scattered order, merges the packed store as it goes and then
+tops the store up with street furniture:
+
+```bash
+cd pc && cargo run --release --locked --example kingdoms -- kingdoms.mcd kingdoms.voxs
+```
+
+That writes a formatted card plus the exact `.voxs` payload; the result holds
+19,258 records of the 20,000-record store and 379,082 cells in 9 card blocks.
+An optional `-- X Y Z YAW DAY` suffix moves the spawn (and time) so the
+generated world can be framed and screenshotted with `voxide-pc --load-slot`.
+
 ## CLI
 
 ```
