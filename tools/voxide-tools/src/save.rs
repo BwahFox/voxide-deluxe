@@ -768,7 +768,6 @@ fn payload_meta(payload: &[u8]) -> (String, u8, u8) {
     (name, dim, regions)
 }
 
-/// Inspect every (or one named) world on a raw memory-card image.
 /// Every world cell a card's world files set, keyed by `(dim, x, y, z)`.
 ///
 /// The record *layout* is not part of this: a world written as 19,681 chunk
@@ -848,6 +847,7 @@ pub fn cell_diff(
     (missing, added, changed, sample)
 }
 
+/// Inspect every (or one named) world on a raw memory-card image.
 pub fn inspect_card(image: &[u8], filter: Option<&str>) -> Result<Vec<WorldReport>, String> {
     if image.len() != CARD_SIZE {
         return Err(format!(

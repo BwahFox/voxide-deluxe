@@ -377,6 +377,46 @@ What is still open, in the order it matters:
   branch's own save path is the copy-first `write_compressed`, which a full card
   refuses. See "Both changes belong in the fork" below.
 
+### What it does to the shipped example worlds
+
+The ratio is a property of the *world*, not the codec, and the spread is wide.
+`tools/voxide-tools/examples/compress_report.rs` reads each card's payload back
+through `psx_mc` and compresses it with the game's chain finder:
+
+| world | payload | blocks | stored | blocks | ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SPRAWL | 99,721 | 13 | 16,209 | **3** | 16.3% |
+| THE HALL | 16,518 | 3 | 3,509 | **1** | 21.2% |
+| METROPOL | 12,291 | 2 | 5,922 | **1** | 48.2% |
+| SUNPYRMD | 5,385 | 1 | 3,050 | 1 | 56.6% |
+| DEEPMINE | 2,586 | 1 | 1,716 | 1 | 66.4% |
+| HARBOR | 3,333 | 1 | 2,380 | 1 | 71.4% |
+| **CASTLETN** | **22,788** | **3** | **17,793** | **3** | **78.1%** |
+| CATHEDRL | 3,114 | 1 | 2,456 | 1 | 78.9% |
+| GREENVAL | 2,182 | 1 | 1,733 | 1 | 79.4% |
+| SKYCITDL | 2,680 | 1 | 2,220 | 1 | 82.8% |
+
+Sprawling procedural edits collapse: the Sprawl's records are a handful of
+shapes repeated over a huge grid, so the codec finds long matches everywhere.
+Hand-built architecture barely moves: Castle Town's 3,911 records carry 209,676
+cells across many distinct block kinds and extents, so there is much less to
+match.
+
+**CASTLETN goes 3 blocks to 3 blocks.** It lands at 17,793 B against a two-block
+payload limit of 16,112 B, so it misses by **1,681 B**. A `save-vacuum` repack to
+v27 first gets it to 16,984 B — still 872 B short. That is the data, not the
+codec: zlib-9 gets the same payload to 62.0% (14,119 B, which *would* fit two
+blocks) and to 6.4% on the Sprawl, and even zlib confined to our 4 KiB window
+reaches 65.3% on Castle Town. The difference between 78% and 65% is literal
+entropy coding, which this LZSS token stream does not have; the difference
+between 65% and 62% is window size, and a bigger window is not worth its RAM
+here (8 KiB buys 0.8 of a point).
+
+So compression is a large win for the world this work targets — a sprawling
+procedural one, where it turns 13 blocks into 3 — and close to free for a dense
+hand-built one. It is not a universal shrink, and the one-block floor means
+small worlds gain nothing in blocks at all, only in read time.
+
 ### End to end: the game itself wrote the Sprawl at 3 blocks
 
 The patch above was applied to `.psoxide/sdk/crates/psx-mc` and `save::plan`
