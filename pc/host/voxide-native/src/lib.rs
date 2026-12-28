@@ -13,6 +13,7 @@ USAGE:
         [--renderer pc|ps1] [--geometry-correction|--no-geometry-correction]
         [--fullscreen|--windowed] [play]
   {prog} --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
+        [--classic]
         [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
   --renderer pc (default) draws through the modern OpenGL renderer at the
   window's framebuffer resolution (window resizing scales the framebuffer);
@@ -68,6 +69,9 @@ pub fn run_cli(args: &[String], prog: &str) {
     let mut auto_seed: Option<i32> = None;
     let mut auto_flat = false;
     let mut auto_sky = false;
+    // A new world uses the 1.3 generator unless the caller asks for the
+    // shipped 1.2 row (`--classic`), matching CREATE NEW WORLD's default.
+    let mut auto_classic = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -103,6 +107,7 @@ pub fn run_cli(args: &[String], prog: &str) {
             "--new-world" => auto_new = true,
             "--flat" => auto_flat = true,
             "--sky" => auto_sky = true,
+            "--alpha" | "--classic" => auto_classic = args[i] == "--classic",
             "--seed" => {
                 i += 1;
                 if i < args.len() {
@@ -340,7 +345,12 @@ pub fn run_cli(args: &[String], prog: &str) {
         cfg.texture_filter = false;
     }
     if auto_new {
-        cfg.new_world = Some((auto_seed.unwrap_or(0), auto_flat, auto_sky));
+        cfg.new_world = Some((
+            auto_seed.unwrap_or(0),
+            auto_flat,
+            auto_sky,
+            !auto_classic,
+        ));
     }
     if headless_flag || cfg.shot.is_some() {
         cfg.headless = true;

@@ -158,8 +158,9 @@ pub struct Config {
     pub fullscreen: bool,
     pub skip_intro: bool,
     pub input_script: Option<PathBuf>,
-    /// Host startup shortcut: start a new world immediately (seed, flat, sky).
-    pub new_world: Option<(i32, bool, bool)>,
+    /// Host startup shortcut: start a new world immediately
+    /// (seed, flat, sky, Alpha generator).
+    pub new_world: Option<(i32, bool, bool, bool)>,
     /// Host startup shortcut: load a card world slot (0-based) immediately.
     pub load_slot: Option<u8>,
     /// Host startup shortcut: play a CD demo index (0-based) immediately.
@@ -2550,7 +2551,7 @@ fn cleanup_and_exit(code: i32) -> ! {
 pub fn start_load_slot() -> Option<u8> {
     host().cfg.load_slot
 }
-pub fn start_new_world() -> Option<(i32, bool, bool)> {
+pub fn start_new_world() -> Option<(i32, bool, bool, bool)> {
     host().cfg.new_world
 }
 pub fn start_demo_cd() -> Option<usize> {

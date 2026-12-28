@@ -3136,7 +3136,7 @@ pub fn main() {
                 TITLE_LOAD_SLOT = slot;
             }
             skip_title = true;
-        } else if let Some((seed, flat, sky)) = psx_rt::host_start_new_world() {
+        } else if let Some((seed, flat, sky, alpha)) = psx_rt::host_start_new_world() {
             clear_world_entities();
             save::set_world(1);
             save::set_world_name(b"WORLD   ");
@@ -3145,6 +3145,11 @@ pub fn main() {
                 flags |= mode::FLAG_FLAT;
             } else if sky {
                 flags |= mode::FLAG_SKY;
+            }
+            // The native CLI's new world is the 1.3 generator unless it asked
+            // for Classic, exactly as CREATE NEW WORLD's default row is.
+            if alpha {
+                flags |= mode::FLAG_ALPHA;
             }
             mode::apply_flags(flags);
             world::prepare_new_world(seed);

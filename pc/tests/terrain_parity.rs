@@ -41,8 +41,17 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 
 /// The block column the game starts a new seed on, read out of the agent
 /// snapshot: `(bx, by, bz)` of the player's feet.
-fn game_spawn(dir: &std::path::Path, seed: i32, sky: bool) -> (i32, i32, i32) {
-    let card = dir.join(format!("card-{seed}-{}.mcd", sky as u8));
+fn game_spawn(
+    dir: &std::path::Path,
+    seed: i32,
+    sky: bool,
+    classic: bool,
+) -> (i32, i32, i32) {
+    let card = dir.join(format!(
+        "card-{seed}-{}{}.mcd",
+        sky as u8,
+        classic as u8
+    ));
     let port = {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
@@ -65,6 +74,9 @@ fn game_spawn(dir: &std::path::Path, seed: i32, sky: bool) -> (i32, i32, i32) {
         .stderr(Stdio::null());
     if sky {
         cmd.arg("--sky");
+    }
+    if classic {
+        cmd.arg("--classic");
     }
     let mut child = cmd.spawn().unwrap();
     let mut stream = None;
@@ -133,32 +145,47 @@ fn pc_spawn_column(seed: i32, wbx: i32, wbz: i32) -> (i32, i32) {
     (wbx, wbz)
 }
 
-/// The column the game spawns on for a seed is the one the PC generator
-/// chooses for the same seed, in the normal and the Sky Islands world types.
-#[test]
-fn spawn_column_agrees_with_the_ps1_generator() {
-    let dir = temp_dir("spawn");
-    for seed in [0, 42, 1234] {
-        let (bx, by, bz) = game_spawn(&dir, seed, false);
+/// One generator row, both builds: is the column the game spawns on the one the
+/// PC generator chooses, and is it a walkable plains column?
+fn check_row(dir: &std::path::Path, seeds: &[i32], alpha: bool) {
+    let row = if alpha { "Alpha" } else { "Classic" };
+    voxide_pc::mode::set_alpha(alpha);
+    voxide_pc::terrain::set_shape(if alpha { 8 } else { 0 });
+    for &seed in seeds {
+        let (bx, by, bz) = game_spawn(dir, seed, false, !alpha);
         let (wbx, wbz) = voxide_pc::terrain::pick_spawn(seed, 8, 8);
         let want = pc_spawn_column(seed, wbx, wbz);
         assert_eq!(
             (bx, bz),
             want,
-            "seed {seed}: game spawn ({bx}, {bz}) at y {by}, PC generator {want:?}"
+            "{row}, seed {seed}: game spawn ({bx}, {bz}) at y {by}, PC generator {want:?}"
         );
         // Both builds call that column open plains at a walkable height.
         let h = voxide_pc::terrain::height_at(seed, bx, bz);
         assert!(
             (29..=41).contains(&h),
-            "seed {seed}: spawn height {h} is outside the plains band"
+            "{row}, seed {seed}: spawn height {h} is outside the plains band"
         );
     }
-    let (bx, by, bz) = game_spawn(&dir, 42, true);
+}
+
+/// The column the game spawns on for a seed is the one the PC generator
+/// chooses for the same seed, in both generator rows (Alpha, the 1.3 default,
+/// and Classic, the shipped 1.2 row) and in the Sky Islands world type.
+#[test]
+fn spawn_column_agrees_with_the_ps1_generator() {
+    let dir = temp_dir("spawn");
+    check_row(&dir, &[0, 42, 1234], true);
+    check_row(&dir, &[0, 42, 1234], false);
+
+    voxide_pc::mode::set_alpha(true);
+    voxide_pc::terrain::set_shape(8);
+    let (bx, by, bz) = game_spawn(&dir, 42, true, false);
     voxide_pc::mode::set_sky(true);
     let (wbx, wbz) = voxide_pc::terrain::pick_spawn(42, 8, 8);
     let want = pc_spawn_column(42, wbx, wbz);
     voxide_pc::mode::reset();
+    voxide_pc::terrain::set_shape(0);
     assert_eq!(
         (bx, bz),
         want,
