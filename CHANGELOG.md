@@ -16,7 +16,7 @@
   columns are left alone. Measured mesh cost: the busiest chunk mesh was 1316
   faces on a long walk, against `MAX_FACES = 3000` (pre-chamber peak 1219).
   The whole 1.3 finish -- chambers, the drawn badges and the door push-out --
-  spends 2,960 B of free RAM (46,824 -> 43,512 B).
+  spends 2,912 B of free RAM (46,472 -> 43,560 B).
 
 - **The square and triangle button hints are drawn glyphs.** Every menu hint,
   slot prompt and tutorial toast already shares one badge (colored pill, 8px

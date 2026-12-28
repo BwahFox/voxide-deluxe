@@ -33,7 +33,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.2.0 (128-tall world, 20,000-record edit store, VOXS v28 + v2 payload codec, title skybox, unified screens, card titles, sign/rail/cart art, cached hotbar/bars, frame-cost ports, wander caves, whole-card demos) | 47,272 B (`psoxide-pgo ram`; 45,384 B boot-overlay headroom; cache/inline gates pass) |
 | 1.3.0 work in progress (fence gates + joined fences, V2 generator retune with V1/Flat/Sky, shared encoder table set, DEMO7 retired) | 52,056 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.3.0 work in progress (mine demo crater-log pass; one loop pass per recorded demo frame) | 46,824 B (`psoxide-pgo ram`; cache/inline gates pass) |
-| 1.3.0 work in progress (1.18-style cave chambers, drawn square/triangle badges, door push-out) | 43,512 B (`psoxide-pgo ram`; 41,624 B boot-overlay headroom; cache/inline gates pass) |
+| 1.3.0 (1.18-style cave chambers, drawn square/triangle badges, door push-out, Sky Citadel demo retired) | 43,560 B (`psoxide-pgo ram`; 41,672 B boot-overlay headroom; cache/inline gates pass) |
 
 1.2.0 spends draw distance and the world-quad/AO/UI pools on the 128-tall world
 and the 20,000-record edit store, keeping most of 1.1.3's plant density (128
@@ -49,10 +49,10 @@ table set shared by the world save and the demo encoder gives 16,384 B back.
 Retiring DEMO7's pre-v25 inventory path returned 13,440 B and the mine demo's
 crater-log pass spent 5,232 B of it (nearly all code: `Edits::record_runs`,
 `runs_overlap_flags`, `merge_pending`, `record_plain`), leaving 46,824 B.
-The rest of the 1.3 finish costs 2,960 B: the door push-out (352 B), the
+The rest of the 1.3 finish costs 2,912 B: the door push-out (352 B), the
 1.18-style cave chambers (`chamber_at`, `chamber_column` and the resumable
-`GEN_PHASE` 4 pass) and the drawn square/triangle badges, leaving **43,512 B**
-free with 41,624 B of boot-overlay headroom.
+`GEN_PHASE` 4 pass) and the drawn square/triangle badges, leaving **43,560 B**
+free with 41,672 B of boot-overlay headroom.
 `ARENA_PER_SLOT` 1150 -> 1000 is the next lever (9,000 B).
 Code overlays are not a lever here — a four-generator overlay slot nets 10,752 B
 on paper and under 2 KB in practice, because V2 and V1 are one function

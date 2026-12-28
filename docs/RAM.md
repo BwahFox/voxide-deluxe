@@ -13,7 +13,7 @@ free = 0x801F5F00 - __bss_end      # STACK_INIT - 32 KiB stack reserve
 ```
 
 `psoxide-pgo ram <map>` prints exactly that, and it is the number in
-`LIMITS.md`. At 1.3.0-dev (after the work below) it is **43,512 B**.
+`LIMITS.md`. At 1.3.0 (after the work below) it is **43,560 B**.
 
 ## The largest residents
 
@@ -134,7 +134,7 @@ out mid-session anyway: the only swap point is the loading screen.
   `record_runs`/`runs_overlap_flags`/`merge_pending`/`record_plain` and their
   callers. The floor moves with it (42,616 B); `ARENA_PER_SLOT` is the next
   lever.
-- **The 1.3 finish costs 2,960 B (43,512 B free).** The door push-out is 352 B;
+- **The 1.3 finish costs 2,912 B (43,560 B free).** The door push-out is 352 B;
   the rest is the 1.18-style cave chambers and the drawn square/triangle badges.
   The chambers are nearly all code: `chamber_at`, `chamber_column`, the
   resumable `GEN_PHASE` 4 pass and its cursor (four `i32`, no scratch array --
