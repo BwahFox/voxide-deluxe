@@ -293,9 +293,9 @@ fn decode_to_mesh_scratch(s: usize) {
 static mut MESH_YHI: usize = CHU as usize - 1;
 
 const SEA: i32 = 28; // sea level (block y)
-/// Highest the Alpha shape climbs. The 1.2 spline keeps `CH - 4`: a world that
+/// Highest the V2 shape climbs. The 1.2 spline keeps `CH - 4`: a world that
 /// was saved as Classic must keep generating exactly the terrain it was built
-/// on. Alpha stops at 100, which is as tall as a 20-block draw distance can
+/// on. V2 stops at 100, which is as tall as a 20-block draw distance can
 /// present anyway, and the massifs that used to run to 124 now end in table-top
 /// summits instead of towering out of view.
 const SHAPE_TOP: i32 = 100;
@@ -1341,9 +1341,9 @@ fn tsample<const S: i32>(t: &NoiseTile, x: i32, z: i32) -> i32 {
 ///
 /// The two generator rows use different lattices, so each tile is built with
 /// whichever row is active: `aux1`/`aux2` are the classic mountain and
-/// temperature fields, or the Alpha detail and fine octaves; `ridge`, `crest`
-/// and `rock` are Alpha-only (built anyway -- nine hashes apiece is nothing).
-/// `bio` holds the Alpha climate for the four 8-block cells of the chunk.
+/// temperature fields, or the V2 detail and fine octaves; `ridge`, `crest`
+/// and `rock` are V2-only (built anyway -- nine hashes apiece is nothing).
+/// `bio` holds the V2 climate for the four 8-block cells of the chunk.
 #[derive(Clone, Copy)]
 struct ShapeTiles {
     cont: NoiseTile,
@@ -1451,7 +1451,7 @@ const CAVE_COVER: i32 = 6;
 /// 1.2's mouth band (`Y0..Y1`) and climb ceiling (`TOP`). Classic keeps these
 /// byte for byte, and so does the PC port's own copy of the generator: the caves
 /// under a world saved as Classic are part of the ground it was built on, and
-/// moving them moves the surface light over someone's base. Alpha replaces both
+/// moving them moves the surface light over someone's base. V2 replaces both
 /// with the mouth column's own ground (`CAVE_COVER` below it).
 const CAVE_Y1: i32 = 26;
 const CAVE_TOP: i32 = 40;
@@ -1692,7 +1692,7 @@ fn carve_caves(cx: i32, cz: i32) {
 // to the sky -- a mouth still comes from a wander, as in Alpha. One cell in four
 // is empty, which is what stops the underground reading as a layer of bubbles.
 //
-// Only the Alpha row carves them: a Classic world must regenerate the 1.2
+// Only the V2 row carves them: a Classic world must regenerate the 1.2
 // underground it was saved with, byte for byte. `pc/src/terrain.rs` repeats
 // this exactly.
 const CHAMBER_CELL: i32 = 32;
@@ -1919,7 +1919,7 @@ const CALM_SPLINE: [(i32, i32); 7] = [
     (255, 57),
 ];
 
-/// The 1.3 "Alpha" shape, from the `crags` row on the bench: 1.2's noise
+/// The 1.3 "V2" shape, from the `crags` row on the bench: 1.2's noise
 /// machinery with the landforms moved to longer wavelengths, a detail octave
 /// and stone mesas lifted out of a slow field. Must match
 /// `pc/src/terrain.rs`'s `crags` row byte for byte; the spawn-parity test is
@@ -1963,7 +1963,7 @@ fn shape_alpha(
 }
 
 /// Where exposed rock starts, and where a mountain keeps a snow cap.
-/// Classic keeps 1.2's `SEA + 22` (and snow on it). Alpha keeps grass well up
+/// Classic keeps 1.2's `SEA + 22` (and snow on it). V2 keeps grass well up
 /// the hills and shows stone only near the tops: at `SEA + 34` whole 70-block
 /// hillsides came out grey, which reads as rubble rather than as a mountain.
 #[inline]
@@ -1977,16 +1977,16 @@ fn rock_line() -> i32 {
 
 /// Above this a mountain keeps a snow cap even in a warm region.
 ///
-/// Alpha tops out at `SHAPE_TOP` (100) and that ceiling is exactly where its
+/// V2 tops out at `SHAPE_TOP` (100) and that ceiling is exactly where its
 /// mesas end, so an altitude cap inside the range would white-cap every mesa.
-/// The cap sits above the ceiling and Alpha's snow comes from the cold regions
+/// The cap sits above the ceiling and V2's snow comes from the cold regions
 /// instead, the way a snow cap belongs to a climate and not to a contour.
 #[inline]
 fn summit_line() -> i32 {
     SHAPE_TOP + 2
 }
 
-/// Alpha climate for one 8-block cell: `(temperature, humidity)`, with the
+/// V2 climate for one 8-block cell: `(temperature, humidity)`, with the
 /// lookup point warped so region borders wander. Quantising to the cell is
 /// what keeps three extra noise samples per column off the gen budget.
 fn climate_alpha(wx: i32, wz: i32) -> (i32, i32) {
@@ -2430,7 +2430,7 @@ fn gen_column(blk: &mut [u8; CHUNK_VOL], t: &ShapeTiles, lx: usize, lz: usize, w
     let top = match bm {
         B_DESERT | B_OCEAN => SAND,
         B_SNOW => SNOW,
-        // Alpha shows stone on the mountain approach and caps only the summit;
+        // V2 shows stone on the mountain approach and caps only the summit;
         // Classic keeps 1.2's white-capped hills exactly as they were saved.
         B_MOUNTAIN if crate::mode::alpha() && h > summit_line() => SNOW,
         B_MOUNTAIN if h > rock_line() => {
@@ -6909,7 +6909,7 @@ pub fn gen_tick() {
         // chunk never lands as one lump in a single frame. Publishing used to do
         // the decoration pass AND pack all 16K blocks in one go, measured at 2
         // vblanks -- a visible share of the hitch when a chunk completed while
-        // you were walking. Phase 3 is the pack; 4 is the Alpha chamber pass
+        // you were walking. Phase 3 is the pack; 4 is the V2 chamber pass
         // between the wanderers and the ores.
         match GEN_PHASE {
             0 => {

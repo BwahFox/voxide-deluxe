@@ -37,7 +37,7 @@ use psx_mc::{
 ///
 /// v29 changes no byte of the layout: it is a v28 payload with a newer version
 /// word, and exists as a fence. A pre-1.3 build reads a v28 card, ignores
-/// `mode::FLAG_ALPHA` and generates Classic terrain over an Alpha world, and
+/// `mode::FLAG_ALPHA` and generates Classic terrain over a V2 world, and
 /// `bstate::migrate` turns the fence-gate block states into AIR; the version
 /// field makes such a build refuse the card instead.
 const MAGIC: [u8; 4] = *b"VOXS";
