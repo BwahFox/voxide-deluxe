@@ -65,7 +65,7 @@ writes to a separate file, read from the disc into a host buffer in `.bss`.
 The buffer is as large as the **largest** overlay in the slot, so *n* mutually
 exclusive overlays return `sum(sizes) - max(sizes)`.
 
-Four overworld generators exist (V2, Classic, Flat, Sky) and only one is
+Four overworld generators exist (V2, V1, Flat, Sky) and only one is
 needed at a time, so the idea was to put all four in one slot. The cost of each
 was measured by making one `mode` accessor return a constant, rebuilding, and
 diffing `psoxide-pgo ram` (see *How to measure* below):
@@ -74,13 +74,13 @@ diffing `psoxide-pgo ram` (see *How to measure* below):
 | --- | --- | --- |
 | `alpha() = false` | 16,672 B | V2-only code |
 | `flat() = false`, `sky() = false` | 1,936 B | Flat + Sky column generators |
-| `alpha() = true` | 10,752 B | Classic + Flat + Sky |
+| `alpha() = true` | 10,752 B | V1 + Flat + Sky |
 | all four | 27,424 B | every overworld generator |
 
 On paper a four-overlay slot is worth `27,424 - 16,672 = 10,752 B`. It is worth
 much less than that in practice, and not worth building:
 
-- **V2 and Classic are not separable functions.** Since 1.3 they are one
+- **V2 and V1 are not separable functions.** Since 1.3 they are one
   `gen_column`/`shape_from` with a two-row const table; the 16,672 B and 8,816 B
   above are the `if mode::alpha()` bodies the compiler folds away, sitting
   inside the same hot functions. Moving them would mean dispatching every such

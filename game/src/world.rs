@@ -294,7 +294,7 @@ static mut MESH_YHI: usize = CHU as usize - 1;
 
 const SEA: i32 = 28; // sea level (block y)
 /// Highest the V2 shape climbs. The 1.2 spline keeps `CH - 4`: a world that
-/// was saved as Classic must keep generating exactly the terrain it was built
+/// was saved as V1 must keep generating exactly the terrain it was built
 /// on. V2 stops at 100, which is as tall as a 20-block draw distance can
 /// present anyway, and the massifs that used to run to 124 now end in table-top
 /// summits instead of towering out of view.
@@ -1448,9 +1448,9 @@ const CAVE_Y0: i32 = 5;
 /// Blocks of the mouth column's ground a wander may never eat into. Three is
 /// what `cave_disc` enforces while carving; six leaves the mouth itself buried.
 const CAVE_COVER: i32 = 6;
-/// 1.2's mouth band (`Y0..Y1`) and climb ceiling (`TOP`). Classic keeps these
+/// 1.2's mouth band (`Y0..Y1`) and climb ceiling (`TOP`). V1 keeps these
 /// byte for byte, and so does the PC port's own copy of the generator: the caves
-/// under a world saved as Classic are part of the ground it was built on, and
+/// under a world saved as V1 are part of the ground it was built on, and
 /// moving them moves the surface light over someone's base. V2 replaces both
 /// with the mouth column's own ground (`CAVE_COVER` below it).
 const CAVE_Y1: i32 = 26;
@@ -1526,8 +1526,8 @@ fn cave_begin(cx: i32, cz: i32, i: i32) {
     // Alpha: the mouth column's own surface decides both where the mouth sits
     // and how high the wander may climb, so a cave is born inside the hill it
     // belongs to instead of in a fixed y band with the mountain above it solid.
-    // Classic keeps 1.2's fixed band and ceiling (above): a world saved as
-    // Classic must generate the caves it was saved with, or its ground -- and
+    // V1 keeps 1.2's fixed band and ceiling (above): a world saved as
+    // V1 must generate the caves it was saved with, or its ground -- and
     // the light reaching through it -- moves under the player's build.
     let (mouth_hi, hi) = if crate::mode::alpha() {
         let top = unsafe { GEN_H[lz as usize * CWU + lx as usize] } as i32;
@@ -1692,7 +1692,7 @@ fn carve_caves(cx: i32, cz: i32) {
 // to the sky -- a mouth still comes from a wander, as in Alpha. One cell in four
 // is empty, which is what stops the underground reading as a layer of bubbles.
 //
-// Only the V2 row carves them: a Classic world must regenerate the 1.2
+// Only the V2 row carves them: a V1 world must regenerate the 1.2
 // underground it was saved with, byte for byte. `pc/src/terrain.rs` repeats
 // this exactly.
 const CHAMBER_CELL: i32 = 32;
@@ -1963,7 +1963,7 @@ fn shape_alpha(
 }
 
 /// Where exposed rock starts, and where a mountain keeps a snow cap.
-/// Classic keeps 1.2's `SEA + 22` (and snow on it). V2 keeps grass well up
+/// V1 keeps 1.2's `SEA + 22` (and snow on it). V2 keeps grass well up
 /// the hills and shows stone only near the tops: at `SEA + 34` whole 70-block
 /// hillsides came out grey, which reads as rubble rather than as a mountain.
 #[inline]
@@ -2431,7 +2431,7 @@ fn gen_column(blk: &mut [u8; CHUNK_VOL], t: &ShapeTiles, lx: usize, lz: usize, w
         B_DESERT | B_OCEAN => SAND,
         B_SNOW => SNOW,
         // V2 shows stone on the mountain approach and caps only the summit;
-        // Classic keeps 1.2's white-capped hills exactly as they were saved.
+        // V1 keeps 1.2's white-capped hills exactly as they were saved.
         B_MOUNTAIN if crate::mode::alpha() && h > summit_line() => SNOW,
         B_MOUNTAIN if h > rock_line() => {
             if crate::mode::alpha() {

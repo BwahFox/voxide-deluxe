@@ -35,13 +35,18 @@ pub struct WorldCreate {
 const MODES: [(u8, &str); 2] = [(0, "ENDLESS"), (1, "128 X 128")];
 const GAME_MODES: [&str; 2] = ["SURVIVAL", "CREATIVE"];
 const DIFFICULTIES: [&str; 2] = ["NORMAL", "PEACEFUL"];
-/// 1.3's terrain rows: V2 is the retuned generator and the default for new
-/// worlds; CLASSIC is 1.2's, kept so old cards load the terrain they were
-/// saved with (and anyone can still pick it). The row was labelled ALPHA while
-/// 1.3 was in development; the code and the save bit still spell it
+/// 1.3's terrain rows, in menu order: V2 is the retuned generator and the
+/// default for new worlds; FLAT and SKY ISLANDS are the special worlds; V1 is
+/// 1.2's generator, kept last so old cards load the terrain they were saved
+/// with (and anyone can still pick it). The row was labelled ALPHA / CLASSIC
+/// while 1.3 was in development; the code and the save bit still spell them
 /// `mode::alpha()` / `mode::FLAG_ALPHA` (bit 6), and that must not move -- a
 /// card's bit is its terrain identity.
-const WORLD_TYPES: [&str; 4] = ["V2", "CLASSIC", "FLAT", "SKY ISLANDS"];
+const WORLD_TYPES: [&str; 4] = ["V2", "FLAT", "SKY ISLANDS", "V1"];
+/// The mode flags each row sets, in `WORLD_TYPES` order. V1 sets none: the
+/// generator bit absent means 1.2's terrain (see `mode::FLAG_ALPHA`).
+const WORLD_TYPE_FLAGS: [u8; 4] =
+    [mode::FLAG_ALPHA, mode::FLAG_FLAT, mode::FLAG_SKY, 0];
 
 #[optimize(size)]
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
@@ -528,13 +533,7 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                         if difficulty == 1 {
                             flags |= mode::FLAG_PEACEFUL;
                         }
-                        if world_type == 0 {
-                            flags |= mode::FLAG_ALPHA;
-                        } else if world_type == 2 {
-                            flags |= mode::FLAG_FLAT;
-                        } else if world_type == 3 {
-                            flags |= mode::FLAG_SKY;
-                        }
+                        flags |= WORLD_TYPE_FLAGS[world_type];
                         return Some(WorldCreate {
                             name,
                             seed: v,
@@ -602,7 +601,7 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry, notice: bool) {
     } else if e.flags & mode::FLAG_ALPHA != 0 {
         put_bytes(&mut l1, &mut n1, b"V2 WORLD");
     } else {
-        put_bytes(&mut l1, &mut n1, b"CLASSIC WORLD");
+        put_bytes(&mut l1, &mut n1, b"V1 WORLD");
     }
     put_bytes(&mut l1, &mut n1, b"  ");
     put_bytes(&mut l1, &mut n1, if e.flags & mode::FLAG_PEACEFUL != 0 { b"PEACEFUL" } else { b"NORMAL" });

@@ -14,7 +14,7 @@ pub const FLAG_TIME_LOCK: u8 = 16;
 pub const FLAG_CREATIVE_INV: u8 = 32;
 /// 1.3 terrain: the retuned "V2" surface generator. Absent means the 1.2
 /// generator, which is what every world saved before 1.3 was built with --
-/// so an old card loads as Classic without any conversion. New worlds set
+/// so an old card loads as V1 without any conversion. New worlds set
 /// this bit by default.
 pub const FLAG_ALPHA: u8 = 64;
 /// All flags this build understands (older loaders masked with 7). Every bit

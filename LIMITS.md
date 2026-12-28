@@ -31,7 +31,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.2 (demo pacing/menu-close replay, startup jump fix, PC-port merge) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism, quick move, furnace texture/UI) | 2,760 B (`psoxide-pgo ram`; 872 B boot-overlay headroom; cache/inline gates pass) |
 | 1.2.0 (128-tall world, 20,000-record edit store, VOXS v28 + v2 payload codec, title skybox, unified screens, card titles, sign/rail/cart art, cached hotbar/bars, frame-cost ports, wander caves, whole-card demos) | 47,272 B (`psoxide-pgo ram`; 45,384 B boot-overlay headroom; cache/inline gates pass) |
-| 1.3.0 work in progress (fence gates + joined fences, V2 generator retune with Classic/Flat/Sky, shared encoder table set, DEMO7 retired) | 52,056 B (`psoxide-pgo ram`; cache/inline gates pass) |
+| 1.3.0 work in progress (fence gates + joined fences, V2 generator retune with V1/Flat/Sky, shared encoder table set, DEMO7 retired) | 52,056 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.3.0 work in progress (mine demo crater-log pass; one loop pass per recorded demo frame) | 46,824 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.3.0 work in progress (1.18-style cave chambers, drawn square/triangle badges, door push-out) | 43,512 B (`psoxide-pgo ram`; 41,624 B boot-overlay headroom; cache/inline gates pass) |
 
@@ -55,7 +55,7 @@ The rest of the 1.3 finish costs 2,960 B: the door push-out (352 B), the
 free with 41,624 B of boot-overlay headroom.
 `ARENA_PER_SLOT` 1150 -> 1000 is the next lever (9,000 B).
 Code overlays are not a lever here — a four-generator overlay slot nets 10,752 B
-on paper and under 2 KB in practice, because V2 and Classic are one function
+on paper and under 2 KB in practice, because V2 and V1 are one function
 with a different const row — see `docs/RAM.md` for the measurement and for the
 options that are left.
 
