@@ -29,6 +29,8 @@ mod cheat;
 mod controls;
 mod craft;
 mod demo;
+#[cfg(feature = "demo-audit")]
+mod demo_audit;
 mod demo_run;
 #[cfg(feature = "edit-lab")]
 mod edit_lab;
@@ -3160,6 +3162,14 @@ pub fn main() {
     // (The body is not indented a level: the gameplay loop's source is left as
     // it was.)
     let mut skip_title = false;
+    // Desync audit (`demo-audit`, never shipped): boot straight into the disc's
+    // CD demos in slot order, print a per-second state fingerprint for each, and
+    // stop after the last. tools/voxide-tools' demo-audit diffs the log against
+    // the blessed tape.
+    #[cfg(feature = "demo-audit")]
+    {
+        skip_title = demo_audit::start();
+    }
     // Host launch shortcuts: the native port's CLI can enter a world, load a
     // save slot or start a CD demo directly instead of walking the title menu.
     #[cfg(not(target_arch = "mips"))]
@@ -3364,6 +3374,10 @@ pub fn main() {
                 if let Err(e) = loaded {
                     set_demo_load_notice(e);
                 }
+                #[cfg(feature = "demo-audit")]
+                if demo_audit::active() {
+                    demo_audit::load_failed();
+                }
                 quit_to_title(&mut fb, &font, frame);
                 continue;
             }
@@ -3431,7 +3445,18 @@ pub fn main() {
                 continue;
             }
             if demo_run::playing() && play_frame.is_none() {
-                if attract_loop {
+                #[cfg(feature = "demo-audit")]
+                let audited = demo_audit::active();
+                #[cfg(not(feature = "demo-audit"))]
+                let audited = false;
+                if audited {
+                    // The audit's own chain: next disc demo in slot order, or
+                    // the terminal line and a halt (never returns on the last).
+                    #[cfg(feature = "demo-audit")]
+                    {
+                        chain_next = demo_audit::advance(&player, day, portal_dwell);
+                    }
+                } else if attract_loop {
                     // Natural end of a continuous-attract demo: queue the next
                     // demo for the next pass's TITLE_DEMO loader, skipping the
                     // title menu. Real pad input leaves chain_next false.
@@ -3513,6 +3538,8 @@ pub fn main() {
                 real_prev = state.buttons;
                 if demo_run::playing() && frame % 20 == 0 && !music::disc_is_game() {
                     set_title_notice("DEMO STOPPED: REINSERT GAME DISC");
+                    #[cfg(feature = "demo-audit")]
+                    demo_audit::stopped();
                     break;
                 }
                 if let Some(st) = play_frame {
@@ -4185,6 +4212,13 @@ pub fn main() {
                         day += DAY_LEN - day % DAY_LEN;
                     }
                 }
+            }
+            #[cfg(feature = "demo-audit")]
+            if demo_run::playing() {
+                // End of the frame's last simulation step: the point the whole
+                // frame's state is stable, so the fingerprint is a function of
+                // the recorded tick count and nothing else.
+                demo_audit::frame(&player, day, portal_dwell);
             }
             if record_this_frame && demo_run::recording() {
                 demo_run::note_position(player.x, player.z, world::dimension());
@@ -5322,12 +5356,33 @@ pub(crate) fn reset_runtime_state() {
     unsafe {
         WORLD_RAND = 0x2545_F491;
         PART_LIFE = [0; MAX_PARTICLES];
+        // The dead particles' positions and colours as well: a demo's entity
+        // fingerprint hashes the slots, and a slot that still holds the previous
+        // take's last particle makes the take depend on the one before it.
+        PART_X = [0; MAX_PARTICLES];
+        PART_Y = [0; MAX_PARTICLES];
+        PART_Z = [0; MAX_PARTICLES];
+        PART_VX = [0; MAX_PARTICLES];
+        PART_VY = [0; MAX_PARTICLES];
+        PART_VZ = [0; MAX_PARTICLES];
+        PART_COL = [(0, 0, 0); MAX_PARTICLES];
         DROP_ITEM = [AIR; MAX_DROPS];
         DROP_FLY = [0; MAX_DROPS];
         DROP_AGE = [0; MAX_DROPS];
         DROP_DELAY = [0; MAX_DROPS];
         DROP_REST = [false; MAX_DROPS];
         DROP_N = [0; MAX_DROPS];
+        // The positions and velocities too, not just the free-slot marker: a
+        // dead slot's leftovers are invisible to the simulation, but session
+        // state has to be one cold value or a demo replay inherits the previous
+        // take's dead drops.
+        DROP_DUR = [0; MAX_DROPS];
+        DROP_X = [0; MAX_DROPS];
+        DROP_Y = [0; MAX_DROPS];
+        DROP_Z = [0; MAX_DROPS];
+        DROP_VX = [0; MAX_DROPS];
+        DROP_VY = [0; MAX_DROPS];
+        DROP_VZ = [0; MAX_DROPS];
         XP_PENDING = 0;
         FURN_XP_FRAC = [0; MAX_FURNACES];
         CRAFT_TAB = 0;
@@ -8834,7 +8889,18 @@ fn update_player(
         // on that box's own top -- two blocks up through a door in two ticks,
         // the "opened a door on myself and was shot up through it" report.
         // Slide sideways out of it instead, keeping the feet where they are.
-        if hit_x && hit_z && !stepped && aabb_collides(player.x, player.y, player.z) {
+        //
+        // The second test, one unit lower, tells that from a head resting on a
+        // ceiling: `aabb_collides_dims` counts the box's top edge as inside, so
+        // the head-bonk snap below leaves a body that "collides" while only
+        // touching. Without it a jump under a low roof shoved the player 16
+        // units sideways, which desynced every take that did one (DEMO6).
+        if hit_x
+            && hit_z
+            && !stepped
+            && aabb_collides(player.x, player.y, player.z)
+            && aabb_collides(player.x, player.y - 1, player.z)
+        {
             push_out_sideways(player);
         }
         // Running into a wall ends a sprint (minecraft.wiki/w/Sprinting).

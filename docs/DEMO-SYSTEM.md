@@ -1,6 +1,8 @@
 # Demo system — recording and attract playback (PS1)
 
-Status: implemented in 0.9.0 and shipped in 0.9.1; the 1.0 attract pack
+Status: implemented in 0.9.0 and shipped in 0.9.1; the 1.3.1 tree adds the
+headless desync audit (see "Desync audit" below), so a take's tape — not a
+frozen build — is what proves it still plays. The 1.0 attract pack
 refreshed DEMO1..6 and DEMO8 to VOXS v25/layout revision 1, and 1.3 replaced
 the retired Greenvale v24 DEMO7 with a fresh four-block take (layout revision
 1). DEMO5 (Sky Citadel) was retired for the 1.3 release after its take
@@ -856,6 +858,127 @@ Add loading kinds/lines:
   DISC`) for a couple of seconds, or until input. Reuse the existing title notice
   line area (`TITLE_UNREADABLE` location) or the music `REINSERT GAME DISC`
   notice style.
+
+## Desync audit (1.3.1)
+
+Every take on the disc is a promise: it must replay tick for tick on the build
+that ships it, not just on the build that recorded it. Framerate changes with
+every gameplay edit, so "it looked right when I recorded it" is not evidence.
+No take gets a frozen per-demo build; instead the build proves itself against a
+recorded tape of the take's state.
+
+`game/src/demo_audit.rs` is an audit-only module compiled in by the
+`demo-audit` cargo feature (which implies `emulator-telemetry`). It never ships:
+the telemetry store faults on a real console, so audit discs are packed
+`--diag` and live only in `build/demo-audit/`.
+
+- **Boot.** `demo_audit::start()` skips the title, queues CD demo slot 0 and
+  lets the normal `TITLE_DEMO` loader run. Each take ends through
+  `demo_audit::advance()`, which prints its terminal line, then chains the next
+  take through the exact `reset_session` + `TITLE_DEMO` path continuous attract
+  mode uses, so takes stay independent. It opens with `AUDIT POOL <n>` (the
+  number of takes on the disc, so a skipped file is visible), prints
+  `AUDIT LOAD FAILED <name>` and stops if a take will not load, and after the
+  last take prints `AUDIT DONE` and halts in a vblank loop. A take that the
+  game abandons before its last frame (its own guard stops playback with
+  `DEMO STOPPED: REINSERT GAME DISC`) prints `AUDIT STOPPED <name>` and halts,
+  so the runner reports which take needs re-recording instead of waiting.
+- **Sample point.** Once per recorded frame, after `sleep::tick` — the end of
+  the frame, where its last sim tick has run and nothing else will move state.
+  A fingerprint is taken when `SIM_TICK` reaches the next 60-tick anchor, so the
+  tape has one sample per sim second regardless of how many frames a second the
+  take was recorded at.
+- **Groups.** Each line is `AUDIT <name> <tick> <P> <W> <M>`, three FNV-1a
+  hashes:
+  - `P` player: position/velocity fractions, look, health/food/exhaustion/
+    saturation, fall/air/burn/hurt timers, XP, enchantment levels, movement
+    flags, plus the whole inventory, armour and offhand.
+  - `W` world: dimension, day, `SIM_TICK`, world/fire RNGs, generator extra
+    seed, the chunk ring's membership (which cells are loaded, not `dirty` or
+    mesh/stream scheduling, so renderer changes cannot fail a tape), fluid and
+    blast
+    queues, TNT pool and fuse RNG, weather cycle/lightning/rain-probe RNG,
+    redstone network counters, furnace/chest/crop/sapling tables, the edit
+    cells in the 3x3 chunks around the player, and the nine block cells at the
+    feet. A free table slot hashes only as free: its leftovers depend on the
+    take before it and cannot reach the simulation.
+  - `M` entities: all mob slots (position, health, timers, fuse, love/cool,
+    sight), arrows, parked tamed wolves, the mob RNG and spawn timer, drops and
+    particles, pending XP and hazard state.
+  `BEGIN`/`END` also record the take's frame and sim-tick totals, so a codec or
+  input-recording regression is reported as "the take decoded differently"
+  rather than as a simulation divergence.
+- **Why state, not pixels.** The accepted policy is that equal state means
+  equal future behaviour; most systems are believed deterministic and the
+  hashes cover the RNGs, so a pixel comparison would add cost without adding
+  detection. The first differing line names the sim second, the take, and which
+  group moved.
+- **Frame-rate independence.** The take stores each frame's `sim_n`, and
+  playback runs exactly those ticks with `slack` on the fixed `DEMO_UNITS`
+  budget rather than wall-clock allowance, so a 240 fps recording and a 3 fps
+  console execute the same state steps. The audit exists to catch the places
+  where that assumption stops holding.
+
+- **What a pass has proven.** The shipped pool was blessed on the fixed build,
+  then checked three ways: a second full pass replayed every take exactly; the
+  longest take (DEMO7, the only one that recorded a music command) replayed
+  exactly when it was the *only* take on the disc, so a take no longer inherits
+  the previous take's session state; and it also matched with the PGO order
+  turned off (`PGO_VARIANT=off`), so the fingerprints belong to the build's
+  rules, not to its layout. The soundtrack's CPU cost does not reach the
+  simulation either: playback's `slack` budget is the fixed `DEMO_UNITS`, not
+  measured idle time.
+
+Tapes live beside the takes as plain text: `assets/demos/tapes/DEMO<n>.tape`,
+the `AUDIT` lines with the prefix stripped. They cost the game nothing (they
+are never packed) and are small enough to read in a diff.
+
+```
+make demo-audit FRONTEND=/path/to/frontend   # replay + diff the shipped pool
+make demo-bless  FRONTEND=/path/to/frontend   # (re)write the tapes from this run
+```
+
+Both build the audit guest with the shipping PGO variant minus the function
+ordering, whose 98% bind check a gameplay edit can fail (`pack` refuses to wrap an audit EXE without `--diag`),
+pack a disc with the takes, the layout tables and the soundtrack, then run `tools/voxide-tools`' `demo-audit` binary, which
+spawns the frontend with `--guest-debug-log` and stops on `AUDIT DONE`, on the
+`--steps` cap, or after `AUDIT_TIMEOUT` seconds with no audit line at all (an
+idle gap, so a long take is not mistaken for a stuck one). Useful switches:
+`AUDIT_DEMOS`/`AUDIT_TAPES` for the extra-coverage library set
+(`assets/demos/library/`), and `--only DEMO4` for one take. The audit build
+replaces the shipping EXE in `game/target`, so run `make compile` again before
+packing a console disc.
+
+The audit disc keeps `assets/music/MUSIC*.XA` even though the audit itself does
+not listen: a take records its jukebox commands, and playback of a take whose
+music cannot start is abandoned by the same guard that protects the attract
+pool on a scratched disc, which would leave every later line of its tape
+missing. `PACK_MUSIC=0` is still usable for a set of takes that recorded no
+music (the shipped pool's DEMO1..4, DEMO6 and DEMO8 all recorded none; DEMO7
+recorded one, and that is how this was found).
+
+Blessing policy:
+
+- A tape is recorded from the build that shipped the take, or from the build
+  under test when the take is new. `--bless` only says what the current run
+  does; it does not make a take correct.
+- A failure means the take needs re-recording, or the rules changed on purpose.
+  If the change was intended (a deliberate physics or generator rule), bless
+  the take again and say so in the commit. If it was not, retire the take the
+  way DEMO5 was retired for 1.3 rather than shipping a known divergence — and
+  report which name needs a fresh recording.
+- Tapes are per take, never regenerated wholesale, unless what the audit hashes
+  changes: then every tape is stale at once.
+- A tape blessed from a replay only proves the replay repeats. The first tapes
+  were blessed after the 1.3.0 door push-out had already broken DEMO6 and DEMO7,
+  so they recorded the broken runs as correct. Before blessing, compare the take
+  with the build it was recorded on: log player position and `record_edit` from
+  both and look for the first difference.
+
+Extra coverage takes (systems the shipped tour does not touch) live in
+`assets/demos/library/DEMO1..8.VXD` with their own `tapes/` directory. They are
+audited with the two variables above and are never packed into the shipping
+disc; the CD pool is still capped at eight names per disc.
 
 ## Player demo list on the card
 

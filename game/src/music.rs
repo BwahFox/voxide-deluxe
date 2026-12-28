@@ -279,6 +279,10 @@ const CD_DEMO_NAMES: [&str; 8] = [
 /// Boot-cached extents of the root's CD demos (at most 8).
 static mut CD_DEMO_LBA: [u32; 8] = [0; 8];
 static mut CD_DEMO_SIZE: [u32; 8] = [0; 8];
+/// The root name slot each cached demo came from, so the demo audit can say
+/// which `DEMO<n>.VXD` it is without re-reading the directory.
+#[cfg(feature = "demo-audit")]
+static mut CD_DEMO_SLOT: [u8; 8] = [0; 8];
 static mut CD_DEMO_COUNT: usize = 0;
 
 /// Number of `DEMO<n>.VXD` files found on the game disc at boot.
@@ -297,6 +301,21 @@ pub fn cd_demo_extent(i: usize) -> Option<(u32, u32)> {
             None
         }
     }
+}
+
+/// Root name of cached CD demo `i` (`DEMO<n>.VXD`), or the first name when the
+/// index is out of range.
+#[cfg(feature = "demo-audit")]
+#[inline]
+pub fn cd_demo_name(i: usize) -> &'static str {
+    let slot = unsafe {
+        if i < CD_DEMO_COUNT {
+            CD_DEMO_SLOT[i] as usize
+        } else {
+            0
+        }
+    };
+    CD_DEMO_NAMES[slot]
 }
 
 /// Find the song file on the disc and switch the SPU's CD input on. Call
@@ -360,6 +379,10 @@ fn find_song_files() -> [Option<File>; FILES] {
                 unsafe {
                     CD_DEMO_LBA[count] = lba;
                     CD_DEMO_SIZE[count] = size;
+                    #[cfg(feature = "demo-audit")]
+                    {
+                        CD_DEMO_SLOT[count] = d as u8;
+                    }
                 }
                 count += 1;
             }

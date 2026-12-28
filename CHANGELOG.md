@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+- **Jumping under a low roof no longer shoves you sideways.** 1.3.0's door
+  push-out ran whenever the finished position still collided, but the collision
+  box counts its top edge as inside, so a head resting on a ceiling read as a
+  body stuck in a block and was slid 16 units aside. It now also requires the
+  body to collide one unit lower, which a door, gate or piston still does. This
+  is what desynced the Harbor Lighthouse demo (DEMO6) 45 seconds in, and DEMO7
+  after a minute. Both were traced by replaying the takes on the builds they
+  came from.
+
+- **The demo audit no longer depends on which take ran first.** Free chest,
+  furnace, crop, sapling and TNT slots hash as free; their leftovers cannot
+  reach the simulation. The audit guest is built without the function-ordering
+  file, whose 98% bind check any gameplay edit could fail.
+
+- **Demos are audited for desyncs instead of trusted.** An audit-only build
+  (`demo-audit`, never shipped and never on a console disc) replays every take
+  on the disc in slot order and prints a fingerprint of the simulation once per
+  simulated second: player/inventory, world/queues/fixtures/nearby edits, and
+  mobs/entities. `make demo-audit` runs it headlessly on the shipping PGO
+  variant and diffs the log against the tape committed for each take
+  (`assets/demos/tapes`), reporting the first sim second that differs and which
+  group moved; `make demo-bless` records a tape from a known-good replay. A
+  take that diverges is retired and re-recorded, not re-blessed silently. Extra
+  coverage takes live in `assets/demos/library` with their own tapes and their
+  own audit disc, so they never join the shipped attract pool. The audit found
+  session residue on the way: a reset left the dead particle, drop and
+  death-record slots holding the previous take's values, so a take's entity
+  fingerprint depended on which take ran before it. Every entity pool is now
+  zeroed with the rest of the session state.
+
 ## 1.3.0 | 2026-12-28
 
 - **The Sky Citadel demo is off the 1.3 disc.** DEMO5 desynced on the 1.3 tree

@@ -34,7 +34,7 @@ nothing behind. Every static in the game was read; this is the list.
 | Weather lightning sub-step, rain-probe seed/wetness | weather.rs | `weather::reset` (`SUB`, `RAIN_SEED`, `RAIN_WET`) |
 | Mobs, arrows, knockback, dragon slain | mob.rs | `mob::reset_session` (`clear`, `reset`) |
 | Wolves parked in other dimensions | mob.rs | `mob::reset_session` (was not cleared by `clear`) |
-| Pack target, line-of-sight cache, hazard damage, spawn timer, generator, XP drops, death list, lure, spawn alternation, burn tick, idle-voice cooldown, rain flag | mob.rs | `mob::reset_session` |
+| Pack target, line-of-sight cache, hazard damage, spawn timer, generator, XP drops, death list (positions included), lure, spawn alternation, burn tick, idle-voice cooldown, rain flag | mob.rs | `mob::reset_session` |
 | Primed TNT, pending TNT, kick | tnt.rs | `tnt::reset_session` (`reset`) |
 | Bow draw state and held pull | bow.rs | `bow::reset` |
 | Redstone worked counter | redstone.rs | `redstone::reset` |
@@ -50,8 +50,8 @@ nothing behind. Every static in the game was read; this is the list.
 | Spare armour | equip.rs | `equip::reset` (was not cleared anywhere) |
 | 2x2 grid cells | grid.rs | `grid::reset` |
 | Carried stack, inventory and container cursors | inv.rs | the screens' own open functions, run once (`inventory_open`, `inventory_open_grid`, `container_open`) |
-| Drops, blast kick | main.rs | `clear_world_entities` plus `reset_runtime_state` clears the drop item and fly, age, delay, rest and count fields |
-| Particles | main.rs | `reset_runtime_state` clears `PART_LIFE` |
+| Drops, blast kick | main.rs | `clear_world_entities` plus `reset_runtime_state` clears every drop field, positions and velocities included (a dead slot's leftovers made a demo take's entity fingerprint depend on the take before it) |
+| Particles | main.rs | `reset_runtime_state` zeroes every particle field, not just `PART_LIFE` (a dead slot's leftovers are inert, but a take's fingerprint hashed them and inherited the take before it) |
 | Crafting tab and filter, at-bench flag, menu repeat timers, held-use and jump timers | main.rs | `reset_runtime_state` |
 | Equip toast, sleep prompt, footstep state, wet edge, HUD name popup, shown off hand and tool wear | main.rs | `reset_runtime_state` |
 | Last death point and toast, unsaved-change flag, latched sneak | main.rs | `reset_game_state` clears `HAS_DEATH`, `DEATH_TOAST_T`, `WORLD_DIRTY` and `SNEAK_LATCH` |

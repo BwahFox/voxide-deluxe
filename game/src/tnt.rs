@@ -581,3 +581,44 @@ pub fn farthest(bx: i32, bz: i32) -> i32 {
     }
     m
 }
+
+/// Fingerprint of primed and queued blocks and the fuse RNG, for the demo audit.
+#[cfg(feature = "demo-audit")]
+pub fn audit_hash() -> u32 {
+    use crate::demo_audit::mix;
+    let mut h = 0x811C_9DC5u32;
+    let mut i = 0;
+    while i < MAX_TNT {
+        // A free slot is only "free": `spawn` overwrites the rest, and the
+        // pending position is written when the slot becomes pending.
+        h = mix(h, unsafe { USED[i] as u32 });
+        if !unsafe { USED[i] } {
+            i += 1;
+            continue;
+        }
+        h = mix(h, unsafe { PENDING[i] as u32 | (GROUND[i] as u32) << 1 });
+        if unsafe { PENDING[i] } {
+            h = mix(h, unsafe { PEND_X[i] as u32 });
+            h = mix(h, unsafe { PEND_Y[i] as u32 });
+            h = mix(h, unsafe { PEND_Z[i] as u32 });
+        }
+        h = mix(h, unsafe { X[i] as u32 });
+        h = mix(h, unsafe { Y[i] as u32 });
+        h = mix(h, unsafe { Z[i] as u32 });
+        h = mix(h, unsafe { FX[i] as u32 });
+        h = mix(h, unsafe { FY[i] as u32 });
+        h = mix(h, unsafe { FZ[i] as u32 });
+        h = mix(h, unsafe { VX[i] as u32 });
+        h = mix(h, unsafe { VY[i] as u32 });
+        h = mix(h, unsafe { VZ[i] as u32 });
+        h = mix(h, unsafe { FUSE[i] as u32 });
+        h = mix(h, unsafe { LOST[i] as u32 });
+        i += 1;
+    }
+    h = mix(h, unsafe { LIVE as u32 });
+    h = mix(h, unsafe { SALT });
+    h = mix(h, unsafe { KICK.0 as u32 });
+    h = mix(h, unsafe { KICK.1 as u32 });
+    h = mix(h, unsafe { KICK.2 as u32 });
+    h
+}

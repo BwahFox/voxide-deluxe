@@ -2891,6 +2891,12 @@ pub fn reset_session() {
         RNG = LcgRng::new(0x1234_5678);
         XP_DROPS = 0;
         DEATH_N = 0;
+        // The recorded deaths themselves, so a take does not inherit the ones
+        // before it (the count alone gates them, but the audit hashes the pool).
+        DEATH_X = [0; DEATH_CAP];
+        DEATH_Y = [0; DEATH_CAP];
+        DEATH_Z = [0; DEATH_CAP];
+        DEATH_KIND = [0; DEATH_CAP];
         LURE = 0;
         SPAWN_MONSTER = false;
         BURN_TICK = 0;
@@ -2953,4 +2959,70 @@ mod tests {
             MOBS = [DEAD; CAP];
         }
     }
+}
+
+/// Fingerprint of every live entity and the spawn RNG, for the demo audit
+/// (`demo_audit.rs`). Entity pools are session state, not save state, so a
+/// replay that diverges here will diverge for the player a moment later.
+#[cfg(feature = "demo-audit")]
+pub fn audit_hash() -> u32 {
+    use crate::demo_audit::mix;
+    let mut h = 0x811C_9DC5u32;
+    let mut i = 0;
+    while i < CAP {
+        let m = unsafe { MOBS[i] };
+        h = mix(h, m.kind as u32 | (m.alive as u32) << 8 | (m.on_ground as u32) << 9);
+        h = mix(h, m.x as u32);
+        h = mix(h, m.y as u32);
+        h = mix(h, m.z as u32);
+        h = mix(h, m.vy as u32);
+        h = mix(h, m.health as u32);
+        h = mix(h, m.state as u32 | (m.timer as u32) << 8);
+        h = mix(h, m.fuse as u32 | (m.fire as u32) << 16);
+        h = mix(h, m.hurt_cd as u32 | (m.atk as u32) << 8);
+        h = mix(h, m.love as u32 | (m.cool as u32) << 16);
+        h = mix(h, m.walk as u32 | (m.facing as u32) << 8 | (m.heading as u32) << 16);
+        h = mix(h, m.charged as u32 | (m.sit as u32) << 1);
+        h = mix(h, unsafe { SIGHT[i] } as u32);
+        i += 1;
+    }
+    i = 0;
+    while i < ARROW_CAP {
+        let a = unsafe { ARROWS[i] };
+        h = mix(h, a.alive as u32 | (a.from_player as u32) << 1 | (a.crit as u32) << 2);
+        h = mix(h, a.x as u32);
+        h = mix(h, a.y as u32);
+        h = mix(h, a.z as u32);
+        h = mix(h, a.vx as u32);
+        h = mix(h, a.vy as u32);
+        h = mix(h, a.vz as u32);
+        h = mix(h, a.life as u32);
+        i += 1;
+    }
+    i = 0;
+    while i < TAMED_CAP {
+        let p = unsafe { PARKED[i] };
+        h = mix(h, p.used as u32 | (p.dim as u32) << 1 | (p.sit as u32) << 9);
+        h = mix(h, p.x as u32);
+        h = mix(h, p.y as u32);
+        h = mix(h, p.z as u32);
+        h = mix(h, p.hp as u32);
+        i += 1;
+    }
+    h = mix(h, unsafe { RNG.state() });
+    h = mix(h, unsafe { SPAWN_TIMER as u32 });
+    h = mix(h, unsafe { HAZARD_DMG as u32 });
+    h = mix(h, unsafe { XP_DROPS as u32 });
+    h = mix(h, unsafe { PACK_TGT as u32 });
+    h = mix(h, unsafe { DEATH_N as u32 });
+    i = 0;
+    while i < DEATH_CAP {
+        h = mix(h, unsafe { DEATH_X[i] as u32 });
+        h = mix(h, unsafe { DEATH_Y[i] as u32 });
+        h = mix(h, unsafe { DEATH_Z[i] as u32 });
+        h = mix(h, unsafe { DEATH_KIND[i] as u32 });
+        i += 1;
+    }
+    h = mix(h, unsafe { crate::SIM_TICK });
+    h
 }
