@@ -24,6 +24,57 @@ VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wik
   store of five-byte world boxes fits 14 of the 15 card data blocks; the format
   refuses to save past it rather than truncate a build. See `LIMITS.md`.
 
+## 2026-12-27: the frozen mine demo (DEMO8)
+
+Manny: "im looking at the mine demo and its still frozen for a good while." No
+rule changed. Two separate things were in the frame:
+
+- **The hitch is baked into the recording, and playback played it as one
+  step.** `assets/demos/DEMO8.VXD` holds 3,020 frames and 4,191 sim ticks: 52
+  recorded frames ran more than two ticks on the machine that recorded them
+  (up to 30, half a second). Playback steps one recorded tick per VBlank, so a
+  30-tick frame was thirty VBlanks showing the previous picture -- the demo
+  looked frozen, then jumped. A recorded frame that owes more than
+  `PLAY_TICKS_MAX` = 2 ticks is now played over several frames of at most two
+  ticks each (`play_pend` in `main.rs`), so the demo moves through the hitch.
+  The catch-up path that *skipped* rendering for late frames (`play_skip_render`)
+  is gone with it: it could not help a hitch and turned a heavy frame into no
+  picture at all. Spreading a frame must not age the jukebox table, so
+  `apply_audio_at` takes the recorded frame index (`play_rec_frame`) rather
+  than the playback frame.
+- **The crater log was still expensive enough to make those frames heavy.**
+  What a crater costs is the edit store, not the blast: `record` shifts the
+  stored tail once a cell, and the join that re-cuts a crater's holes into the
+  few boxes it always held re-inserts a record each merge. In order, each
+  measured on the demo's own worst guest frame (diag build, `PGO_VARIANT=off`,
+  cycles at 33.87 MHz):
+
+  | Change | Worst frame |
+  | --- | --- |
+  | z-spanning crater boxes (`edits::Run::dz`), batch prechecked by the caller | 24.5 M -> 18.5 M |
+  | join deferred out of the frame (`Edits::merge_pending`, one record a tick) | 18.5 M -> 9.58 M |
+  | the blast cube holds only changed cells (`blast::Cube::unset`), one walk for the batch's overlap flags | 9.58 M -> 9.02 M |
+  | crater cells logged plain (`Edits::record_plain`: no per-cell grow probes) | 9.02 M -> 6.01 M |
+
+  Gating `Edits::sync_chunk` came before that table and is not a row on it: it
+  removed three frames of their own -- the 125 M cycle catch-up frame and the
+  55.9 M / 31.5 M generation frames the reconciliation used to land in.
+
+  The blast cube used to hold every cell of the crater's reach, so a run could
+  name a cell the blast left standing (already air, above the sky, TNT it could
+  not light) and log it as an edit the terrain already matched -- the log now
+  says exactly what changed. The join pass walks the store by key rather than
+  by index, because a merge removes two records and inserts their union, and
+  it stops when a crater's records are joined or when its key range is behind
+  the cursor; dropping it entirely would only leave a crater as one record a
+  logged box, never a wrong world.
+
+Result on the demo, per guest frame (1,762 rows): median 0.83 M, 52 frames over
+1.6 M, 11 over 3 M, worst 6.01 M -- against 24.5 M before. The cost is 5,616 B
+of free RAM (see `docs/RAM.md`, and `PGO_RAM_FLOOR` moves with it), because all
+of it is code: `record_runs`, `runs_overlap_flags`, `merge_pending` and
+`record_plain` in `edits.rs`, plus the caller side in `world.rs`.
+
 ## 2026-12-27: the twenty-second stall in the explosion lab
 
 Manny: "it freezes for a solid 20 seconds in the explosion demo." No rule

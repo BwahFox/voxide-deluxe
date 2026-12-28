@@ -92,6 +92,7 @@ fn crater_runs(runs: &mut Vec<edits::Run>, r: i32) {
                             z: z as i16,
                             y0: (30 - h) as u8,
                             y1: (30 + h) as u8,
+                            dz: 0,
                         });
                     }
                     z += 1;
@@ -148,6 +149,33 @@ fn main() {
             e.len(),
             runs.len(),
             took.as_secs_f64() * 1000.0
+        );
+        // The deferred join the game uses: the batch lands as it stands and the
+        // pass joins it a few records a call.
+        let mut e = Edits::new();
+        if target > 0 {
+            fill(&mut e, target);
+        }
+        let before = e.len();
+        let t = Instant::now();
+        let ok = e.record_runs(0, &runs, 0);
+        let took = t.elapsed();
+        println!(
+            "store {:6} -> {:6} records, {} runs landed in {:8.3} ms ({ok})",
+            before,
+            e.len(),
+            runs.len(),
+            took.as_secs_f64() * 1000.0
+        );
+        let t = Instant::now();
+        let mut calls = 0;
+        while e.merge_pending(1) > 0 {
+            calls += 1;
+        }
+        println!(
+            "store {:6} records after {calls} join calls in {:8.3} ms over all",
+            e.len(),
+            t.elapsed().as_secs_f64() * 1000.0
         );
     }
 }
