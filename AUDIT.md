@@ -2,6 +2,44 @@
 
 VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wiki
 
+## 2026-12-28: caves get rooms from an ellipsoid lattice, not 3D noise
+
+Java 1.18 carves "cheese caves" from a 3D density field: several noise octaves
+sampled on a lattice and interpolated per cell, then a squeeze that pinches
+caverns shut near the surface. The *quality* this project wanted for 1.3 is the
+room -- a wide open cavern a tunnel opens into -- not the noise function, and
+the PS1 cannot afford the sampling: a 4x4x32 lattice is 512 noise samples a
+chunk on top of ten wanderers that already cost ~8 gen ticks, and it needs a
+scratch lattice the size of the chunk. So 1.3 does the same job with one
+ellipsoid per 32-block (two-chunk) lattice cell: a jittered centre, a
+horizontal radius of 8..13 and a vertical one of 4..7 from five hashes, one cell
+in four left solid. Overlapping cells read as one cavern system, the existing
+wanderers cut tunnels through them, and the carve is column-major -- a column
+only needs `isqrt(rx^2 - d^2)` once to know its vertical span, so there is no
+3D loop and no scratch array.
+
+Deliberate deviations from Java, all for the same reason (no per-cell 3D field):
+
+- rooms are ellipsoids, not the eroded noise blobs; they are rounder and more
+  regular than Java's, which is the price of a per-column decision;
+- rooms are spread from y 12 towards the column's own surface (a mountain's
+  rooms sit inside the mountain) instead of Java's per-cave-biome y range, so
+  they follow the Alpha retune's terrain;
+- the roof guard is the tunnel disc's: carve only where `y < top - 2` for that
+  column, so a room never opens a hole to the sky. Water is not carved through,
+  which makes a room that meets the sea read as an aquifer wall;
+- Alpha only. A Classic world must regenerate the 1.2 underground it was saved
+  with, and a Sky Islands world's columns are too thin to hold a room.
+
+Mesh budget, measured rather than assumed (the roadmap's open question):
+`MAX_FACES = 3000` per chunk. With chambers live, walking two seeds across ~20
+chunks each through the host build of the real PS1 mesher, the largest committed
+mesh was **1316 faces** (1285 and 1316; the pre-chamber 48-chunk survey peak was
+1219). Greedy merging charges one face per surface rectangle, not per carved
+cell, so a 26-block-wide room is a few hundred faces, not thousands. The counter
+(`world::faces_peak`) is published in the agent snapshot as `world.faces_peak`
+so a future room size can be priced the same way.
+
 ## 2026-12-28: a collision box that grows into the body pushes sideways
 
 Java never leaves an entity inside a block's collision shape: a door is a block

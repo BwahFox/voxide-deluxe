@@ -442,6 +442,12 @@ static mut ARENA_BAD: u32 = 0;
 static mut ARENA_S: [u16; ARENA_FACES] = [0; ARENA_FACES];
 static mut POOL_DIR_START: [[u16; 7]; POOL] = [[0; 7]; POOL];
 static mut POOL_NFACE: [u16; POOL] = [0; POOL];
+/// Largest mesh this session committed, in faces. Host builds only: the PC
+/// port's agent publishes it as `world.faces_peak`, which is how the 1.3 cave
+/// chambers were priced against MAX_FACES/ARENA_PER_SLOT (AUDIT.md). A console
+/// build has nobody to report to, so it costs no RAM or code there.
+#[cfg(not(target_arch = "mips"))]
+static mut FACES_PEAK: u32 = 0;
 // Optional per-plane rectangle bounds. The face start/end range remains the
 // authority for emptiness; a zero bound falls back to per-face culling.
 static mut POOL_PLANE_BOUNDS: [[u32; PL_TOTAL]; POOL] = [[0; PL_TOTAL]; POOL];
@@ -1216,7 +1222,7 @@ static mut GEN_S: usize = usize::MAX; // slot being incrementally generated (MAX
 static mut GEN_CX: i32 = 0;
 static mut GEN_CZ: i32 = 0;
 static mut GEN_COL: usize = 0; // progress cursor within the current GEN_PHASE
-static mut GEN_PHASE: u8 = 0; // 0 = columns, 1 = caves, 2 = decorate, 3 = pack
+static mut GEN_PHASE: u8 = 0; // 0 = columns, 1 = caves, 4 = chambers, 2 = decorate, 3 = pack
 
 // Per-face camera-space view-frustum cull before the costly projection in
 // emit(). Measured worth 1.78x render throughput (A/B at the shipped config:
@@ -1665,6 +1671,173 @@ fn carve_caves(cx: i32, cz: i32) {
         CAVE_T = -1;
     }
     cave_tick(cx, cz, i32::MAX);
+}
+
+// --- 1.18-style chambers ---
+//
+// Alpha's wanders give tunnels; 1.18 adds the *rooms*, the wide open caverns a
+// tunnel opens into. A per-chunk 3D noise lattice (the roadmap's sketch) would
+// cost more than the ten wanders put together and needs a scratch lattice
+// besides. One room per coarse 2D lattice cell gets the same read for a few
+// hashes: a jittered centre, an ellipsoid with a wide horizontal radius and a
+// flatter vertical one, carved over the chunk's columns. Neighbouring cells are
+// close enough that rooms overlap and read as one cavern system, and the
+// wanderers still cut their tunnels through them.
+//
+// The lattice is 32 blocks (two chunks), so the candidate search per chunk is
+// 2x2..3x3 cells and the carve is column-major: a column only needs its
+// horizontal distance to decide the vertical span. Rooms are placed under the
+// column's own surface and every carved column keeps three blocks of its own
+// ground (the same guard the tunnel disc uses), so a room can never open a hole
+// to the sky -- a mouth still comes from a wander, as in Alpha. One cell in four
+// is empty, which is what stops the underground reading as a layer of bubbles.
+//
+// Only the Alpha row carves them: a Classic world must regenerate the 1.2
+// underground it was saved with, byte for byte. `pc/src/terrain.rs` repeats
+// this exactly.
+const CHAMBER_CELL: i32 = 32;
+/// Largest horizontal radius a room can have; the per-chunk search widens by it.
+const CHAMBER_MAX_R: i32 = 13;
+/// Columns carved per gen tick, so a chamber never lands a whole cavern on one
+/// frame (`GEN_PHASE` 4).
+const CHAMBER_BATCH: i32 = 64;
+
+static mut CH_GX: i32 = 0; // lattice cell being carved
+static mut CH_GZ: i32 = 0;
+static mut CH_GX1: i32 = 0; // last cell this chunk can touch (inclusive)
+static mut CH_GZ1: i32 = 0;
+static mut CH_COL: i32 = 0; // column cursor inside the current cell's overlap
+
+/// The room in lattice cell (gx, gz): centre, horizontal radius and vertical
+/// radius, or None for the empty cell. Height comes from the column's own
+/// surface so rooms sit inside their hill, and the ceiling is held below it.
+fn chamber_at(gx: i32, gz: i32) -> Option<(i32, i32, i32, i32, i32)> {
+    let seed = seedx() + 0x1CA7;
+    let h0 = hash2(gx, gz, seed);
+    if h0 < 64 {
+        return None; // one cell in four is solid rock
+    }
+    let jx = hash2(gx, gz, seed + 1) * (CHAMBER_CELL - 16) / 256 + 8;
+    let jz = hash2(gx, gz, seed + 2) * (CHAMBER_CELL - 16) / 256 + 8;
+    let rx = 8 + hash2(gx, gz, seed + 3) * 6 / 256; // 8..13
+    let ry = 4 + hash2(gx, gz, seed + 4) * 4 / 256; // 4..7
+    let wx = gx * CHAMBER_CELL + jx;
+    let wz = gz * CHAMBER_CELL + jz;
+    let top = height_at(wx, wz);
+    // Ceiling at least three blocks under the surface (the per-column guard
+    // repeats this), floor clear of the lava sea.
+    let hi = (top - 3 - ry).max(12 + ry);
+    let y = 12 + hash2(gx, gz, seed + 5) * (hi - 12).max(1) / 256;
+    Some((wx, y, wz, rx, ry))
+}
+
+/// Carve one column of a room: the vertical span of the ellipsoid at this
+/// column, never above the column's own ground. Water is left standing (a room
+/// that reaches the sea reads as an aquifer wall rather than draining the sea).
+#[inline]
+fn chamber_column(
+    blk: &mut [u8; CHUNK_VOL],
+    lx: usize,
+    lz: usize,
+    dx: i32,
+    dz: i32,
+    cy: i32,
+    rx: i32,
+    ry: i32,
+) {
+    let d2 = dx * dx + dz * dz;
+    let rr = rx * rx;
+    if d2 >= rr {
+        return;
+    }
+    let vh = ry * psx_math::int32::isqrt_i32(rr - d2) / rx;
+    let top = unsafe { GEN_H[lz * CWU + lx] } as i32;
+    let hi = (cy + vh).min(top - 3);
+    let mut y = cy - vh;
+    while y <= hi {
+        if y > 0 && y < CH {
+            let i = lidx(lx, y as usize, lz);
+            let b = unsafe { *blk.get_unchecked(i) };
+            if is_water(b) {
+                return;
+            }
+            if b == STONE || b == DIRT || b == GRASS {
+                unsafe {
+                    *blk.get_unchecked_mut(i) = if y < LAVA_Y { LAVA } else { AIR };
+                }
+            }
+        }
+        y += 1;
+    }
+}
+
+/// Point the chamber pass at the lattice cells around chunk (cx, cz).
+fn chamber_init(cx: i32, cz: i32) {
+    unsafe {
+        CH_GX = floor_div(cx * CW - CHAMBER_MAX_R, CHAMBER_CELL);
+        CH_GZ = floor_div(cz * CW - CHAMBER_MAX_R, CHAMBER_CELL);
+        CH_GX1 = floor_div(cx * CW + CW - 1 + CHAMBER_MAX_R, CHAMBER_CELL);
+        CH_GZ1 = floor_div(cz * CW + CW - 1 + CHAMBER_MAX_R, CHAMBER_CELL);
+        CH_COL = 0;
+    }
+}
+
+/// Carve up to `budget` columns of the in-flight chunk's rooms. Returns true
+/// when every candidate cell has been visited.
+fn chamber_tick(cx: i32, cz: i32, budget: i32) -> bool {
+    let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
+    let (x0, z0) = (cx * CW, cz * CW);
+    let mut left = budget;
+    loop {
+        unsafe {
+            if CH_GX > CH_GX1 {
+                return true;
+            }
+            let (gx, gz) = (CH_GX, CH_GZ);
+            if let Some((ccx, ccy, ccz, rx, ry)) = chamber_at(gx, gz) {
+                let wx0 = (ccx - rx).max(x0);
+                let wx1 = (ccx + rx).min(x0 + CW - 1);
+                let wz0 = (ccz - rx).max(z0);
+                let wz1 = (ccz + rx).min(z0 + CW - 1);
+                if wx0 <= wx1 && wz0 <= wz1 {
+                    let w = wx1 - wx0 + 1;
+                    let n = w * (wz1 - wz0 + 1);
+                    while CH_COL < n {
+                        let i = CH_COL;
+                        let wx = wx0 + i % w;
+                        let wz = wz0 + i / w;
+                        chamber_column(
+                            blk,
+                            (wx - x0) as usize,
+                            (wz - z0) as usize,
+                            wx - ccx,
+                            wz - ccz,
+                            ccy,
+                            rx,
+                            ry,
+                        );
+                        CH_COL += 1;
+                        left -= 1;
+                        if left <= 0 {
+                            return false;
+                        }
+                    }
+                }
+            }
+            CH_COL = 0;
+            CH_GZ += 1;
+            if CH_GZ > CH_GZ1 {
+                CH_GZ = floor_div(cz * CW - CHAMBER_MAX_R, CHAMBER_CELL);
+                CH_GX += 1;
+            }
+        }
+    }
+}
+
+/// Carve a chunk's rooms now (boot and teleport paths).
+fn carve_chambers(cx: i32, cz: i32) {
+    chamber_init(cx, cz);
+    chamber_tick(cx, cz, i32::MAX);
 }
 
 // --- terrain shape ---
@@ -2853,6 +3026,12 @@ fn finish_chunk(s: usize, cx: i32, cz: i32) {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     if unsafe { DIM } == DIM_OVERWORLD && !crate::mode::flat() {
         carve_caves(cx, cz);
+        // Rooms are overworld terrain: a Sky Islands world is thin floating
+        // columns, and a room there would hollow the island rather than sit in
+        // stone.
+        if crate::mode::alpha() && !crate::mode::sky() {
+            carve_chambers(cx, cz);
+        }
         scatter_ores(blk, cx, cz); // no overworld ores down there
         decorate_columns(cx, cz, 0, CHUNK_AREA);
     }
@@ -6175,6 +6354,10 @@ fn commit_mesh_inner(s: usize, n: usize, scan_plants: bool) {
             q += 1;
         }
         POOL_NFACE[p] = n as u16;
+        #[cfg(not(target_arch = "mips"))]
+        if n as u32 > FACES_PEAK {
+            FACES_PEAK = n as u32;
+        }
         if FAR_LOD && CHUNKS[s].face_lod == 1 {
             POOL_NPLANT[p] = 0;
         } else if scan_plants {
@@ -6281,6 +6464,10 @@ fn stream_commit_tick(s: usize, n: usize) {
             q += 1;
         }
         POOL_NFACE[p] = n as u16;
+        #[cfg(not(target_arch = "mips"))]
+        if n as u32 > FACES_PEAK {
+            FACES_PEAK = n as u32;
+        }
         let mut np = 0usize;
         while np < MESH_NPLANT {
             POOL_PLANTS[p][np] = MESH_PLANTS[np];
@@ -6741,6 +6928,20 @@ pub fn gen_tick() {
             }
             1 => {
                 if cave_tick(GEN_CX, GEN_CZ, CAVE_BATCH) {
+                    if crate::mode::alpha() && !crate::mode::sky() {
+                        // Rooms after the tunnels, before the ores, so a vein
+                        // can show in a chamber wall. Its own phase keeps a
+                        // cavern off the frame that finished the wanderers.
+                        chamber_init(GEN_CX, GEN_CZ);
+                        GEN_PHASE = 4;
+                    } else {
+                        scatter_ores(&mut GEN_SCRATCH, GEN_CX, GEN_CZ);
+                        GEN_PHASE = 2;
+                    }
+                }
+            }
+            4 => {
+                if chamber_tick(GEN_CX, GEN_CZ, CHAMBER_BATCH) {
                     scatter_ores(&mut GEN_SCRATCH, GEN_CX, GEN_CZ);
                     GEN_PHASE = 2;
                 }
@@ -7645,4 +7846,10 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, m
         }
         s += 1;
     }
+}
+
+/// Host builds only: the largest committed chunk mesh (faces) this session.
+#[cfg(not(target_arch = "mips"))]
+pub fn faces_peak() -> u32 {
+    unsafe { FACES_PEAK }
 }
