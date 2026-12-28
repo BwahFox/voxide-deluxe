@@ -688,3 +688,17 @@ pub fn lever_thrown(x: i32, y: i32, z: i32) {
         i += 1;
     }
 }
+
+/// Fingerprint of the redstone network's settled state, for the demo audit.
+#[cfg(feature = "demo-audit")]
+pub fn audit_hash() -> u32 {
+    use crate::demo_audit::mix;
+    let mut h = 0x811C_9DC5u32;
+    unsafe {
+        h = mix(h, WORKED);
+        h = mix(h, NET.len() as u32);
+        h = mix(h, NET.dropped);
+    }
+    h = mix(h, emitters() as u32);
+    h
+}

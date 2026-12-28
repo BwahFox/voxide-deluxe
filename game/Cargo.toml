@@ -106,6 +106,11 @@ storm-snow = ["storm-calm"]
 # delay between songs is 5 to 10 seconds and every song is cut at 12 seconds,
 # so a journey can walk several songs across several contexts. Never ship.
 music-lab = []
+# Headless demo audit only (src/demo_audit.rs): boots straight into the disc's
+# CD demos and writes a per-second state fingerprint to the emulator debug log,
+# so tools/voxide-tools can diff a take against the tape it was blessed with.
+# Never ship (implies the emulator-only telemetry port; packed with --diag).
+demo-audit = ["emulator-telemetry"]
 # Real-console hardware test disc (src/hwtest.rs): runs a small autonomous
 # card/disc/pad/demo-save suite and shows each result as QR text. Never ship.
 hwtest = ["dep:qrcodegen-no-heap"]

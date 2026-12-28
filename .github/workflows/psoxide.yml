@@ -22,3 +22,37 @@ jobs:
         uses: EBonura/PSoXide/.github/actions/verify@7d452fc13b9ad1d9ac2c73ad0428c539a0c01edf
       - name: Import the locked SDK and run host tests
         run: make psoxide host-tests
+
+  demo-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Import the locked SDK
+        run: make psoxide
+
+      - name: Build the pinned headless frontend
+        env:
+          EMU_ROOT: ${{ runner.temp }}/psoxide-emu
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-mixer-dev
+          rev="$(python3 -c "import json;print(json.load(open('components.lock.json'))['components']['emulator']['revision'])")"
+          cargo install --locked --git https://github.com/EBonura/PSoXide-emulator \
+            --rev "$rev" psoxide-emulator --root "$EMU_ROOT"
+
+      - name: Replay the demo takes and diff their state tapes
+        run: |
+          make demo-audit FRONTEND="$RUNNER_TEMP/psoxide-emu/bin/frontend" \
+            AUDIT_TIMEOUT=1800
+
+      - name: Replay the extra-coverage library takes
+        if: ${{ hashFiles('assets/demos/library/DEMO*.VXD') != '' }}
+        run: |
+          make demo-audit FRONTEND="$RUNNER_TEMP/psoxide-emu/bin/frontend" \
+            AUDIT_TIMEOUT=1800 \
+            AUDIT_DEMOS="$PWD/assets/demos/library" \
+            AUDIT_TAPES="$PWD/assets/demos/library/tapes"

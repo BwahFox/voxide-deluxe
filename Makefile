@@ -24,7 +24,7 @@ PSOXIDE_PROFILE_STEPS ?= 900000000
 PSOXIDE_START_PULSE ?= 0x0008@700+60
 
 .DEFAULT_GOAL := build
-.PHONY: help psoxide build compile pack music music-check layout-check disc gate-disc gate-symbols install release run smoke profile \
+.PHONY: help psoxide build compile pack music music-check layout-check disc gate-disc gate-symbols demo-audit demo-bless install release run smoke profile \
 	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check layout-check
 
 help:
@@ -36,6 +36,8 @@ help:
 	@echo "  make layout-check - verify assets/layouts/LAYOUT*.DAT match their .txt sources"
 	@echo "  make disc       - compile + pack dist/voxide.cue/.bin"
 	@echo "  make gate-disc  - compile + pack build/gate/voxide.cue/.bin and exact journey symbols"
+	@echo "  make demo-audit - replay the disc demos headlessly and diff their state tapes"
+	@echo "  make demo-bless - rewrite assets/demos/tapes from a known-good replay"
 	@echo "  make install    - install into $(GAMES_DIR)"
 	@echo "  make smoke      - boot the disc headlessly through PSoXide and capture PPM"
 	@echo "  make profile    - telemetry build + per-frame stage-cycle CSV report"
@@ -137,7 +139,20 @@ PACK_OUT ?= $(DIST)/voxide.bin
 SYSTEM_AREA ?=
 # `--diag` for the gate disc: its executable carries the result receipts (a diagnostic build).
 PACK_FLAGS ?=
+# Which directory's DEMO<n>.VXD files go on the disc: the shipped takes by
+# default, a staging/library directory for an audit disc. Root names must stay
+# DEMO<n>.VXD.
+PACK_DEMOS_DIR ?= $(ROOT)/assets/demos
+# 0 leaves the soundtrack and boot intro audio off the disc: an audit disc only
+# needs the takes, the layout tables and the game code, and skipping ~92 MB of
+# XA makes packing it a few seconds instead of a minute.
+PACK_MUSIC ?= 1
 pack:
+	@if [ -z "$(findstring --diag,$(PACK_FLAGS))" ] && grep -aq 'AUDIT POOL' "$(PACK_EXE)"; then \
+		echo "pack: $(PACK_EXE) is a demo-audit build (emulator-only telemetry);"; \
+		echo "pack: run 'make compile' again before packing a disc for a console"; \
+		exit 1; \
+	fi
 	@mkdir -p "$$(dirname "$(PACK_OUT)")"
 	cd "$(MKISOPSX)" && cargo run -q --release --locked -- \
 		--exe "$(PACK_EXE)" \
@@ -148,9 +163,9 @@ pack:
 		$(if $(strip $(SYSTEM_AREA)),--system-area "$(strip $(SYSTEM_AREA))") \
 		$(PACK_FLAGS) \
 		--world-pack-extra-dir "$(ROOT)/assets/sfx/pak" \
-		$(foreach demo,$(sort $(wildcard $(ROOT)/assets/demos/DEMO*.VXD)),--file "$(demo)") \
+		$(foreach demo,$(sort $(wildcard $(PACK_DEMOS_DIR)/DEMO*.VXD)),--file "$(demo)") \
 		$(foreach lay,$(sort $(wildcard $(ROOT)/assets/layouts/LAYOUT*.DAT)),--file "$(lay)") \
-		$(foreach xa,$(sort $(wildcard $(ROOT)/assets/music/MUSIC*.XA) $(wildcard $(ROOT)/assets/intro/*.XA)),--xa-file "$(xa)")
+		$(if $(filter 1,$(PACK_MUSIC)),$(foreach xa,$(sort $(wildcard $(ROOT)/assets/music/MUSIC*.XA) $(wildcard $(ROOT)/assets/intro/*.XA)),--xa-file "$(xa)"))
 
 # The songs: assets/music/tracks.txt lists them (file, pools, loops, credit).
 # This cooks them into assets/music/MUSIC<n>.XA and game/src/musicdata.rs, which
@@ -196,6 +211,43 @@ gate-disc:
 	@$(MAKE) --no-print-directory compile PGO_VARIANT="$(GATE_PGO_VARIANT)" FEATURES="$(strip $(FEATURES) receipts)"
 	@$(MAKE) --no-print-directory gate-symbols
 	@$(MAKE) --no-print-directory pack PACK_FLAGS=--diag PACK_EXE="$(GATE_EXE)" PACK_OUT="$(GATE_DIR)/voxide.bin"
+
+# Demo desync audit (`game/src/demo_audit.rs`, never shipped): build the
+# audit-only guest, pack a disc with the takes and no music, replay every take
+# headlessly, and diff the per-second state fingerprints against the blessed
+# tapes in assets/demos/tapes. `demo-bless` rewrites those tapes from this run
+# (use it when a take is new, or after a deliberate rule change).
+#   make demo-audit FRONTEND=/path/to/frontend
+#   make demo-audit AUDIT_DEMOS=$PWD/assets/demos/library AUDIT_TAPES=$PWD/assets/demos/library/tapes
+# The audit guest replaces the shipping EXE in game/target and is built with the
+# shipping PGO variant on purpose (so the tape describes the image that ships);
+# pack refuses to wrap it without --diag. Rebuild a normal disc (`make compile`)
+# before packing one for a console.
+#
+# The audit disc keeps the soundtrack: a take that recorded a jukebox command
+# (DEMO7) must be able to start it, because failed playback aborts the demo with
+# DEMO STOPPED: REINSERT GAME DISC and the take would never reach its last frame.
+# PACK_MUSIC=0 is still available for a set of takes that recorded no music.
+AUDIT_DIR   ?= $(ROOT)/build/demo-audit
+AUDIT_DEMOS ?= $(ROOT)/assets/demos
+AUDIT_TAPES ?= $(ROOT)/assets/demos/tapes
+AUDIT_STEPS ?= 500000000000
+# Idle timeout: how long the guest may go without printing an AUDIT line.
+AUDIT_TIMEOUT ?= 1800
+AUDIT_TOOL = cd "$(ROOT)/tools/voxide-tools" && cargo run -q --release --locked --bin demo-audit --
+demo-audit:
+	@$(MAKE) --no-print-directory compile FEATURES=demo-audit
+	@$(MAKE) --no-print-directory pack PACK_FLAGS=--diag \
+		PACK_DEMOS_DIR="$(AUDIT_DEMOS)" PACK_EXE="$(EXE)" PACK_OUT="$(AUDIT_DIR)/voxide.bin"
+	@$(AUDIT_TOOL) --disc "$(AUDIT_DIR)/voxide.bin" --tapes "$(AUDIT_TAPES)" \
+		--frontend "$(FRONTEND)" --steps $(AUDIT_STEPS) --timeout-secs $(AUDIT_TIMEOUT)
+
+demo-bless:
+	@$(MAKE) --no-print-directory compile FEATURES=demo-audit
+	@$(MAKE) --no-print-directory pack PACK_FLAGS=--diag \
+		PACK_DEMOS_DIR="$(AUDIT_DEMOS)" PACK_EXE="$(EXE)" PACK_OUT="$(AUDIT_DIR)/voxide.bin"
+	@$(AUDIT_TOOL) --disc "$(AUDIT_DIR)/voxide.bin" --tapes "$(AUDIT_TAPES)" \
+		--frontend "$(FRONTEND)" --steps $(AUDIT_STEPS) --timeout-secs $(AUDIT_TIMEOUT) --bless
 
 # The three lab discs the other journeys boot: tests/blocklab*.toml (block-lab),
 # tests/music-lab.toml (music-lab) and tests/settings-menu-quit-removed.toml

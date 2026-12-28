@@ -40,6 +40,12 @@ static mut PLAY_SIM_LEN: usize = 0;
 static mut PLAY_AUDIO_OFF: usize = 0;
 static mut PLAY_AUDIO_LEN: usize = 0;
 static mut PLAY_AUDIO_POS: usize = 0;
+/// The loaded take's totals, for the demo audit's BEGIN line (audit builds
+/// only: shipping playback never asks).
+#[cfg(feature = "demo-audit")]
+static mut PLAY_FRAMES: u32 = 0;
+#[cfg(feature = "demo-audit")]
+static mut PLAY_TICKS: u32 = 0;
 static mut PLAY_CD: bool = false;
 static mut PLAY_MODAL: bool = false;
 static mut CHEAT_FLAGS: u16 = 0;
@@ -199,6 +205,17 @@ pub(crate) fn modal_pad(state: &PadState, real_prev: &mut ButtonState) -> Option
 
 pub(crate) fn frames() -> u32 {
     unsafe { FRAME_COUNT }
+}
+
+/// Recorded frames and sim ticks of the take now playing (0 otherwise).
+#[cfg(feature = "demo-audit")]
+pub(crate) fn play_frames() -> u32 {
+    unsafe { PLAY_FRAMES }
+}
+
+#[cfg(feature = "demo-audit")]
+pub(crate) fn play_ticks() -> u32 {
+    unsafe { PLAY_TICKS }
 }
 
 pub(crate) fn sim_ticks() -> u32 {
@@ -689,6 +706,11 @@ fn start_playback(h: Header, source_cd: bool) {
         PLAY_AUDIO_POS = 0;
         PLAY_CD = source_cd;
         PLAY_MODAL = h.flags & demo::FLAG_MODAL_FRAMES != 0;
+        #[cfg(feature = "demo-audit")]
+        {
+            PLAY_FRAMES = h.frame_count;
+            PLAY_TICKS = h.sim_ticks;
+        }
         PROFILE_X = h.look_speed_x;
         PROFILE_Y = h.look_speed_y;
         PROFILE_FLAGS = h.profile_flags;

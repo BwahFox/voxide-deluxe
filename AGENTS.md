@@ -151,6 +151,7 @@ Common targets from the repo root:
 | `make pack PACK_OUT=...` | Pack an existing PS1 EXE into a disc image |
 | `make smoke` | Boot the disc headlessly through the PSoXide frontend and write captures |
 | `make gate-disc` / `make gate-labs` | Build receipt/lab discs for PS1 journey tests |
+| `make demo-audit` / `make demo-bless` | Replay the disc demos headlessly and diff/bless their state tapes (`assets/demos/tapes`) |
 | `make pc` | Build native PC port -> `pc/target/release/voxide-pc` |
 | `make pc-test` | Run PC port unit + CLI tests |
 | `make pc-run [CARD=path]` | Build and launch the PC port |
@@ -195,6 +196,10 @@ the current directory to `assets/sfx`; run from the repo root or set
   axis; overwrite/split, cross-chunk clear/sync clipping and base-match sync;
   packed card format with chunk protection bit, save v28, y high bits for the
   128-tall range).
+- `demo_audit.rs` — audit-only (`demo-audit` cargo feature, never shipped) demo
+  state fingerprint sampler and boot driver; the host side is
+  `tools/voxide-tools/src/bin/demo-audit.rs` and the tapes in
+  `assets/demos/tapes`. See `docs/DEMO-SYSTEM.md`.
 - `save.rs` — PS1 memory-card files, VOXS serialization (v28; reads v26/v25),
   exact block preflight, settings save, in-place updates.
 - `mob.rs` — passive/hostile mobs, wolves, spawning, AI, combat, drops,
@@ -383,6 +388,11 @@ logo and the PS1 boot intro are intentionally absent on PC.
   `GAMES_DIR` to avoid overwriting another local build.
 - Tests that touch block modes or global settings must serialize access
   (`TEST_MODE_LOCK`) and restore state.
+- A demo take is only trustworthy if `make demo-audit` replays it against its
+  tape. A divergence is a bug report: fix it and re-record, or retire the take
+  (as DEMO5 was); never re-bless a tape to silence a failure you do not
+  understand, and never ship an audit build (`demo-audit` implies
+  `emulator-telemetry`) on a console.
 - Do not access tcrf.net from any tool/subagent/script; it is blocked by the
   maintainer's rules. Ask the user if something is only documented there.
 - Hardware testing currently uses the lower-quality CD-R spindle; only burn or

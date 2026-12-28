@@ -7855,3 +7855,31 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, m
 pub fn faces_peak() -> u32 {
     unsafe { FACES_PEAK }
 }
+
+/// Fingerprint of the world's own hidden state for the demo audit: the fire
+/// RNG, the generator's extra seed, and which chunks the ring holds (a chunk
+/// that streamed in on a different frame changes what spawns next).
+#[cfg(feature = "demo-audit")]
+pub fn audit_hash() -> u32 {
+    use crate::demo_audit::mix;
+    let mut h = 0x811C_9DC5u32;
+    unsafe {
+        h = mix(h, FIRE_RNG);
+        h = mix(h, SEED_XTRA as u32);
+        h = mix(h, PLAYER_CX as u32);
+        h = mix(h, PLAYER_CZ as u32);
+        let mut i = 0;
+        while i < NCHUNKS {
+            let c = &CHUNKS[i];
+            h = mix(h, c.cx as u32);
+            h = mix(h, c.cz as u32);
+            // Only the ring's membership: which chunks are loaded decides what
+            // mobs, fluids and fire may touch. `dirty` and the mesh counters are
+            // renderer scheduling, which a renderer change must be free to move
+            // without failing a demo tape.
+            h = mix(h, c.loaded as u32);
+            i += 1;
+        }
+    }
+    h
+}

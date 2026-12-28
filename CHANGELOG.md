@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Demos are audited for desyncs instead of trusted.** An audit-only build
+  (`demo-audit`, never shipped and never on a console disc) replays every take
+  on the disc in slot order and prints a fingerprint of the simulation once per
+  simulated second: player/inventory, world/queues/fixtures/nearby edits, and
+  mobs/entities. `make demo-audit` runs it headlessly on the shipping PGO
+  variant and diffs the log against the tape committed for each take
+  (`assets/demos/tapes`), reporting the first sim second that differs and which
+  group moved; `make demo-bless` records a tape from a known-good replay. A
+  take that diverges is retired and re-recorded, not re-blessed silently. Extra
+  coverage takes live in `assets/demos/library` with their own tapes and their
+  own audit disc, so they never join the shipped attract pool. The audit found
+  session residue on the way: a reset left the dead particle, drop and
+  death-record slots holding the previous take's values, so a take's entity
+  fingerprint depended on which take ran before it. Every entity pool is now
+  zeroed with the rest of the session state.
+
 ## 1.3.0 | 2026-12-28
 
 - **The Sky Citadel demo is off the 1.3 disc.** DEMO5 desynced on the 1.3 tree
