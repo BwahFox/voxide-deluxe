@@ -6905,10 +6905,12 @@ pub fn gen_tick() {
             return;
         }
         let s = GEN_S;
-        // Three phases, each resumable, so a chunk never lands as one lump in a
-        // single frame. Publishing used to do the decoration pass AND pack all
-        // 16K blocks in one go, measured at 2 vblanks -- a visible share of the
-        // hitch when a chunk completed while you were walking.
+        // Four phases (columns, caves, chambers, decorate), each resumable, so a
+        // chunk never lands as one lump in a single frame. Publishing used to do
+        // the decoration pass AND pack all 16K blocks in one go, measured at 2
+        // vblanks -- a visible share of the hitch when a chunk completed while
+        // you were walking. Phase 3 is the pack; 4 is the Alpha chamber pass
+        // between the wanderers and the ores.
         match GEN_PHASE {
             0 => {
                 let (ox, oz, from) = (GEN_CX * CW, GEN_CZ * CW, GEN_COL);
