@@ -93,6 +93,9 @@ fn wake_fluid(_: i32, _: i32, _: i32) {}
 fn chest_remove(_: i32, _: i32, _: i32) {}
 fn furn_remove(_: i32, _: i32, _: i32) {}
 fn spawn_drop(_: i32, _: i32, _: i32, _: u8, _: u32) {}
+// A cell the break pass leaves standing is forgotten in the cube `blast_log`
+// reads (not part of this slice, which only counts what the cells changed).
+fn cube_unset(_: &BlastJob, _: i32, _: i32, _: i32) {}
 // A broken cell is logged once for the whole crater by `blast_log` (not part
 // of this slice); what `blast_column` still does per cell is the bookkeeping.
 fn edit_side_effects(_: i32, _: i32, _: i32, _: u8) { unsafe { EDITS += 1 } }

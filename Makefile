@@ -311,15 +311,20 @@ PGO_VARIANTS = off default hot=500 hot=500+profi accurate+hot=500
 PGO_MEASURE  = "$$PSOXIDE_PGO" measure --frontend "$(FRONTEND)" --image "$$PSOXIDE_PGO_IMAGE" \
 	--launch-arg --embedded-playtest $(PGO_LAUNCH_ARGS)
 # The floor is the free RAM of the shipping variant linked with the arguments below
-# (hot=500, --features lockstep: 48,232 B on the 128-tall 1.2.0 tree with
-# the 1.2 title/menu pass, the 0.4.6 correctness fixes, the frame-cost ports, the
-# cave wanderer and the whole-card demo scratch folded in, SDK 15fa85b5 plus the
-# local psx-mc fork; the current 1.3 tree measures 52,056 B after DEMO7's
-# 13,440 B pre-v25 demo path was retired and the explosion stall fix spent
-# 5,040 B): a variant that links under it is refused, not gated. Retake it from
-# the committed build (`psoxide-pgo ram MAP`) when the shipped variant or the
-# SDK pin changes.
-PGO_RAM_FLOOR ?= 48232
+# (hot=500, --features lockstep: 42,616 B, which is the current 1.3 tree's
+# 46,440 B less the 3,824 B of margin this guard has always kept): a variant
+# that links under it is refused, not gated. Retake it from the committed build
+# (`psoxide-pgo ram MAP`) when the shipped variant or the SDK pin changes.
+#
+# The number has fallen three times on the 1.3 tree, each spend recorded in
+# `docs/RAM.md`: 48,232 B when the 128-tall world, the title/menu pass, the
+# frame-cost ports, the cave wanderer and the whole-card demo scratch landed
+# (the 1.2.0 tree measured 49,096 B); then 52,056 B free after DEMO7's 13,440 B
+# pre-v25 demo path was retired, less 5,040 B for the crater log and the edit
+# replay; then 46,440 B free after the mine demo's playback/join work spent
+# another 5,616 B. `ARENA_PER_SLOT` 1150 -> 1000 is the next lever (9,000 B, see
+# `docs/RAM.md`).
+PGO_RAM_FLOOR ?= 42616
 pgo-choose: psoxide
 	PSOXIDE="$(PSOXIDE)" $(PGO) choose --crate "$(GAME)" --profile "$(PGO_PROFILE)" \
 		$(foreach v,$(PGO_VARIANTS),--variant $(v)) --ram-floor $(PGO_RAM_FLOOR) --pack $(PGO_PACK) \

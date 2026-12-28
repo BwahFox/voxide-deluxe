@@ -169,15 +169,21 @@ const EMPTY_REC: Rec = Rec {
     kind: 0,
 };
 
-/// One vertical run of cells set at once by `Edits::record_runs`: the column
-/// `x`/`z` and the rows `y0..=y1`. Six bytes, `i16`/`u8` because a run only
-/// ever names a cell inside the world.
+/// One block of cells set at once by `Edits::record_runs`: the column
+/// `x`/`z..=z+dz` and the rows `y0..=y1`, a box. Eight bytes, `i16`/`u8`
+/// because a run only ever names a cell inside the world.
+///
+/// The z stretch is what keeps a crater compact: neighbouring columns of a
+/// blast commonly lose the same rows, so the caller logs them as one run
+/// instead of one a column (a 23 x 23 crater logs tens of runs, not hundreds).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub x: i16,
     pub z: i16,
     pub y0: u8,
     pub y1: u8,
+    /// Columns the run covers after `z` (0 is a single column).
+    pub dz: u8,
 }
 
 impl Run {
@@ -187,7 +193,7 @@ impl Run {
             x0: self.x as i32,
             z0: self.z as i32,
             x1: self.x as i32,
-            z1: self.z as i32,
+            z1: self.z as i32 + self.dz as i32,
             y0: self.y0 as i32,
             y1: self.y1 as i32,
             blk,
@@ -196,7 +202,89 @@ impl Run {
     }
 }
 
-/// Runs one `record_runs` call takes (512 x 6 B in the caller's buffer), and
+/// A store key (`key`) in a form `Edits` can carry from frame to frame: the
+/// home chunk and the record's start cell. `before` is the store's own order
+/// (`key`'s tuple, lexicographic), written out by hand: the derived `Ord`
+/// spends a quarter of a kilobyte of code on `Option<Ordering>` plumbing, and
+/// this is called from a binary search.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct PendKey {
+    hcx: i16,
+    hcz: i16,
+    x0: i16,
+    z0: i16,
+    y0: i16,
+}
+
+impl PendKey {
+    #[inline]
+    fn of(r: &Rec) -> PendKey {
+        PendKey {
+            hcx: (r.x0 >> 4) as i16,
+            hcz: (r.z0 >> 4) as i16,
+            x0: r.x0 as i16,
+            z0: r.z0 as i16,
+            y0: r.y0 as i16,
+        }
+    }
+
+    #[inline]
+    fn of_run(r: &Run) -> PendKey {
+        PendKey {
+            hcx: (r.x as i32 >> 4) as i16,
+            hcz: (r.z as i32 >> 4) as i16,
+            x0: r.x,
+            z0: r.z,
+            y0: r.y0 as i16,
+        }
+    }
+
+    /// Does this key sort before `other` in the store?
+    #[inline(always)]
+    fn before(&self, other: &PendKey) -> bool {
+        if self.hcx != other.hcx {
+            return self.hcx < other.hcx;
+        }
+        if self.hcz != other.hcz {
+            return self.hcz < other.hcz;
+        }
+        if self.x0 != other.x0 {
+            return self.x0 < other.x0;
+        }
+        if self.z0 != other.z0 {
+            return self.z0 < other.z0;
+        }
+        self.y0 < other.y0
+    }
+
+    /// The key as a one-cell record, which is what the store's search takes
+    /// (its order is `key`'s).
+    #[inline]
+    fn rec(&self) -> Rec {
+        Rec {
+            x0: self.x0 as i32,
+            y0: self.y0 as i32,
+            z0: self.z0 as i32,
+            x1: self.x0 as i32,
+            y1: self.y0 as i32,
+            z1: self.z0 as i32,
+            blk: 0,
+            kind: 0,
+        }
+    }
+
+    /// The first key after this one (a key names a cell, so at most one record
+    /// starts at it).
+    #[inline]
+    fn next(&self) -> PendKey {
+        PendKey {
+            y0: self.y0 + 1,
+            ..*self
+        }
+    }
+}
+
+/// Runs one `record_runs` call takes (512 x 8 B in the caller's buffer), and
 /// the home chunks it may name (a blast's cube spans three by three at most).
 pub const RUNS_MAX: usize = 512;
 pub const RUNS_HOMES: usize = 16;
@@ -229,6 +317,13 @@ pub struct Edits {
     /// Scratch 16x16x16 bit grid (x fastest, then z, then y) for the save/load
     /// Edit coalescing pass; only live while `compact_blocks` runs.
     scratch: [u8; 512],
+    /// The join pass `record_runs` leaves for `merge_pending`: the
+    /// dimension, whether one is pending, and the key range it covers plus the
+    /// next key to look at (see `merge_pending`).
+    pend_dim: u8,
+    pend_on: bool,
+    pend_next: PendKey,
+    pend_hi: PendKey,
 }
 
 #[inline]
@@ -1356,6 +1451,22 @@ impl Edits {
             pn: 0,
             nck: 0,
             scratch: [0; 512],
+            pend_dim: 0,
+            pend_on: false,
+            pend_next: PendKey {
+                hcx: 0,
+                hcz: 0,
+                x0: 0,
+                z0: 0,
+                y0: 0,
+            },
+            pend_hi: PendKey {
+                hcx: 0,
+                hcz: 0,
+                x0: 0,
+                z0: 0,
+                y0: 0,
+            },
         }
     }
 
@@ -1365,6 +1476,7 @@ impl Edits {
         self.dim_n = [0; 3];
         self.pn = 0;
         self.nck = 0;
+        self.pend_on = false;
     }
 
     /// Storage records in use.
@@ -1869,7 +1981,17 @@ impl Edits {
     /// whose union is one shape. Also joins a lone cell diagonally to a line.
     #[inline(never)]
     #[optimize(size)]
-    fn merge_at(&mut self, dim: u8, mut idx: usize) -> usize {
+    fn merge_at(&mut self, dim: u8, idx: usize) -> usize {
+        self.merge_at_max(dim, idx, usize::MAX).0
+    }
+
+    /// `merge_at` for at most `max` merges (each re-inserts a record and shifts
+    /// the tail, so a caller with a frame to fill bounds them). Returns where
+    /// the last merged record ended up and how many merges it made.
+    #[inline(never)]
+    #[optimize(size)]
+    fn merge_at_max(&mut self, dim: u8, mut idx: usize, mut max: usize) -> (usize, usize) {
+        let mut merges = 0usize;
         loop {
             let r = self.get_rec(idx);
             let mut found: Option<(usize, Rec)> = None;
@@ -2055,8 +2177,13 @@ impl Edits {
                 }
             }
             let Some((j, u)) = found else {
-                return idx;
+                return (idx, merges);
             };
+            if merges >= max {
+                return (idx, merges);
+            }
+            merges += 1;
+            max -= 1;
             let (lo, hi) = (idx.min(j), idx.max(j));
             self.remove_raw(dim, hi);
             self.remove_raw(dim, lo);
@@ -2201,6 +2328,24 @@ impl Edits {
     #[inline(never)]
     #[optimize(size)]
     pub fn record(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8) -> bool {
+        self.record_inner(dim, x, y, z, b, true)
+    }
+
+    /// `record` for the crater log's cells: a cell no record covers is inserted
+    /// as it stands, without `try_grow_box`/`try_grow_line`. Each of those
+    /// guesses walks the chunks a record could be reached from (up to nine by
+    /// nine) for every face and diagonal neighbour, so a lone cell cost more
+    /// than a hundred store probes, and the log's own boxes are joined a few a
+    /// frame by `merge_pending` anyway.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn record_plain(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8) -> bool {
+        self.record_inner(dim, x, y, z, b, false)
+    }
+
+    #[inline(never)]
+    #[optimize(size)]
+    fn record_inner(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8, join: bool) -> bool {
         if dim > 2 {
             return false;
         }
@@ -2244,13 +2389,15 @@ impl Edits {
                 i += 1;
             }
             let at = self.insert_sorted(dim, &cell);
-            let _ = self.merge_at(dim, at);
+            if join {
+                let _ = self.merge_at(dim, at);
+            }
             return true;
         }
-        if self.try_grow_box(dim, x, y, z, b) {
+        if join && self.try_grow_box(dim, x, y, z, b) {
             return true;
         }
-        if self.try_grow_line(dim, x, y, z, b) {
+        if join && self.try_grow_line(dim, x, y, z, b) {
             return true;
         }
         let cell = Rec {
@@ -2267,7 +2414,8 @@ impl Edits {
             return false;
         }
         // try_grow_box / try_grow_line already checked every face and
-        // diagonal neighbour that could merge with this lone cell.
+        // diagonal neighbour that could merge with this lone cell, unless the
+        // caller skipped them (`record_plain`).
         let _ = self.insert_sorted(dim, &cell);
         true
     }
@@ -2288,19 +2436,111 @@ impl Edits {
         self.find_box_idx(dim, x, y, z).map(|i| self.get_rec(i).blk)
     }
 
+    /// Which of `runs` touch a record already in the store, one flag each (the
+    /// caller sends those down `record`'s cell-at-a-time path). One walk of the
+    /// home chunks any of them could be reached from, rather than one walk a
+    /// run: a run's window is up to nine by nine home chunks, since a stored box
+    /// may start `MAX_EXT` cells away and still reach it, so a batch of a
+    /// hundred runs spent millions of cycles probing the same chunks a hundred
+    /// times.
+    ///
+    /// The batch is disjoint and lands in the order it is inserted, so a run
+    /// that touches nothing now cannot be reached by an earlier run's records
+    /// later: one pass up front is enough.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn runs_overlap_flags(&self, dim: u8, runs: &[Run], blk: u8, flags: &mut [bool]) {
+        let k = if runs.len() < flags.len() {
+            runs.len()
+        } else {
+            flags.len()
+        };
+        let mut i = 0;
+        while i < k {
+            flags[i] = false;
+            i += 1;
+        }
+        if dim > 2 || k == 0 {
+            return;
+        }
+        // The window the whole batch can be reached from, as `overlaps_any`
+        // computes it for one shape.
+        let (mut minx, mut maxx) = (i32::MAX, i32::MIN);
+        let (mut minz, mut maxz) = (i32::MAX, i32::MIN);
+        i = 0;
+        while i < k {
+            let r = &runs[i];
+            minx = minx.min(r.x as i32);
+            maxx = maxx.max(r.x as i32);
+            minz = minz.min(r.z as i32);
+            maxz = maxz.max(r.z as i32 + r.dz as i32);
+            i += 1;
+        }
+        let (mut miny, mut maxy) = (i32::MAX, i32::MIN);
+        i = 0;
+        while i < k {
+            miny = miny.min(runs[i].y0 as i32);
+            maxy = maxy.max(runs[i].y1 as i32);
+            i += 1;
+        }
+        let (lo_hcx, hi_hcx) = ((minx - MAX_EXT) >> 4, maxx >> 4);
+        let (lo_hcz, hi_hcz) = ((minz - MAX_EXT) >> 4, maxz >> 4);
+        let end = self.dim_end(dim);
+        let mut left = k;
+        let mut hcx = lo_hcx;
+        while hcx <= hi_hcx && left > 0 {
+            let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
+            while i < end {
+                let o = self.get_rec(i);
+                if (o.x0 >> 4) != hcx || (o.z0 >> 4) > hi_hcz {
+                    break;
+                }
+                // The batch is a small box: a record outside it touches no run,
+                // and rejecting it here keeps the run tests to the few that do
+                // (a mined-out mine's store holds thousands of records inside
+                // the window above).
+                let (ox0, ox1, oz0, oz1) = bbox(&o);
+                if ox1 < minx
+                    || maxx < ox0
+                    || oz1 < minz
+                    || maxz < oz0
+                    || y_range(&o).1 < miny
+                    || maxy < y_range(&o).0
+                {
+                    i += 1;
+                    continue;
+                }
+                let mut j = 0;
+                while j < k {
+                    if !flags[j] && shapes_intersect(&o, &runs[j].rec(blk)) {
+                        flags[j] = true;
+                        left -= 1;
+                    }
+                    j += 1;
+                }
+                i += 1;
+            }
+            hcx += 1;
+        }
+    }
+
     /// Log a crater's holes in one pass over the store.
     ///
-    /// `runs` are disjoint vertical runs in store key order (home chunk, then
-    /// x, then z, then y0), which is the order a blast walks its cube in. The
-    /// batch is refused (false, nothing logged) when the store has no room,
-    /// when it would name more than `RUNS_HOMES` home chunks, or when a run
-    /// touches a record that is already there — the caller then applies those
-    /// cells one at a time, as `record` does, so a blast into a wall the player
+    /// `runs` are disjoint boxes in store key order (home chunk, then x, then
+    /// z, then y0), which is the order a blast walks its cube in. `runs` must
+    /// be the clean part of the log: the caller asks `runs_overlap_flags` first
+    /// and sends any run that touches a record already in the store down
+    /// `record`'s cell-at-a-time path instead, so a blast into a wall the player
     /// built still splits that record.
     ///
     /// The point is the cost: `record` shifts the stored tail once a cell, so a
     /// crater in a world with a few thousand edits spent whole seconds of the
-    /// frame in the store. The runs that touch nothing are merged once.
+    /// frame in the store. The batch lands as it stands in one shift, and
+    /// `merge_pending` joins it with itself and its neighbours a few records a
+    /// frame, so the frame a crater lands in stays flat.
+    ///
+    /// Refused (false, nothing logged) when the store has no room or the batch
+    /// would name more than `RUNS_HOMES` home chunks.
     #[inline(never)]
     #[optimize(size)]
     pub fn record_runs(&mut self, dim: u8, runs: &[Run], blk: u8) -> bool {
@@ -2314,8 +2554,7 @@ impl Edits {
         if k > RUNS_MAX || self.room() < k {
             return false;
         }
-        // Every run has to be encodable and inside the world, and no run may
-        // cover a cell an existing record already holds.
+        // Every run has to be encodable and inside the world.
         let mut homes = [(0i32, 0i32); RUNS_HOMES];
         let mut nhomes = 0usize;
         let mut i = 0;
@@ -2347,9 +2586,6 @@ impl Edits {
                 }
                 homes[nhomes] = h;
                 nhomes += 1;
-            }
-            if self.overlaps_any(dim, &r) {
-                return false;
             }
             i += 1;
         }
@@ -2403,18 +2639,84 @@ impl Edits {
         self.n = end + k;
         self.dim_n[dim as usize] += k as u16;
         self.nck += nnew;
-        // Join the batch with itself and with what was already beside it, as
-        // `record` does for a lone cell: the crater then holds the same few
-        // boxes it always did, not one run a column.
-        i = 0;
-        while i < k {
-            let r = runs[i].rec(blk);
-            if let Some(at) = self.box_run_at(dim, &r) {
-                let _ = self.merge_at(dim, at);
-            }
-            i += 1;
-        }
+        // The batch's records answer lookups already; joining them with
+        // themselves and their neighbours waits for `merge_pending`, since a
+        // merge re-inserts a record and shifts the whole tail (a crate of boxes
+        // touching a mined-out mine spent tens of millions of cycles inside the
+        // frame the crater landed in).
+        self.pend_add(dim, PendKey::of_run(&runs[0]), PendKey::of_run(&runs[k - 1]));
         true
+    }
+
+    /// Ask `merge_pending` to join the records between these two keys.
+    #[inline]
+    #[optimize(size)]
+    fn pend_add(&mut self, dim: u8, lo: PendKey, hi: PendKey) {
+        if !self.pend_on || self.pend_dim != dim || self.pend_hi.before(&self.pend_next) {
+            self.pend_dim = dim;
+            self.pend_next = lo;
+            self.pend_hi = hi;
+            self.pend_on = true;
+            return;
+        }
+        if lo.before(&self.pend_next) {
+            self.pend_next = lo;
+        }
+        if self.pend_hi.before(&hi) {
+            self.pend_hi = hi;
+        }
+    }
+
+    /// Join the records a crater log left unjoined (`record_runs`),
+    /// at most `max_merges` of them per call, in store key order.
+    ///
+    /// Joining only re-cuts records over the same cells into fewer, so it may
+    /// run any time, skip a record, or be dropped entirely without changing the
+    /// world; leaving it undone leaves a crater as one record a logged box
+    /// instead of the few boxes the pass would build. The pass walks by key
+    /// rather than by index because a merge removes two records and inserts
+    /// their union, which moves everything after them. Returns the merges it
+    /// made; a record that joined nothing counts as one unit of work.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn merge_pending(&mut self, max_merges: usize) -> usize {
+        if !self.pend_on {
+            return 0;
+        }
+        let dim = self.pend_dim;
+        let end = self.dim_end(dim);
+        let mut done = 0usize;
+        while done < max_merges {
+            if self.pend_hi.before(&self.pend_next) {
+                self.pend_on = false;
+                break;
+            }
+            // The first record at or after the cursor (a merge moves records,
+            // so the pass walks by key, not by index).
+            let a = self.lower_bound_rec(dim, &self.pend_next.rec());
+            if a >= end {
+                self.pend_on = false;
+                break;
+            }
+            let k = PendKey::of(&self.get_rec(a));
+            if self.pend_hi.before(&k) {
+                self.pend_on = false;
+                break;
+            }
+            // Step past this record before merging: the merge moves or removes
+            // it, and the next lookup goes by key.
+            let budget = max_merges - done;
+            let (at, steps) = self.merge_at_max(dim, a, budget);
+            done += if steps == 0 { 1 } else { steps };
+            // Out of budget mid-way, the union may still have a neighbour to
+            // take: come back to it rather than stepping past it unjoined.
+            self.pend_next = if steps == budget {
+                PendKey::of(&self.get_rec(at))
+            } else {
+                k.next()
+            };
+        }
+        done
     }
 
     /// Reconcile one chunk's saved edits with the freshly generated chunk.

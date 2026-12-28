@@ -2810,6 +2810,11 @@ fn publish_chunk(s: usize, cx: i32, cz: i32) {
 /// run, every stall at the crater's edge as chunks re-streamed). One array
 /// store per cell now, and the pack that follows builds the runs once.
 ///
+/// Room at which the store starts reconciling a chunk's saved edits with the
+/// terrain it just generated: it only buys room, so it waits while the store
+/// has spare, and then runs on one chunk in four (see `replay_edits`).
+const SYNC_ROOM: usize = 2048;
+
 /// Called when generation reaches the pack phase, and by `finish_chunk` before
 /// its whole-chunk pack.
 fn replay_edits(cx: i32, cz: i32) {
@@ -2820,9 +2825,19 @@ fn replay_edits(cx: i32, cz: i32) {
         // Compare saved edits with the freshly generated chunk before applying
         // them: drop any that already match the terrain, and remember the base
         // block for the rest so editing it back can free the slot.
-        crate::EDITS.sync_chunk(dim, cx, cz, |cell, b| {
-            crate::bstate::migrate(b) != blk[cell as usize]
-        });
+        //
+        // That reconciliation shifts the record store once per record it drops
+        // or splits, and a chunk of a dug-out mine can hold a few hundred
+        // records: the frame that generated it spent seconds in the store
+        // (measured at 125 M cycles on the mine demo). It only buys room, so it
+        // runs when room is short -- and then on one chunk in four, so a nearly
+        // full store cannot put the whole spike back -- and waits while the
+        // store has room to spare.
+        if crate::EDITS.room() < SYNC_ROOM && (cx ^ cz) & 3 == 0 {
+            crate::EDITS.sync_chunk(dim, cx, cz, |cell, b| {
+                crate::bstate::migrate(b) != blk[cell as usize]
+            });
+        }
         crate::EDITS.for_chunk(dim, cx, cz, |lx, ly, lz, b| {
             let b = crate::bstate::migrate(b);
             blk[lidx(lx, ly, lz)] = b;
@@ -3309,17 +3324,22 @@ static mut BJ_LOG: bool = false;
 /// The finished crater's holes have been logged (once a blast).
 static mut BJ_LOGGED: bool = false;
 /// Runs a crater's hole log collects before merging them into the edit store
-/// in one pass (see `Edits::record_runs`), 128 x 6 B. A home chunk's 256 columns
-/// hold at most three stretches each, so this is a safety net; the log also
-/// flushes at every home chunk border, where the store's order starts a new
-/// run of keys, which keeps a batch small and a whole crater to a handful of
-/// passes.
+/// in one pass (see `Edits::record_runs`), 128 x 8 B. Runs span the columns a
+/// blast broke alike, so a crate-sized crater logs tens of them, not hundreds,
+/// and a big one a few dozen to a few hundred. A batch spanning home chunks is
+/// still in store key order (the log walks them the way the store sorts), so a
+/// pass no longer stops at a chunk border -- and since each pass re-writes the
+/// store's tail, fewer passes is most of what a blast into a big world pays.
 const BLAST_LOG_RUNS: usize = 128;
+/// Which of a flush's runs touch a record already in the store (see
+/// `edits::Edits::runs_overlap_flags`).
+static mut BJ_OV: [bool; BLAST_LOG_RUNS] = [false; BLAST_LOG_RUNS];
 static mut BJ_RUNS: [crate::edits::Run; BLAST_LOG_RUNS] = [crate::edits::Run {
     x: 0,
     z: 0,
     y0: 0,
     y1: 0,
+    dz: 0,
 }; BLAST_LOG_RUNS];
 /// Cells blasts have broken, cumulative (the TNT lab's words).
 #[cfg(feature = "fire-lab")]
@@ -3568,6 +3588,18 @@ pub fn blast_tick() {
     }
 }
 
+/// Records of a crater's log the join pass takes a frame: one, because a merge
+/// probes the store's neighbourhood of a record (and re-inserts the union,
+/// shifting the tail), so one is already tens of thousands of cycles. A crater
+/// of a few dozen boxes is joined within a second, and the frame stays flat.
+const EDIT_MERGE_PER_TICK: usize = 1;
+
+/// Join the boxes a crater log left unjoined (see `edits::Edits::merge_pending`),
+/// a couple of records a frame.
+pub fn edit_merge_tick() {
+    crate::edit_merge_pending(EDIT_MERGE_PER_TICK);
+}
+
 /// Blasts finished in the current run (each within `RUN_GAP` sim ticks, 3 s, of
 /// the one before), and when the last one finished.
 static mut RUN_LEN: u32 = 0;
@@ -3633,6 +3665,15 @@ fn blast_break(job: &BlastJob) -> bool {
     }
 }
 
+/// Forget a cube cell the break pass left standing, so the cube a finished
+/// crater logs holds only the cells that changed (see `blast::Cube::unset`).
+#[inline]
+fn cube_unset(job: &BlastJob, x: i32, y: i32, z: i32) {
+    unsafe {
+        (*(&raw mut BCUBE)).unset(x - job.cx, y - job.cy, z - job.cz);
+    }
+}
+
 /// Break the cells of one column named by `mask` (bit k is height cy - 11 +
 /// k).
 fn blast_column(job: &BlastJob, x: i32, z: i32, mask: u32) {
@@ -3647,10 +3688,12 @@ fn blast_column(job: &BlastJob, x: i32, z: i32, mask: u32) {
         m &= m - 1;
         let y = y0 + k as i32;
         if y < 1 || y >= CH {
+            cube_unset(job, x, y, z);
             continue;
         }
         let b = col[k];
         if b == AIR {
+            cube_unset(job, x, y, z);
             continue;
         }
         let n = unsafe { BJ_N + 1 };
@@ -3665,6 +3708,7 @@ fn blast_column(job: &BlastJob, x: i32, z: i32, mask: u32) {
             // Keep this TNT block in the world. Holding this blast job here
             // would deadlock a full blast queue and full TNT pool: neither
             // could drain while this column waited for a slot.
+            cube_unset(job, x, y, z);
             continue;
         }
         unsafe { BJ_N = n };
@@ -3781,12 +3825,18 @@ fn blast_log(job: &BlastJob) {
         while hcz <= hcz1 {
             let mut x = (hcx << 4).max(lo_x);
             let x1 = ((hcx << 4) | 15).min(hi_x);
+            let z_lo = (hcz << 4).max(lo_z);
+            let z_hi = ((hcz << 4) | 15).min(hi_z);
             while x <= x1 {
-                let mut z = (hcz << 4).max(lo_z);
-                let z1 = ((hcz << 4) | 15).min(hi_z);
-                while z <= z1 {
+                // The rows already logged for each column of this chunk slice:
+                // a stretch of rows a neighbouring column also lost was emitted
+                // as one run spanning both, so it is not emitted again here.
+                let mut claimed = [0u32; 16];
+                let mut z = z_lo;
+                while z <= z_hi {
                     let col = ((z - job.cz + r) * side + (x - job.cx + r)) as usize;
-                    let mut mask = unsafe { (*(&raw const BCUBE)).column_mask(col) };
+                    let mut mask = unsafe { (*(&raw const BCUBE)).column_mask(col) }
+                        & !claimed[(z - z_lo) as usize];
                     while mask != 0 {
                         let k0 = mask.trailing_zeros();
                         let mut k1 = k0;
@@ -3794,7 +3844,23 @@ fn blast_log(job: &BlastJob) {
                             k1 += 1;
                         }
                         let len = k1 - k0 + 1;
-                        mask &= !((u32::MAX >> (32 - len)) << k0);
+                        let band = (u32::MAX >> (32 - len)) << k0;
+                        mask &= !band;
+                        // Extend along z while the next column lost the same
+                        // rows: the holes are one box, not a run a column.
+                        let mut ze = z;
+                        while ze < z_hi {
+                            let next = ((ze + 1 - job.cz + r) * side + (x - job.cx + r)) as usize;
+                            if unsafe { (*(&raw const BCUBE)).column_mask(next) } & band != band {
+                                break;
+                            }
+                            ze += 1;
+                        }
+                        let mut zc = z;
+                        while zc <= ze {
+                            claimed[(zc - z_lo) as usize] |= band;
+                            zc += 1;
+                        }
                         // The rows this stretch covers; below the floor and
                         // above the sky nothing breaks (blast_column skips
                         // them), so they are not holes to log.
@@ -3808,6 +3874,7 @@ fn blast_log(job: &BlastJob) {
                                 z: z as i16,
                                 y0: y0 as u8,
                                 y1: y1 as u8,
+                                dz: (ze - z) as u8,
                             };
                             n += 1;
                             if n == BLAST_LOG_RUNS {
@@ -3832,21 +3899,64 @@ fn blast_log(job: &BlastJob) {
     }
 }
 
-/// One batch of a crater's runs: merged into the store in one pass, or applied
-/// a cell at a time when the store cannot take the batch whole.
+/// One batch of a crater's runs: landed in the store in one pass, or applied a
+/// cell at a time when the store cannot take the batch whole.
+///
+/// A run that crosses a record already in the store has to split it, and the
+/// store cannot do that in a batch. That one run used to send the whole batch
+/// down `record`'s cell-at-a-time path, which shifts the record array once per
+/// cell: a crater into a wall standing beside a dug-out tunnel spent seconds of
+/// the frame in the store for the sake of a handful of cells. The batch is now
+/// split, and only the crossing runs take the slow path. The cube holds only the
+/// cells the blast changed (`blast::Cube::unset`), so a crossing run means a
+/// record that disagrees with the terrain -- rare, where holes the player dug
+/// used to be common.
 #[inline(never)]
 #[optimize(size)]
 fn blast_log_flush(dim: u8, runs: &[crate::edits::Run]) {
-    if crate::edit_log_runs(dim, runs) {
-        return;
+    // A batch has to be in store key order, so the crossing runs split it into
+    // stretches of clean runs instead of being sorted out. Which runs cross, in
+    // one pass: ask per run and each pays for a walk of the chunks a stored box
+    // could reach it from.
+    let ov = unsafe { &mut *(&raw mut BJ_OV) };
+    let ov = &mut ov[..runs.len()];
+    crate::edit_runs_overlap_flags(dim, runs, ov);
+    let mut i = 0usize;
+    while i < runs.len() {
+        if ov[i] {
+            blast_log_cells(&runs[i..i + 1]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < runs.len() && !ov[i] {
+            i += 1;
+        }
+        let ok = crate::edit_log_runs(dim, &runs[start..i]);
+        if !ok {
+            // No room after all: this stretch has to go in a cell at a time.
+            blast_log_cells(&runs[start..i]);
+        }
     }
+}
+
+/// Log runs a cell at a time, as `Edits::record` wants them (each cell may
+/// split the record it lands in).
+#[inline(never)]
+#[optimize(size)]
+fn blast_log_cells(runs: &[crate::edits::Run]) {
     let mut i = 0;
     while i < runs.len() {
         let r = runs[i];
-        let mut y = r.y0 as i32;
-        while y <= r.y1 as i32 {
-            crate::edit_log_cell(r.x as i32, y, r.z as i32, AIR);
-            y += 1;
+        let mut z = r.z as i32;
+        while z <= r.z as i32 + r.dz as i32 {
+            let mut y = r.y0 as i32;
+            while y <= r.y1 as i32 {
+                crate::edit_log_cell_plain(r.x as i32, y, z, AIR);
+                y += 1;
+            }
+            z += 1;
         }
         i += 1;
     }

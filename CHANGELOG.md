@@ -2,6 +2,22 @@
 
 ## 1.3.0 | unreleased
 
+- **The mine demo no longer freezes.** DEMO8 ("Dwarven Deep Mine") looked
+  frozen for up to half a second at a time. Its recording carries 52 frames
+  that ran more than two sim ticks on the machine that recorded them (up to
+  thirty), and playback ran each as one step at one tick a VBlank, so the demo
+  held one picture and then jumped; a recorded frame that owes more than two
+  ticks is now played over several frames of at most two ticks each. The work
+  inside those frames is smaller too: a crater's holes are logged as boxes that
+  span the columns that lost the same rows, the blast cube keeps only the cells
+  the blast changed, the batch lands in the edit store in one shift, and the
+  join that re-cuts it into the few boxes the crater always held runs one
+  record a frame instead of inside the blast. Reconciling a chunk's saved edits
+  with freshly generated terrain now only runs when the store is short of room,
+  and then on one chunk in four. Worst frame of the demo 24.5 M -> 6.0 M cycles,
+  median 0.83 M, frames over 3 M 11 (`AUDIT.md`). Spends 5,616 B of free RAM
+  (52,056 -> 46,440 B), because it is nearly all code.
+
 - **16 KB of RAM back, without touching gameplay.** A world save and a demo take each carried their own 16 KiB match-finder table set for the same encoder, and the two never pack at the same time, so they now share one set that each pack resets (`save::PACK_TABLES`). Free RAM goes from 23,080 B to 39,464 B (`psoxide-pgo ram`), which is the room the rest of 1.3 spends. The same pass measured the alternative that was on the table — moving the terrain generators onto the disc as code overlays — and rejected it: an overlay still has to sit in RAM, so four generators in one slot would return `sum - largest` = 10,752 B on paper, and in fact under 2 KB, because Alpha and Classic are the same function with a different const row. `docs/RAM.md` records the numbers, what cannot be aliased (the generator and mesher scratch are both live every frame), and what is left to try.
 
 - **DEMO7 retired; the pre-v25 inventory path is gone.** Greenvale's attract demo still embedded a VOXS v24 snapshot, which kept the 0.9.x count-per-kind inventory screen, its input grammar (`hand`) and the demo-only v24 loader linked — 13,440 B of code. The old demo is replaced by a fresh four-block take recorded on the 1.3 tree (layout revision 1, VOXS v28), and `legacy.rs`, `hand.rs`, the old tabbed inventory screen and the v24 demo exception are deleted. Card worlds keep the documented v25/v26 conversion window; a v24 *world* still needs an older build. Free RAM goes from 39,464 B to 57,096 B, and the stall fix below spends 5,040 B of that, leaving 52,056 B.

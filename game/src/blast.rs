@@ -216,6 +216,22 @@ impl Cube {
         self.bits[i >> 5] >> (i & 31) & 1 != 0
     }
 
+    /// Forget a cell: the break pass calls this for a cell it left standing
+    /// (already air, outside the world, or TNT it could not light), so a
+    /// finished crater's cube is exactly the cells the blast changed, which is
+    /// exactly the holes worth logging as edits.
+    ///
+    /// Out of line: the break pass calls this from three places, and three
+    /// inlined copies cost more code than the calls.
+    #[inline(never)]
+    pub fn unset(&mut self, dx: i32, dy: i32, dz: i32) {
+        if !Self::contains_cell(dx, dy, dz) {
+            return;
+        }
+        let i = Self::index(dx, dy, dz);
+        self.bits[i >> 5] &= !(1 << (i & 31));
+    }
+
     pub fn count(&self) -> u32 {
         let mut n = 0;
         let mut w = 0;
