@@ -2797,6 +2797,40 @@ pub(crate) fn unstuck_player(player: &mut Player) {
     }
 }
 
+/// Mid-play, when a block's collision box has grown into the player (a door
+/// swung open onto them, a door or gate shut by redstone, a piston extended
+/// through them): move sideways to the nearest free centre, a quarter block at
+/// a time and no further than one block, keeping the feet where they are.
+/// Lifting the player out (as `unstuck_player` does after a load) is what shot
+/// them up through a door they had just opened on themselves; a sideways shove
+/// reads as the door pushing them aside. If nothing clears, the body stays put
+/// and the landing snap refuses to lift it (see `update_player`).
+#[optimize(size)]
+fn push_out_sideways(player: &mut Player) {
+    let (x, z) = (player.x, player.z);
+    let mut d = 4;
+    while d <= BLOCK {
+        let mut a = 0;
+        while a < 4 {
+            let (nx, nz) = match a {
+                0 => (x + d, z),
+                1 => (x - d, z),
+                2 => (x, z + d),
+                _ => (x, z - d),
+            };
+            if !aabb_collides(nx, player.y, nz) {
+                player.x = nx;
+                player.z = nz;
+                player.x_frac = 0;
+                player.z_frac = 0;
+                return;
+            }
+            a += 1;
+        }
+        d += 4;
+    }
+}
+
 /// Recipes the 2x2 pocket grid cannot make -- everything beyond planks,
 /// sticks, torches and the table itself wants the 3x3 bench, as in Java.
 fn needs_bench(i: usize) -> bool {
@@ -8748,6 +8782,17 @@ fn update_player(
             unsafe { BLAST_KICK_Z = 0 };
             blocked |= dz != 0;
         }
+        // A collision box can grow into the player: a door swung open onto
+        // them (pressing L2 while standing in its own cell), a door or gate
+        // shut by redstone, a piston extended through them. The body is then
+        // inside a box, so both axis tests above fail at the start position
+        // and nothing can move; gravity's landing snap would then put the feet
+        // on that box's own top -- two blocks up through a door in two ticks,
+        // the "opened a door on myself and was shot up through it" report.
+        // Slide sideways out of it instead, keeping the feet where they are.
+        if hit_x && hit_z && !stepped && aabb_collides(player.x, player.y, player.z) {
+            push_out_sideways(player);
+        }
         // Running into a wall ends a sprint (minecraft.wiki/w/Sprinting).
         if blocked && sprinting {
             player.sprint_latch = false;
@@ -8830,8 +8875,15 @@ fn update_player(
                 // column read AIR when a slab or stair edge supported the AABB
                 // from a neighbouring cell, and snapped the player to the top
                 // of an air cell -- an endless upward bounce on stair edges.
-                player.y = landing_top(player.x, ny, player.z);
-                player.on_ground = true;
+                let top = landing_top(player.x, ny, player.z);
+                // A top ABOVE the feet is not a floor: the body is inside the
+                // box (a door or piston grew into it). Snapping there would
+                // lift the player up through the block; `push_out_sideways`
+                // slides them out on the next pass instead.
+                if top <= player.y {
+                    player.y = top;
+                    player.on_ground = true;
+                }
             } else {
                 // Head bonk: snap so the head sits just under the block above.
                 let by = world_to_block_y(ny + PLAYER_HEIGHT);

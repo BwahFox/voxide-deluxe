@@ -2,6 +2,36 @@
 
 VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wiki
 
+## 2026-12-28: a collision box that grows into the body pushes sideways
+
+Java never leaves an entity inside a block's collision shape: a door is a block
+state that swaps one box for another, and the next move resolves the overlap
+sideways before anything vertical happens. VoXide has the same boxes and the
+same move order (x, then z, then gravity), so the same rule applies -- but the
+move code tested the start position for a collision and treated a "blocked"
+axis as "no move", which is not the same thing as being *inside* the box. A
+door opened from inside its own cell (L2), a door shut by redstone, or a piston
+head extended through the player therefore had no legal move on either axis,
+and the landing branch's `landing_top` -- a search for the highest surface
+under the footprint -- answered the *growing box's own top*. The feet snapped
+up 64 units a tick, out through the door and into the upper half, where the
+same snap met the upper cell's box.
+
+Two rules fix it, both local to `update_player`:
+
+- the landing snap only moves the feet *up to* a top at or below them
+  (`top <= player.y`). A "floor" above the body is the box the body is inside,
+  not a floor;
+- when both axes are blocked and the finished position still collides, the
+  body is slid out of the box at its current height (`push_out_sideways`: four
+  directions in 4-unit steps up to a block, smallest clearing distance). This
+  is cheaper and more predictable than a full Java-style depenetration and only
+  runs in the overlap case.
+
+`unstuck_player` (load, respawn, dimension change) keeps its old lift-out
+behaviour: it runs once, from a save that may predate a block's shape, and a
+sideways slide could put the player in the void.
+
 ## 2026-12-27: 1.2.0 world height, caves and edit budget (deliberate deviations)
 
 - **128-tall chunks, not Java's 384-tall dimension.** A chunk is 16x16x128 with

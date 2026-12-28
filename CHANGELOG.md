@@ -2,6 +2,19 @@
 
 ## 1.3.0 | unreleased
 
+- **A door that swings into the player pushes them aside instead of lifting
+  them.** Opening the door whose own cell you are standing in (or having a door
+  or piston grow into the body any other way) left the player inside that
+  block's collision box. Both axis tests then failed at the starting position,
+  so no movement was possible, and gravity's landing snap put the feet on the
+  box's own top: one block a tick, up through the door, ending stuck in its
+  upper half. The landing branch no longer snaps to a top above the feet, and a
+  body that is inside a box is slid sideways out of it at the same height
+  (four directions, smallest clearing move). Verified through the PC port's
+  agent socket: the old tree lifts the player 64 units and traps them in the
+  door cell; the fixed tree moves them 20 units sideways with `y` unchanged.
+  Spends 352 B of free RAM (46,824 -> 46,472 B).
+
 - **VOXS v29: a 1.2 build refuses a 1.3 card instead of mangling it.** 1.3's
   terrain choice and its fence gates live in the v28 flags byte and the block
   palette, neither of which 1.2 knows: loading a 1.3 world there regenerated
