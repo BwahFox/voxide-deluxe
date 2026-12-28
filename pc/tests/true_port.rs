@@ -107,7 +107,7 @@ fn headless_load_slot_reads_a_ps1_card_world() {
     let mut ws = voxide_pc::save::WorldSave::new(p, 0, 8, 8);
     ws.name = *b"TRUEPORT";
     // A few blocks above the old 64-block ceiling, so the card this test hands
-    // the game is the v28 form in the v28 high-y encoding.
+    // the game uses the v28 high-y edit encoding (which v29 keeps unchanged).
     ws.edits.record(0, 8, 70, 8, voxide_pc::STONE);
     ws.edits.record(0, 9, 71, 8, voxide_pc::PLANK);
     let mut cf = voxide_pc::card::CardFile::open(&card_path).unwrap();

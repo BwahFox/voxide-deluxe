@@ -1,11 +1,13 @@
 //! Memory-card world save, byte-for-byte compatible with game/src/save.rs.
 //!
-//! Payload: `VOXS` + u16 version 28, then the player, 36 slot stacks + armor
+//! Payload: `VOXS` + u16 version 29, then the player, 36 slot stacks + armor
 //! + off-hand, containers, packed world-box/line/ribbon edits, signs and the
-//! optional vehicle tail. The reader keeps the rolling window the PS1 build
-//! keeps: v28 plus the previous two released formats (v26 and v25). v27 was
-//! never released and rewrote the packed edit section, so it is refused rather
-//! than half-read; older saves go through docs/SAVE-CONVERSION.md.
+//! optional vehicle tail. v29 is the same layout as v28 (it exists so a 1.2
+//! build refuses a 1.3 card instead of generating Classic terrain under it),
+//! so the reader takes v28, v26 and v25 -- v25 stays one release longer than
+//! the rolling window because the committed demo snapshots are still v25. v27
+//! was never released and rewrote the packed edit section, so it is refused
+//! rather than half-read; older saves go through docs/SAVE-CONVERSION.md.
 
 use crate::card::CardFile;
 use crate::inventory::{self, CHEST_SLOTS_BYTES, PLAYER_SLOTS_BYTES};
@@ -13,16 +15,16 @@ use crate::signs::Signs;
 use crate::{bstate, edits::Edits, mode, AIR, BLOCK_KINDS, MAX_CHESTS, MAX_FURNACES, TAMED_CAP};
 
 pub const MAGIC: [u8; 4] = *b"VOXS";
-pub const VERSION: u16 = 28;
+pub const VERSION: u16 = 29;
 pub const NAME_BYTES: usize = 8;
 pub const MAX_WORLD_SLOTS: usize = 99;
 pub const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
 pub const SETTINGS_TITLE: &str = "VoXide Settings";
 
-/// Can this build read a payload written as `ver`? The rolling window is the
-/// two released formats below v28 (v26, v25), matching game/src/save.rs.
+/// Can this build read a payload written as `ver`? v29 plus the released
+/// formats in the window (v28, v26, v25), matching game/src/save.rs.
 pub const fn readable(ver: u16) -> bool {
-    matches!(ver, 25 | 26 | VERSION)
+    matches!(ver, 25 | 26 | 28 | VERSION)
 }
 
 pub fn world_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
@@ -1975,17 +1977,37 @@ mod tests {
         b
     }
 
+    /// v28 is the same layout as v29 (v29 is a version fence, not a new
+    /// payload), so a 1.2 card or an interim 1.3 card reads as-is and the next
+    /// save writes v29.
+    #[test]
+    fn reads_a_v28_card_and_writes_v29() {
+        let mut b = serialize(&sample());
+        put_u16(&mut b, 4, 28);
+        assert_eq!(readable_seq(&b), Some(42), "v28 is inside the window");
+        assert!(payload_valid(&b));
+        let d = deserialize(&b).expect("a v28 card decodes");
+        let out = serialize(&d);
+        assert_eq!(out.len(), b.len(), "v29 is byte-identical apart from the word");
+        assert_eq!(get_u16(&out, 4), 29);
+    }
+
     #[test]
     fn refuses_v27_and_versions_outside_the_window() {
         let b = serialize(&sample());
-        for ver in [24u16, 27, 29] {
+        assert_eq!(get_u16(&b, 4), 29, "this build writes v29");
+        for ver in [24u16, 27, 30] {
             let mut bad = b.clone();
             put_u16(&mut bad, 4, ver);
             assert!(readable_seq(&bad).is_none(), "v{ver} must be refused");
             assert!(deserialize(&bad).is_none(), "v{ver} must be refused");
             assert!(!payload_valid(&bad), "v{ver} must be refused");
         }
-        assert!(readable_seq(&b).is_some());
+        for ver in [25u16, 26, 28, 29] {
+            let mut ok = b.clone();
+            put_u16(&mut ok, 4, ver);
+            assert!(readable_seq(&ok).is_some(), "v{ver} must be read");
+        }
     }
 
     #[test]

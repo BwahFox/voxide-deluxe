@@ -164,7 +164,7 @@ fn cmd_save(args: &[String]) {
             );
             println!("Settings file: {}, title '{}'", save::SETTINGS_FILE, save::SETTINGS_TITLE);
             println!("Memory-card image: 131072 bytes (128 KiB), standard PS1 filesystem + PMC1 container");
-            println!("Rolling window: reads VOXS v25, v26 and v28 (refuses unreleased v27; older saves use docs/SAVE-CONVERSION.md); new saves write v28.");
+            println!("Rolling window: reads VOXS v25, v26, v28 and v29 (refuses unreleased v27; older saves use docs/SAVE-CONVERSION.md); new saves write v29.");
             println!("Worlds are stored with the PS1 v2 codec when it shrinks the payload (psx-mc, same crate as the PS1 build).");
         }
         "inspect" => {
