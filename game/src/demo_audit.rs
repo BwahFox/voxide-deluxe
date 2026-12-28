@@ -271,12 +271,20 @@ fn world_hash(player: &Player, day: u32, dwell: u16) -> u32 {
         .w(sleep::active() as u32)
         .w(sleep::darkness() as u32);
     // Fixture stores: contents and timers, all of which change what the world
-    // does next even when the player stands still.
+    // does next even when the player stands still. A free slot hashes as free and
+    // nothing else: claiming one overwrites every field, so what the previous
+    // take left in it cannot reach the simulation, and hashing it made a tape
+    // depend on which take ran before. The one exception is the furnace XP
+    // remainder, which a newly claimed slot does keep.
     unsafe {
         let mut i = 0;
         while i < MAX_FURNACES {
+            h = h.b(FURN_USED[i]).i(FURN_XP_FRAC[i]);
+            if !FURN_USED[i] {
+                i += 1;
+                continue;
+            }
             h = h
-                .b(FURN_USED[i])
                 .i(FURN_X[i])
                 .i(FURN_Y[i])
                 .i(FURN_Z[i])
@@ -287,14 +295,17 @@ fn world_hash(player: &Player, day: u32, dwell: u16) -> u32 {
                 .w(FURN_FUEL_KIND[i] as u32)
                 .w(FURN_OUT[i] as u32)
                 .w(FURN_OUT_N[i] as u32)
-                .w(FURN_PROG[i] as u32)
-                .i(FURN_XP_FRAC[i]);
+                .w(FURN_PROG[i] as u32);
             i += 1;
         }
         i = 0;
         while i < MAX_CHESTS {
+            h = h.b(CHEST_USED[i]);
+            if !CHEST_USED[i] {
+                i += 1;
+                continue;
+            }
             h = h
-                .b(CHEST_USED[i])
                 .i(CHEST_X[i])
                 .i(CHEST_Y[i])
                 .i(CHEST_Z[i])
@@ -309,17 +320,25 @@ fn world_hash(player: &Player, day: u32, dwell: u16) -> u32 {
         i = 0;
         while i < MAX_CROPS {
             if CROP_T[i] != 0 {
-                h = h.i(CROP_X[i]).i(CROP_Y[i]).i(CROP_Z[i]);
+                h = h
+                    .i(CROP_X[i])
+                    .i(CROP_Y[i])
+                    .i(CROP_Z[i])
+                    .w(CROP_D[i] as u32);
             }
-            h = h.w(CROP_T[i] as u32).w(CROP_D[i] as u32);
+            h = h.w(CROP_T[i] as u32);
             i += 1;
         }
         i = 0;
         while i < MAX_SAPS {
             if SAP_T[i] != 0 {
-                h = h.i(SAP_X[i]).i(SAP_Y[i]).i(SAP_Z[i]);
+                h = h
+                    .i(SAP_X[i])
+                    .i(SAP_Y[i])
+                    .i(SAP_Z[i])
+                    .w(SAP_D[i] as u32);
             }
-            h = h.w(SAP_T[i] as u32).w(SAP_D[i] as u32);
+            h = h.w(SAP_T[i] as u32);
             i += 1;
         }
     }

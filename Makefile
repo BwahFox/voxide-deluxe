@@ -219,8 +219,11 @@ gate-disc:
 # (use it when a take is new, or after a deliberate rule change).
 #   make demo-audit FRONTEND=/path/to/frontend
 #   make demo-audit AUDIT_DEMOS=$PWD/assets/demos/library AUDIT_TAPES=$PWD/assets/demos/library/tapes
-# The audit guest replaces the shipping EXE in game/target and is built with the
-# shipping PGO variant on purpose (so the tape describes the image that ships);
+# The audit guest replaces the shipping EXE in game/target. It is built with the
+# shipping PGO variant minus the function ordering: the order file is collected
+# on the shipping code, and the audit feature plus any gameplay edit drops it
+# under the 98% it must bind, which would stop the audit exactly when it is
+# needed. Where a function sits cannot change what the simulation does.
 # pack refuses to wrap it without --diag. Rebuild a normal disc (`make compile`)
 # before packing one for a console.
 #
@@ -234,16 +237,17 @@ AUDIT_TAPES ?= $(ROOT)/assets/demos/tapes
 AUDIT_STEPS ?= 500000000000
 # Idle timeout: how long the guest may go without printing an AUDIT line.
 AUDIT_TIMEOUT ?= 1800
+AUDIT_PGO_VARIANT ?= hot=500
 AUDIT_TOOL = cd "$(ROOT)/tools/voxide-tools" && cargo run -q --release --locked --bin demo-audit --
 demo-audit:
-	@$(MAKE) --no-print-directory compile FEATURES=demo-audit
+	@$(MAKE) --no-print-directory compile FEATURES=demo-audit PGO_VARIANT=$(AUDIT_PGO_VARIANT)
 	@$(MAKE) --no-print-directory pack PACK_FLAGS=--diag \
 		PACK_DEMOS_DIR="$(AUDIT_DEMOS)" PACK_EXE="$(EXE)" PACK_OUT="$(AUDIT_DIR)/voxide.bin"
 	@$(AUDIT_TOOL) --disc "$(AUDIT_DIR)/voxide.bin" --tapes "$(AUDIT_TAPES)" \
 		--frontend "$(FRONTEND)" --steps $(AUDIT_STEPS) --timeout-secs $(AUDIT_TIMEOUT)
 
 demo-bless:
-	@$(MAKE) --no-print-directory compile FEATURES=demo-audit
+	@$(MAKE) --no-print-directory compile FEATURES=demo-audit PGO_VARIANT=$(AUDIT_PGO_VARIANT)
 	@$(MAKE) --no-print-directory pack PACK_FLAGS=--diag \
 		PACK_DEMOS_DIR="$(AUDIT_DEMOS)" PACK_EXE="$(EXE)" PACK_OUT="$(AUDIT_DIR)/voxide.bin"
 	@$(AUDIT_TOOL) --disc "$(AUDIT_DIR)/voxide.bin" --tapes "$(AUDIT_TAPES)" \

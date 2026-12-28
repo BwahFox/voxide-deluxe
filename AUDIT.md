@@ -75,7 +75,9 @@ Two rules fix it, both local to `update_player`:
   body is slid out of the box at its current height (`push_out_sideways`: four
   directions in 4-unit steps up to a block, smallest clearing distance). This
   is cheaper and more predictable than a full Java-style depenetration and only
-  runs in the overlap case.
+  runs in the overlap case. Overlap means colliding one unit lower as
+  well: the box test counts the top edge as inside, so a head touching a
+  ceiling after a jump also "collides" and must not be pushed.
 
 `unstuck_player` (load, respawn, dimension change) keeps its old lift-out
 behaviour: it runs once, from a save that may predate a block's shape, and a

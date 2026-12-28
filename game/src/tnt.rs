@@ -589,16 +589,22 @@ pub fn audit_hash() -> u32 {
     let mut h = 0x811C_9DC5u32;
     let mut i = 0;
     while i < MAX_TNT {
-        h = mix(
-            h,
-            unsafe { USED[i] as u32 | (PENDING[i] as u32) << 1 | (GROUND[i] as u32) << 2 },
-        );
+        // A free slot is only "free": `spawn` overwrites the rest, and the
+        // pending position is written when the slot becomes pending.
+        h = mix(h, unsafe { USED[i] as u32 });
+        if !unsafe { USED[i] } {
+            i += 1;
+            continue;
+        }
+        h = mix(h, unsafe { PENDING[i] as u32 | (GROUND[i] as u32) << 1 });
+        if unsafe { PENDING[i] } {
+            h = mix(h, unsafe { PEND_X[i] as u32 });
+            h = mix(h, unsafe { PEND_Y[i] as u32 });
+            h = mix(h, unsafe { PEND_Z[i] as u32 });
+        }
         h = mix(h, unsafe { X[i] as u32 });
         h = mix(h, unsafe { Y[i] as u32 });
         h = mix(h, unsafe { Z[i] as u32 });
-        h = mix(h, unsafe { PEND_X[i] as u32 });
-        h = mix(h, unsafe { PEND_Y[i] as u32 });
-        h = mix(h, unsafe { PEND_Z[i] as u32 });
         h = mix(h, unsafe { FX[i] as u32 });
         h = mix(h, unsafe { FY[i] as u32 });
         h = mix(h, unsafe { FZ[i] as u32 });

@@ -8883,7 +8883,18 @@ fn update_player(
         // on that box's own top -- two blocks up through a door in two ticks,
         // the "opened a door on myself and was shot up through it" report.
         // Slide sideways out of it instead, keeping the feet where they are.
-        if hit_x && hit_z && !stepped && aabb_collides(player.x, player.y, player.z) {
+        //
+        // The second test, one unit lower, tells that from a head resting on a
+        // ceiling: `aabb_collides_dims` counts the box's top edge as inside, so
+        // the head-bonk snap below leaves a body that "collides" while only
+        // touching. Without it a jump under a low roof shoved the player 16
+        // units sideways, which desynced every take that did one (DEMO6).
+        if hit_x
+            && hit_z
+            && !stepped
+            && aabb_collides(player.x, player.y, player.z)
+            && aabb_collides(player.x, player.y - 1, player.z)
+        {
             push_out_sideways(player);
         }
         // Running into a wall ends a sprint (minecraft.wiki/w/Sprinting).

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Jumping under a low roof no longer shoves you sideways.** 1.3.0's door
+  push-out ran whenever the finished position still collided, but the collision
+  box counts its top edge as inside, so a head resting on a ceiling read as a
+  body stuck in a block and was slid 16 units aside. It now also requires the
+  body to collide one unit lower, which a door, gate or piston still does. This
+  is what desynced the Harbor Lighthouse demo (DEMO6) 45 seconds in, and DEMO7
+  after a minute. Both were traced by replaying the takes on the builds they
+  came from.
+
+- **The demo audit no longer depends on which take ran first.** Free chest,
+  furnace, crop, sapling and TNT slots hash as free; their leftovers cannot
+  reach the simulation. The audit guest is built without the function-ordering
+  file, whose 98% bind check any gameplay edit could fail.
+
 - **Demos are audited for desyncs instead of trusted.** An audit-only build
   (`demo-audit`, never shipped and never on a console disc) replays every take
   on the disc in slot order and prints a fingerprint of the simulation once per

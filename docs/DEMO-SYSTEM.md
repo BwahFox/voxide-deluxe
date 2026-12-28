@@ -900,7 +900,8 @@ the telemetry store faults on a real console, so audit discs are packed
     queues, TNT pool and fuse RNG, weather cycle/lightning/rain-probe RNG,
     redstone network counters, furnace/chest/crop/sapling tables, the edit
     cells in the 3x3 chunks around the player, and the nine block cells at the
-    feet.
+    feet. A free table slot hashes only as free: its leftovers depend on the
+    take before it and cannot reach the simulation.
   - `M` entities: all mob slots (position, health, timers, fuse, love/cool,
     sight), arrows, parked tamed wolves, the mob RNG and spawn timer, drops and
     particles, pending XP and hazard state.
@@ -937,8 +938,8 @@ make demo-audit FRONTEND=/path/to/frontend   # replay + diff the shipped pool
 make demo-bless  FRONTEND=/path/to/frontend   # (re)write the tapes from this run
 ```
 
-Both build the audit guest with the shipping PGO variant (so a tape describes
-the image that ships; `pack` refuses to wrap an audit EXE without `--diag`),
+Both build the audit guest with the shipping PGO variant minus the function
+ordering, whose 98% bind check a gameplay edit can fail (`pack` refuses to wrap an audit EXE without `--diag`),
 pack a disc with the takes, the layout tables and the soundtrack, then run `tools/voxide-tools`' `demo-audit` binary, which
 spawns the frontend with `--guest-debug-log` and stops on `AUDIT DONE`, on the
 `--steps` cap, or after `AUDIT_TIMEOUT` seconds with no audit line at all (an
@@ -966,7 +967,13 @@ Blessing policy:
   the take again and say so in the commit. If it was not, retire the take the
   way DEMO5 was retired for 1.3 rather than shipping a known divergence — and
   report which name needs a fresh recording.
-- Tapes are per take, never regenerated wholesale.
+- Tapes are per take, never regenerated wholesale, unless what the audit hashes
+  changes: then every tape is stale at once.
+- A tape blessed from a replay only proves the replay repeats. The first tapes
+  were blessed after the 1.3.0 door push-out had already broken DEMO6 and DEMO7,
+  so they recorded the broken runs as correct. Before blessing, compare the take
+  with the build it was recorded on: log player position and `record_edit` from
+  both and look for the first difference.
 
 Extra coverage takes (systems the shipped tour does not touch) live in
 `assets/demos/library/DEMO1..8.VXD` with their own `tapes/` directory. They are
