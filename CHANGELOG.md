@@ -2,6 +2,19 @@
 
 ## 1.3.0 | unreleased
 
+- **VOXS v29: a 1.2 build refuses a 1.3 card instead of mangling it.** 1.3's
+  terrain choice and its fence gates live in the v28 flags byte and the block
+  palette, neither of which 1.2 knows: loading a 1.3 world there regenerated
+  Classic terrain under it and turned every gate into AIR. The save format now
+  moves to v29, which is the same payload as v28 with a newer version word, so
+  nothing on the card grows; a 1.2 disc reports `SAVE CANNOT BE READ` instead of
+  loading the wrong world. The reader still covers v28, v26 and v25 -- v25 stays
+  one release longer than the two-format rule asks because DEMO1..6 and DEMO8
+  embed v25 snapshots, and re-recording those on the 1.3 tree retires it. The
+  flags byte is frozen here too: bit 6 Alpha, bit 7 reserved, and a new option
+  needs the next bump. The stale structure-only exception that let a v24 demo
+  snapshot validate went with it (`docs/SAVE-CONVERSION.md`).
+
 - **The mine demo no longer freezes.** DEMO8 ("Dwarven Deep Mine") looked
   frozen for up to half a second at a time. Its recording carries 52 frames
   that ran more than two sim ticks on the machine that recorded them (up to
@@ -34,7 +47,9 @@
   left are block writes the lab asks for), mean frame 774k -> 543k, and no
   frame in the crater path is left over 4.5 M (`AUDIT.md`).
 
-- **Fence gates, and fences that join.** A fence gate is a new wood block for the fence line: L2 swings it open and closed, a closed gate blocks the body like a fence while an open one is walk-through, and it is crafted from 2 planks and 4 sticks into 1 gate. Placement faces the way you are looking. The gate's states live in the palette after the rails (ext ids 239..245), so old saves and ids do not move; a build from before 1.3 would drop a saved gate, so keep 1.3 worlds on 1.3 until the planned VOXS v29 refusal lands. Fences now draw their two rails toward every fence or gate beside them instead of standing as lone posts, so a fence line reads as one continuous fence -- including across a chunk border, because the neighbour mask is read at draw time rather than stored. The gate and the joined fence need up to nine boxes, which draw from a dedicated array; the general shape array and its collision stack stay at five. The creative catalogue and crafting list gain a frozen layout revision 2 (`LAYOUT2.DAT`), leaving revisions 0 and 1 byte-identical for old demos.
+- **Fence gates, and fences that join.** A fence gate is a new wood block for the fence line: L2 swings it open and closed, a closed gate blocks the body like a fence while an open one is walk-through, and it is crafted from 2 planks and 4 sticks into 1 gate. Placement faces the way you are looking. The gate's states live in the palette after the rails (ext ids 239..245), so old saves and ids do not move; a build from before 1.3 would drop a saved gate,
+so keep 1.3 worlds on 1.3 until VOXS v29 (above) makes such a build refuse the
+card. Fences now draw their two rails toward every fence or gate beside them instead of standing as lone posts, so a fence line reads as one continuous fence -- including across a chunk border, because the neighbour mask is read at draw time rather than stored. The gate and the joined fence need up to nine boxes, which draw from a dedicated array; the general shape array and its collision stack stay at five. The creative catalogue and crafting list gain a frozen layout revision 2 (`LAYOUT2.DAT`), leaving revisions 0 and 1 byte-identical for old demos.
 
 - **A new default world, and 1.2 kept as Classic.** The overworld generator is retuned: longer-wavelength landforms, a detail and a fine octave, broad massifs with a wobbling crest, and flat-topped stone buttes. `CREATE NEW WORLD` offers `ALPHA / CLASSIC / FLAT / SKY ISLANDS` with Alpha first, and the choice is recorded with the world as one mode-flag bit -- every card written before 1.3 has it clear, so old worlds load as Classic and keep generating exactly the terrain they were saved with. Classic is the same code path with the retune's knobs zeroed, not a second generator: no extra code and no disc overlay.
 - **Terrain tops out at 100 blocks.** Classic keeps 1.2's 124. The Alpha massifs that used to run higher now end in table-top summits, which is as much as a 20-block draw distance can present; snow on Alpha comes from the cold regions instead of from altitude, because every Alpha butte tops out at the ceiling and a white butte is a lie.

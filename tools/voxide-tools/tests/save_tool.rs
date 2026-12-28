@@ -325,6 +325,32 @@ fn convert_rewrites_v27_sections_to_v28() {
 }
 
 #[test]
+fn a_v29_card_is_inspected_and_kept_at_v29() {
+    // v29 is v28's payload with a newer version word (the 1.3 fence), so the
+    // tools must read it and must never quietly rewrite it as v28 -- that
+    // would hand a 1.3 world to a 1.2 build that regenerates Classic terrain
+    // under it.
+    let mut e = Box::new(Edits::new());
+    assert!(e.record(0, 8, 70, 4, 3));
+    let mut edits = vec![0u8; voxide_tools::edits::CARD_MAX];
+    let n = e.write_packed(&mut edits);
+    edits.truncate(n);
+    let mut payload = payload_with_edits(&edits, e.len(), 0, [0; 6]);
+    payload[4..6].copy_from_slice(&29u16.to_le_bytes());
+    let image = card_with(&[(WORLD, payload)]);
+    let reports = inspect_card(&image, None).unwrap();
+    assert_eq!(reports[0].edits.as_ref().unwrap().version, 29);
+    let (out, none) = voxide_tools::save::convert_card(&image, None).unwrap();
+    assert!(none.is_empty(), "only a v27 section needs converting");
+    assert_eq!(out, image);
+    let (vac, vrep) = vacuum_card(&image, None).unwrap();
+    assert_eq!(vrep.len(), 1);
+    assert!(vrep[0].kept_stored, "one record cannot shrink");
+    let back = read_payload(&vac, WORLD);
+    assert_eq!(validate_payload(&back).unwrap().0, 29);
+}
+
+#[test]
 fn vacuum_round_trips_cells_above_y_63() {
     let mut e = Box::new(Edits::new());
     // A tall box crossing the y=64 line and a chunk border, a run and a lone

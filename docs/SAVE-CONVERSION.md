@@ -1,10 +1,19 @@
 # Converting older saves
 
-Status: 1.2 / VOXS v28 (128-tall chunks and the packed-edit card squeeze).
+Status: 1.3 / VOXS v29 (the same layout as v28; v29 fences 1.3 cards off from
+1.2 builds).
 
 From VOXS **v25** onward, new builds keep a rolling compatibility window of the
 current save format plus the **previous two released formats**:
 
+- **v29** (1.3) reads and converts **v28**, **v26** and **v25** saves on load.
+  It changes no byte of the layout: a v29 payload is a v28 payload with a newer
+  version word, so the version field is the whole point. A 1.2 build reads a
+  v28 card, ignores `mode::FLAG_ALPHA` and generates Classic terrain over an
+  Alpha world, and turns the fence-gate block states into AIR; at v29 it refuses
+  the card instead. v25 stays one release longer than the rule asks because the
+  committed demo snapshots are still v25 (see **Demos** below); re-recording
+  them on the 1.3 tree retires it.
 - **v28** (1.2) reads and converts **v26** and **v25** saves on load. It
   keeps the v25/v26 layout and changes only the packed edit section: 128-tall
   chunks carry a seventh `y` bit per record (runs, boxes, lines and ribbons),
@@ -17,15 +26,16 @@ current save format plus the **previous two released formats**:
   keeps the v25 slot-inventory layout and adds the sloped-rail palette states
   (ids 233..238; all older cell ids stay put).
 - v25 (1.0.0) read and converted v24 and v23.
-- Saves older than **v25** are not read by v28; convert them in an older
+- Saves older than **v25** are not read by v29; convert them in an older
   compatible build first. For example **0.9.1** reads VOXS v1..v24 and writes
   v24, which v26 reads directly; or **1.0.0** reads v23/v24/v25 and writes
   v25. Pre-v23 saves also pass through **0.9.1** -> v24 -> v26 -> v28, and a
-  v24 save goes through v26 (or 1.1.x) -> v28.
+  v24 save goes through v26 (or 1.1.x) -> v28. v29 reads v28 directly, so that
+  last step is only needed for cards that must stay readable by 1.2.
 
 Old builds do not need to read new saves; v26 and earlier reject v27/v28 at
-the version field, and v25 rejects v26. This is expected (the same way an
-older Minecraft release cannot read a newer save).
+the version field, v28 rejects v29, and v25 rejects v26. This is expected (the
+same way an older Minecraft release cannot read a newer save).
 
 ## Before converting
 
@@ -55,18 +65,19 @@ if you want to move a payload without booting the game.
 The demo files on the disc each embed a starting snapshot and the recorded
 input; the snapshot is only ever read, never converted or re-saved.
 
-- DEMO1..DEMO6 and DEMO8 embed VOXS v25 snapshots, inside the v28 window.
+- DEMO1..DEMO6 and DEMO8 embed VOXS v25 snapshots, inside the v29 window.
 - DEMO7 (Greenvale) was the last demo carrying a v24 snapshot and was
   **retired in 1.3**, together with the demo-only reader and the pre-v25
   inventory path it kept linked. Its slot now holds a fresh four-block take
   recorded on the 1.3 tree (VOXS v28 snapshot, layout revision 1), so the
   attract pool stays DEMO1..8. A v24 *world* is still not read; convert it in
-  an older build.
+  an older build, and a v24 *demo* is refused outright (`payload_valid` no
+  longer has the structure-only exception).
 - `demo-inspect assets/demos/DEMO*.VXD` prints each file's body codec and the
   VOXS version of its embedded snapshot, so this table can be re-checked
   whenever the reader window changes. Keep every committed demo's snapshot
-  inside the current two-version window (v26/v25 for v28) so `make pack` never
-  ships a file the game refuses.
+  inside the current window (v28/v26/v25 for v29) so `make pack` never ships a
+  file the game refuses.
 - The old exception was not free: it re-linked the count-per-kind inventory
   input/draw code and `hand::decide`, **13,440 B** in all. Only data
   (`LAYOUT<n>.DAT`, the demo file) is read from disc, and the build has no
@@ -89,14 +100,18 @@ cargo run --release --bin save-convert -- in.mcd out.mcd [--world BESLES-00000VO
   bits, so every edit cell survives (the tool compares the cell maps before
   writing). `--world` takes the card file name itself, for example
   `BESLES-00000VOXIDE01`.
-- v25/v26/v28 files are left untouched, and the result is re-compressed with
-  the SDK's v1 LZSS (`write_compressed_in_place`). A v27 Sprawl card of 1
-  block converts to 3 blocks because only the game links the v2 encoder.
+- The converter leaves v25/v26/v28/v29 files untouched, and the result is
+  re-compressed with the SDK's v1 LZSS (`write_compressed_in_place`). A v27
+  Sprawl card of 1 block converts to 3 blocks because only the game links the
+  v2 encoder; the written v28 card loads in 1.3 unchanged, and converts to v29
+  on the next save. `save-inspect` and `save-vacuum` do read v29 cards -- same
+  layout as v28 -- and a vacuumed v29 file keeps its version word.
 - It writes `out.mcd` (via a temporary and a rename) and never modifies the
   input; keep a copy of the original card anyway.
 - `save-inspect` prints a converted file's version, records, cells and blocks;
   `save-vacuum` drops edits whose chunk no longer exists (the console's
   in-place prune already does this on a same-name save).
 
-The PS1 build stays lean with only the rolling two-format reader; the host
-tool can carry the longer historical conversion path.
+The PS1 build stays lean with only the rolling reader for the current format
+and the two before it; the host tool can carry the longer historical conversion
+path.
