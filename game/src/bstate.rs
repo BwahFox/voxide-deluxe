@@ -21,7 +21,9 @@
 //! Plain data with no dependencies beyond the kind constants, so the host
 //! tests include this file as it is.
 
-use crate::{BED, DOOR_C, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, RSTORCH, SIGN, TORCH};
+use crate::{
+    BED, DOOR_C, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, RSTORCH, SIGN, TORCH,
+};
 
 /// First id past the kinds.
 pub const EXT0: u8 = 128;
@@ -30,6 +32,9 @@ pub const SIGN_STATES: u8 = 16;
 /// Rail states: 0 legacy unoriented flat (all four ports), 1 flat NS,
 /// 2 flat EW, 3..6 ascending toward +Z/+X/-Z/-X.
 pub const RAIL_STATES: u8 = 7;
+/// Gate states: bit 0 open, bits 1..2 facing (the way the closed gate's
+/// panel spans across, i.e. the placer's look direction).
+pub const GATE_STATES: u8 = 8;
 
 /// A kind whose cells carry `states` states (state 0 is the kind itself).
 #[derive(Copy, Clone)]
@@ -38,7 +43,7 @@ pub struct Family {
     pub states: u8,
 }
 
-pub const FAMILIES: [Family; 10] = [
+pub const FAMILIES: [Family; 11] = [
     // bit 0 open, bits 1..2 facing, bit 3 upper half
     // bits 0..2 open/facing, bit 3 upper, bit 4 hinge side (0 legacy/default)
     Family {
@@ -89,6 +94,11 @@ pub const FAMILIES: [Family; 10] = [
         kind: RAIL,
         states: RAIL_STATES,
     },
+    // see GATE_STATES: bit 0 open, bits 1..2 facing
+    Family {
+        kind: FENCE_GATE,
+        states: GATE_STATES,
+    },
 ];
 
 const NFAM: usize = FAMILIES.len();
@@ -100,7 +110,7 @@ const EXT_BASE_USED: usize = {
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
-        if f.kind == RAIL {
+        if f.kind == RAIL || f.kind == FENCE_GATE {
             i += 1;
             continue;
         }
@@ -124,9 +134,16 @@ const DOOR_EXTRA_FIRST: u8 = (EXT0 as usize + EXT_BASE_USED) as u8;
 pub const RAIL_EXT_FIRST: u8 = (EXT0 as usize + EXT_BASE_USED + DOOR_HINGE_EXTRA + 16) as u8;
 const RAIL_OFF: usize = (RAIL_EXT_FIRST as usize) - (EXT0 as usize);
 const RAIL_EXTRA: usize = RAIL_STATES as usize - 1;
-/// Number of ext ids in use (assigned ids are 128..=216 plus 233..=238).
-pub const EXT_USED: usize = EXT_BASE_USED + DOOR_HINGE_EXTRA + RAIL_EXTRA;
+/// Gate states 1..7 start after the rails: 239..=245. Like the rails, the
+/// family is assigned by hand so a later family appended to `FAMILIES` cannot
+/// move it.
+pub const GATE_EXT_FIRST: u8 = (RAIL_EXT_FIRST as usize + RAIL_EXTRA) as u8;
+const GATE_OFF: usize = (GATE_EXT_FIRST as usize) - (EXT0 as usize);
+const GATE_EXTRA: usize = GATE_STATES as usize - 1;
+/// Number of ext ids in use (128..=216, 233..=238 and 239..=245).
+pub const EXT_USED: usize = EXT_BASE_USED + DOOR_HINGE_EXTRA + RAIL_EXTRA + GATE_EXTRA;
 const _: () = assert!(RAIL_OFF + RAIL_EXTRA <= 128);
+const _: () = assert!(GATE_OFF + GATE_EXTRA <= 128);
 const _: () = assert!(
     EXT0 as usize + EXT_USED <= 256,
     "the palette outgrew a byte"
@@ -153,7 +170,7 @@ const fn build() -> Tables {
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
-        if f.kind == RAIL {
+        if f.kind == RAIL || f.kind == FENCE_GATE {
             i += 1;
             continue;
         }
@@ -191,6 +208,24 @@ const fn build() -> Tables {
             let mut s = 1;
             while s < f.states {
                 let id = RAIL_EXT_FIRST as usize + s as usize - 1;
+                t.kind[id - EXT0 as usize] = f.kind;
+                t.state[id - EXT0 as usize] = s as u8;
+                s += 1;
+            }
+            break;
+        }
+        i += 1;
+    }
+    // Gates follow the rails (239..=245).
+    let mut i = 0;
+    while i < NFAM {
+        let f = FAMILIES[i];
+        if f.kind == FENCE_GATE {
+            t.fam_of[f.kind as usize] = i as u8;
+            t.first[i] = GATE_EXT_FIRST;
+            let mut s = 1;
+            while s < f.states {
+                let id = GATE_EXT_FIRST as usize + s as usize - 1;
                 t.kind[id - EXT0 as usize] = f.kind;
                 t.state[id - EXT0 as usize] = s as u8;
                 s += 1;
@@ -238,6 +273,15 @@ pub fn state_of(b: u8) -> u8 {
     }
 }
 
+/// `state_of` for building tables at compile time.
+pub const fn state_of_c(b: u8) -> u8 {
+    if b < EXT0 {
+        0
+    } else {
+        T.state[(b - EXT0) as usize]
+    }
+}
+
 /// The cell for `kind` in `state`. A kind without a family only has state 0.
 #[inline]
 pub fn make(kind: u8, state: u8) -> u8 {
@@ -265,7 +309,9 @@ pub fn valid(b: u8) -> bool {
         return true;
     }
     let i = (b - EXT0) as usize;
-    i < EXT_BASE_USED + DOOR_HINGE_EXTRA || (i >= RAIL_OFF && i < RAIL_OFF + RAIL_EXTRA)
+    i < EXT_BASE_USED + DOOR_HINGE_EXTRA
+        || (i >= RAIL_OFF && i < RAIL_OFF + RAIL_EXTRA)
+        || (i >= GATE_OFF && i < GATE_OFF + GATE_EXTRA)
 }
 
 /// Same kind, other state.
@@ -427,6 +473,27 @@ pub fn rail_slope_dir(b: u8) -> Option<u8> {
     }
 }
 
+// ---- Fence gates: bit 0 open, bits 1..2 facing (the placer's look direction;
+// the closed panel spans across it), like a door's lower half without the
+// upper/hinge bits.
+
+#[inline]
+pub fn gate(open: bool, facing: u8) -> u8 {
+    make(FENCE_GATE, (open as u8) | ((facing & 3) << 1))
+}
+#[inline]
+pub fn is_gate(b: u8) -> bool {
+    kind_of(b) == FENCE_GATE
+}
+#[inline]
+pub fn gate_open(b: u8) -> bool {
+    is_gate(b) && state_of(b) & 1 != 0
+}
+#[inline]
+pub fn gate_facing(b: u8) -> u8 {
+    (state_of(b) >> 1) & 3
+}
+
 // ---- Pistons: a direction in the order of `crate::DIRS` (+X -X +Y -Y +Z -Z),
 // stored from up so that state 0, the kind itself, is a retracted piston facing up.
 
@@ -505,10 +572,31 @@ mod tests {
         }
         assert!(valid(RAIL_EXT_FIRST));
         assert!(valid(RAIL_EXT_FIRST + RAIL_STATES - 2));
-        assert!(!valid(RAIL_EXT_FIRST + RAIL_STATES - 1));
+        assert_eq!(GATE_EXT_FIRST, 239);
+        assert!(valid(GATE_EXT_FIRST));
+        assert!(valid(GATE_EXT_FIRST + GATE_STATES - 2));
+        assert!(!valid(GATE_EXT_FIRST + GATE_STATES - 1));
         assert!(!valid(217));
         assert!(!valid(232));
         assert_eq!(kind_of(255), 0);
+    }
+
+    #[test]
+    fn gate_fields_pack() {
+        for open in [false, true] {
+            for f in 0..4 {
+                let b = gate(open, f);
+                assert!(is_gate(b));
+                assert_eq!((gate_open(b), gate_facing(b)), (open, f));
+                assert_eq!(kind_of(b), FENCE_GATE);
+            }
+        }
+        assert_eq!(gate(false, 0), FENCE_GATE);
+        assert!(!gate_open(FENCE_GATE));
+        // State 7 is a corner-facing open gate; state 8 wraps to closed.
+        assert_eq!(gate(true, 3), GATE_EXT_FIRST + 6);
+        assert_eq!(gate(false, 4), gate(false, 0));
+        assert_eq!(gate(true, 0), GATE_EXT_FIRST);
     }
 
 

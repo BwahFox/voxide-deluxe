@@ -16,12 +16,12 @@ use psx_io::periph::Cd;
 use psx_pack::cd::{SectorReader, SECTOR_WORDS};
 
 /// Layout revision compiled into this build.
-pub const CURRENT_ID: u8 = 1;
+pub const CURRENT_ID: u8 = 2;
 /// Maximum recipes a layout revision can hold.
 pub const RECIPE_CAP: usize = layoutfile::MAX_RECIPES;
-/// The current revision's frozen tables, generated from `LAYOUT1.txt`.
+/// The current revision's frozen tables, generated from `LAYOUT2.txt`.
 static BUILTIN: &[u8; layoutfile::FILE_LEN] =
-    include_bytes!("../../assets/layouts/LAYOUT1.DAT");
+    include_bytes!("../../assets/layouts/LAYOUT2.DAT");
 
 const STATE_BUILTIN: u8 = 0;
 const STATE_DISC: u8 = 1;

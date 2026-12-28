@@ -14,6 +14,7 @@ pub const TNT: u8 = 24;
 pub const LADDER: u8 = 33;
 pub const DOOR_C: u8 = 46;
 pub const FENCE: u8 = 62;
+pub const FENCE_GATE: u8 = 127;
 pub const SLAB: u8 = 61;
 pub const STAIRS_N: u8 = 63;
 pub const STAIRS_E: u8 = 64;

@@ -12,15 +12,15 @@ use psx_vram::{upload_bytes, Clut, Color555, TextureDepth, TexturePage, VramRect
 pub const TILE: usize = 16;
 const TILES_PER_ROW: usize = 16;
 // Eight full rows of 16 (seven until the armour icons, five before the second
-// icon set), plus row 8's four extra tiles (boats, minecarts, rails and the
-// placed furnace face). The atlas sits at VRAM (384,0); a 4bpp page is
-// 256x256 texels, so the page could hold SIXTEEN rows (256 tiles). The original
+// icon set), plus row 8's five extra tiles (boats, minecarts, rails, the placed
+// furnace face and the fence gate). The atlas sits at VRAM (384,0); a 4bpp page
+// is 256x256 texels, so the page could hold SIXTEEN rows (256 tiles). The original
 // 128 tiles fill the main CLUT band at y=256..511 exactly; the extra tiles park
-// their opaque/alpha CLUTs in free columns x=400..463 at rows 256/257, clear of
+// their opaque/alpha CLUTs in free columns x=400..479 at rows 256/257, clear of
 // the portal bank strip (row 430) and colored wool (x=640..655, y=256..270).
 // Everything here stays clear of the framebuffers (x<320) and font page (x=320).
 pub const BASE_TILES: usize = 128;
-pub const TILE_COUNT: usize = 132;
+pub const TILE_COUNT: usize = 133;
 
 /// Colored wool uses the one wool tile with its own CLUT per color. White is
 /// the tile's own CLUT, so the other 15 colors are extra material rows past
@@ -251,6 +251,7 @@ pub const T_I_BOAT: u8 = 128; // boat item/hotbar icon
 pub const T_I_MINECART: u8 = 129; // minecart item/hotbar icon
 pub const T_I_RAIL: u8 = 130; // rail block item/hotbar icon
 pub const T_FURNACE: u8 = 131; // placed furnace face, from the hotbar icon
+pub const T_I_GATE: u8 = 132; // fence gate item/hotbar icon
 
 // VRAM placement: framebuffers own x<320, the font page sits at x=320, so the
 // next free 4-bit page column is x=384. CLUTs live in the band at y=256.
@@ -902,7 +903,7 @@ fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
             p[5] = (110, 80, 46);
             p[6] = (230, 230, 236);
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE => {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE | T_I_GATE => {
             if let Some(icon) = icon_of(tile) {
                 let mut i = 0;
                 while i < 8 {
@@ -1292,7 +1293,7 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
             }
             0
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE => match icon_of(tile) {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE | T_I_GATE => match icon_of(tile) {
             Some(icon) => {
                 let b = icon.px[y * 8 + x / 2];
                 if x & 1 == 0 {
@@ -2149,6 +2150,7 @@ fn icon_of(tile: u8) -> Option<&'static Icon> {
             Some(ICONS[(T_I_BOW - T_I_COAL + 1 + tile - T_I_BUCKET) as usize])
         }
         T_I_BOAT..=T_I_RAIL => Some(EXTRA_ICONS[(tile - T_I_BOAT) as usize]),
+        T_I_GATE => Some(&I_GATE),
         T_FURNACE => Some(&I_FURNACE),
         _ => None,
     }
@@ -3354,6 +3356,37 @@ const I_FENCE: Icon = icon(
         b"................",
     ],
 );
+/// A fence gate: the two frame posts and three bars between them.
+const I_GATE: Icon = icon(
+    [
+        (84, 60, 34),
+        (170, 132, 80),
+        (130, 98, 58),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b"..11........11..",
+        b"..12........12..",
+        b"..12........12..",
+        b"1111111111111111",
+        b"3222222222222223",
+        b"..12........12..",
+        b"..12........12..",
+        b"1111111111111111",
+        b"3222222222222223",
+        b"..12........12..",
+        b"..12........12..",
+        b"1111111111111111",
+        b"3222222222222223",
+        b"..11........11..",
+        b"................",
+    ],
+);
 const I_GLASS: Icon = icon(
     [
         (186, 210, 226),
@@ -3625,7 +3658,7 @@ const I_RAIL: Icon = icon(
     ],
 );
 const EXTRA_ICONS: [&Icon; 3] = [&I_BOAT, &I_MINECART, &I_RAIL];
-const ICONS: [&Icon; 46] = [
+const ICONS: [&Icon; 47] = [
     &I_COAL,
     &I_INGOT,
     &I_STICK,
@@ -3672,6 +3705,7 @@ const ICONS: [&Icon; 46] = [
     &I_HELMET,
     &I_LEGGINGS,
     &I_BOOTS,
+    &I_GATE,
 ];
 
 /// The 3x5 digits, one bit per pixel, rows top to bottom, 3 bits each.

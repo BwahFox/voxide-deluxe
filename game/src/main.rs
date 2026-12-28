@@ -349,6 +349,7 @@ const TALL_GRASS: u8 = 53; // tuft of grass blades
                            // documented way out if it ever matters.
 const SLAB: u8 = 61; // half-height cobble; you stand on it at half a block
 const FENCE: u8 = 62; // thin wood post; blocks movement, does not block sight
+const FENCE_GATE: u8 = 127; // wood gate in a fence line; opens with L2
                       // Stairs, one id per facing -- the direction the HIGH step faces away from,
                       // i.e. the side you walk up from. The inventory carries STAIRS_N; placement
                       // picks the facing from where you are standing and `drop_of` maps them all back.
@@ -601,7 +602,7 @@ pub(crate) fn break_portals_around_obsidian(x: i32, y: i32, z: i32) {
 fn fire_odds(b: u8) -> (u8, u8) {
     match kind_of(b) {
         WOOD => (5, 5),
-        PLANK | FENCE | CRAFT_TABLE => (5, 20),
+        PLANK | FENCE | FENCE_GATE | CRAFT_TABLE => (5, 20),
         LEAVES | WOOL | ORANGE_WOOL..=BLACK_WOOL => (30, 60),
         TNT => (15, 100),
         TALL_GRASS | FLOWER_R | FLOWER_Y => (60, 100),
@@ -975,7 +976,7 @@ pub(crate) fn tier_full(_p: &Player, _out: u8, _tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 68] = [
+const PLACEABLE: [u8; 69] = [
     GRASS,
     DIRT,
     STONE,
@@ -991,6 +992,7 @@ const PLACEABLE: [u8; 68] = [
     WOOD,
     PLANK,
     FENCE,
+    FENCE_GATE,
     LEAVES,
     SAND,
     SNOW,
@@ -4388,6 +4390,9 @@ pub fn main() {
                     } else if bstate::is_door(tb) {
                         used = true;
                         blocks::use_door(pick.bx, pick.by, pick.bz);
+                    } else if bstate::is_gate(tb) {
+                        used = true;
+                        blocks::use_gate(pick.bx, pick.by, pick.bz);
                     } else if kind_of(tb) == LEVER {
                         used = true;
                         blocks::use_lever(pick.bx, pick.by, pick.bz);
@@ -8896,7 +8901,8 @@ fn step_mat(b: u8) -> u32 {
     match kind_of(b) {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | CINDERSTONE | VOID_STONE | SLAB => 1,
         SAND | SINK_SAND | SNOW => 2,
-        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | DOOR_C | LADDER | PISTON_HEAD | SIGN => 3,
+        WOOD | PLANK | FENCE | FENCE_GATE | CHEST | CRAFT_TABLE | DOOR_C | LADDER | PISTON_HEAD
+        | SIGN => 3,
         _ => 0,
     }
 }
@@ -9037,9 +9043,10 @@ pub fn aabb_collides_dims(cx: i32, feet: i32, cz: i32, halfw: i32, height: i32) 
         let mut bz = bz0;
         while bz <= bz1 {
             // One extra layer below: a fence's collision column is 1.5 blocks tall
-            // (here 2, so even the mobs' 1.5-block hop cannot clear it).
+            // (here 2, so even the mobs' 1.5-block hop cannot clear it). A closed
+            // gate is the same 1.5-block barrier; an open one is walk-through.
             let hit = world::column_any(bx, bz, by0 - 1, by1, |b, by| {
-                if kind_of(b) == FENCE {
+                if kind_of(b) == FENCE || (kind_of(b) == FENCE_GATE && !bstate::gate_open(b)) {
                     let top = (by + 2) * BLOCK;
                     feet < top && feet + height > by * BLOCK
                 } else if by >= by0 {
@@ -9468,7 +9475,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
 /// True when Java holds `item` as a flat sprite rather than a 3D block.
 fn held_flat(item: u8) -> bool {
     match item {
-        FURNACE | BED | PISTON | ENCHANT | FENCE | GLASS | SLAB => false,
+        FURNACE | BED | PISTON | ENCHANT | FENCE | FENCE_GATE | GLASS | SLAB => false,
         STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => false,
         TORCH | RSTORCH | LEVER | LADDER | DOOR_C | WIRE | SUGAR_CANE => true,
         _ => world::is_cross_plant(item) || icon_tile(item) != face_tile(item, 0),
@@ -9494,6 +9501,14 @@ fn held_model(item: u8) -> [HeldBox; 5] {
             (6, 10, 0, 16, 6, 10),
             (10, 16, 6, 9, 7, 9),
             (10, 16, 12, 15, 7, 9),
+        ],
+        // Two frame posts and the three bars of a closed gate.
+        FENCE_GATE => [
+            (0, 2, 0, 16, 6, 10),
+            (14, 16, 0, 16, 6, 10),
+            (2, 14, 2, 4, 6, 10),
+            (2, 14, 7, 9, 6, 10),
+            (2, 14, 12, 14, 6, 10),
         ],
         BED => [(0, 16, 0, 9, 0, 16), E, E, E, E],
         ENCHANT => [(0, 16, 0, 12, 0, 16), E, E, E, E],
@@ -11087,6 +11102,9 @@ fn portal_piece(
 /// The parts of the shape being drawn (one at a time: out of the stack, which
 /// is the 1 KB scratchpad under render_plants).
 static mut SHAPE_PARTS: [shape::Part; shape::MAX_PARTS] = [shape::EMPTY; shape::MAX_PARTS];
+/// Fence drawing only: post plus two rails per joined side.
+static mut FENCE_SHAPE_PARTS: [shape::Part; shape::FENCE_PARTS] =
+    [shape::EMPTY; shape::FENCE_PARTS];
 
 /// A shaped block (shape.rs: slab, stairs, fence, door, bed, torch, lever,
 /// ladder), drawn part by part into the same OT and quad pool as the plants.
@@ -11094,8 +11112,43 @@ static mut SHAPE_PARTS: [shape::Part; shape::MAX_PARTS] = [shape::EMPTY; shape::
 /// sitting in textured terrain reads as a placeholder.
 #[inline(never)]
 fn emit_shape(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
-    let ps = unsafe { &mut *(&raw mut SHAPE_PARTS) };
-    let n = shape::parts(blk, ps);
+    // A fence joins the fences and gates beside it, so its boxes depend on the
+    // world, not just its own cell byte. The plant list already visited this
+    // cell (a fence is a shape), and the neighbours' cells are visited by their
+    // own chunks, so the mask follows an edit at draw time with no remesh.
+    // Fences need up to nine boxes, more than the general shape array holds, so
+    // they get their own (a lone fence, or one in a line, still draws from it).
+    let (ps, n): (&mut [shape::Part], usize) = if kind_of(blk) == FENCE {
+        let (bx, by, bz) = (
+            world_to_block_x(wx),
+            world_to_block_y(wy),
+            world_to_block_z(wz),
+        );
+        let joins = |x: i32, z: i32| {
+            let k = kind_of(get_block_i32(x, by, z));
+            k == FENCE || k == FENCE_GATE
+        };
+        let mut mask = 0u8;
+        if joins(bx + 1, bz) {
+            mask |= 0x01;
+        }
+        if joins(bx - 1, bz) {
+            mask |= 0x02;
+        }
+        if joins(bx, bz + 1) {
+            mask |= 0x04;
+        }
+        if joins(bx, bz - 1) {
+            mask |= 0x08;
+        }
+        let fp = unsafe { &mut *(&raw mut FENCE_SHAPE_PARTS) };
+        let n = shape::fence_parts(mask, fp);
+        (fp, n)
+    } else {
+        let sp = unsafe { &mut *(&raw mut SHAPE_PARTS) };
+        let n = shape::parts(blk, sp);
+        (sp, n)
+    };
     // A redstone torch that has been turned off wears the dark head.
     let off = kind_of(blk) == RSTORCH
         && !redstone::torch_lit(
@@ -14834,6 +14887,7 @@ fn icon_tile(item: u8) -> u8 {
         PISTON => tex::T_I_PISTON,
         ENCHANT => tex::T_I_ENCHANT,
         FENCE => tex::T_I_FENCE,
+        FENCE_GATE => tex::T_I_GATE,
         GLASS => tex::T_I_GLASS,
         SLAB => tex::T_I_SLAB,
         STAIRS_N => tex::T_I_STAIRS,
@@ -16620,7 +16674,7 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE => 300,
         GLASS | LUMISTONE => 30,
         CHEST | CRAFT_TABLE | JUKEBOX => 250,
-        PLANK | FENCE | DOOR_C | SIGN => 300,
+        PLANK | FENCE | FENCE_GATE | DOOR_C | SIGN => 300,
         FURNACE => 350,
         PISTON | PISTON_HEAD => 150,
         LEVER => 50,
@@ -16970,6 +17024,7 @@ fn face_tile(block: u8, dir: usize) -> u8 {
             tex::T_PORTAL
         }
         FENCE => tex::T_WOOD_SIDE,
+        FENCE_GATE => tex::T_WOOD_SIDE,
         COAL_ORE => tex::T_COAL,
         IRON_ORE => tex::T_IRON,
         GOLD_ORE => tex::T_GOLD,
@@ -17411,6 +17466,7 @@ fn block_name(block: u8) -> &'static str {
         MAGMA_PASTE => "MAGMA",
         STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => "STAIRS",
         FENCE => "FENCE",
+        FENCE_GATE => "FENCE GATE",
         COAL_ORE => "COAL",
         IRON_ORE => "IRON",
         GOLD_ORE => "GOLD",
@@ -17956,7 +18012,7 @@ fn block_hardness100(block: u8) -> i32 {
         GRASS | CLAY => 60,
         WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
         STONE | PISTON | PISTON_HEAD => 150,
-        WOOD | PLANK | COBBLE | BRICK | FENCE | JUKEBOX | SIGN => 200,
+        WOOD | PLANK | COBBLE | BRICK | FENCE | FENCE_GATE | JUKEBOX | SIGN => 200,
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200, // cobblestone slab and stairs
         CHEST | CRAFT_TABLE => 250,
         COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | VOID_STONE | DOOR_C => 300,
@@ -18087,7 +18143,8 @@ fn tool_for(block: u8) -> u8 {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | ENCHANT | SLAB | STAIRS_N | STAIRS_E
         | STAIRS_S | STAIRS_W | PISTON | PISTON_HEAD | CINDERSTONE | VOID_STONE | COAL_ORE
         | IRON_ORE | GOLD_ORE | DIAMOND_ORE => TOOL_PICK,
-        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | JUKEBOX | SIGN | DOOR_C | LADDER | BED => TOOL_AXE,
+        WOOD | PLANK | FENCE | FENCE_GATE | CHEST | CRAFT_TABLE | JUKEBOX | SIGN | DOOR_C | LADDER
+        | BED => TOOL_AXE,
         GRASS | DIRT | SAND | SINK_SAND | SNOW | CLAY => TOOL_SHOVEL,
         _ => TOOL_NONE,
     }

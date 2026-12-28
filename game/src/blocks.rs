@@ -8,8 +8,8 @@ use crate::bstate::{self, kind_of};
 use crate::{
     container_room, get_block_i32, inv_take, is_lava, is_pushable, is_water,
     place_intersects_player, record_edit, replaceable, set_block_i32, sfx, shape, world, Pick,
-    Player, AIR, BED, BLOCK, CACTUS, DOOR_C, GLASS, LADDER, LAVA, LEAVES, LEVER, PISTON,
-    PISTON_HEAD, PLAYER_HALF_W, PLAYER_HEIGHT, RAIL, RSTORCH, SIGN, TORCH, WIRE,
+    Player, AIR, BED, BLOCK, CACTUS, DOOR_C, FENCE_GATE, GLASS, LADDER, LAVA, LEAVES, LEVER,
+    PISTON, PISTON_HEAD, PLAYER_HALF_W, PLAYER_HEIGHT, RAIL, RSTORCH, SIGN, TORCH, WIRE,
 };
 
 /// What the gate reads back: the cell last placed, its second cell, and the
@@ -310,6 +310,7 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
             bstate::rail(rail_desired_state(px, py, pz, 0))
         }
         crate::STAIRS_N => crate::stairs_for_yaw(player.yaw),
+        FENCE_GATE => bstate::gate(false, facing),
         PISTON => {
             // The face of a piston points at the player who set it (Java): the
             // opposite of the nearest direction they are looking in, straight
@@ -529,6 +530,20 @@ pub fn set_door(x: i32, y: i32, z: i32, open: bool) {
 pub fn use_door(x: i32, y: i32, z: i32) {
     let open = bstate::door_open(get_block_i32(x, y, z));
     set_door(x, y, z, !open);
+}
+
+// ---- Fence gates.
+
+/// L2 on a fence gate: swing it the other way on its own cell.
+pub fn use_gate(x: i32, y: i32, z: i32) {
+    let b = get_block_i32(x, y, z);
+    if !bstate::is_gate(b) {
+        return;
+    }
+    let open = !bstate::gate_open(b);
+    put(x, y, z, bstate::gate(open, bstate::gate_facing(b)));
+    sfx::door(open);
+    unsafe { LAST_USED = get_block_i32(x, y, z) };
 }
 
 // ---- Levers.
