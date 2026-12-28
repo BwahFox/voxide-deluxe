@@ -31,3 +31,15 @@ make demo-audit \
 
 Tapes live in `tapes/` beside the takes, one `DEMO<n>.tape` per file, and are
 committed with them.
+
+## Takes
+
+Both start in the Harbor Lighthouse world on open sand with doors in hotbar
+slot 1. They are scripted pad input built with `make-demo`, not a recording.
+
+- `DEMO1.VXD`: place a door, open it, stand in the doorway and shut it on
+  yourself. The player must be slid out of the panel (4 units) and walk off.
+- `DEMO2.VXD`: the same door opened while standing in its own cell. The player
+  must be slid out of the leaf (12 units), not lifted, and walk out.
+
+Without `push_out_sideways` the player stays stuck in the door in both.
