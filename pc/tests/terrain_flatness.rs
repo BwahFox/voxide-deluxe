@@ -84,7 +84,7 @@ fn measure() -> Numbers {
 
 /// Every row of the bench, in `--shape` order: 0 Classic (1.2), 1 calm,
 /// 2 middle, 3 open, 4 ranges, 5 grand, 6 alpine, 7 wild, 8 crags (shipped
-/// Alpha). The numbers are printed so a failing row is diagnosable.
+/// V2). The numbers are printed so a failing row is diagnosable.
 #[test]
 fn flatness_floors_hold_across_the_shape_table() {
     voxide_pc::mode::reset();
@@ -109,21 +109,21 @@ fn flatness_floors_hold_across_the_shape_table() {
         );
     }
 
-    // The chosen row: Alpha, shape 8 (`crags`), measured 77.5% / 0.4% / 10.4%.
+    // The chosen row: V2, shape 8 (`crags`), measured 77.5% / 0.4% / 10.4%.
     let alpha = &rows[8];
     assert!(
         alpha.flat_pct >= 75.0,
-        "Alpha lost buildable ground: {:.1}% of 8x8 footprints level (floor 75%)",
+        "V2 lost buildable ground: {:.1}% of 8x8 footprints level (floor 75%)",
         alpha.flat_pct
     );
     assert!(
         (7.0..=14.0).contains(&alpha.water_pct),
-        "Alpha's water share moved to {:.1}% (1.3 measured 10.4%)",
+        "V2's water share moved to {:.1}% (1.3 measured 10.4%)",
         alpha.water_pct
     );
     assert!(
         (45.0..=51.0).contains(&alpha.mean),
-        "Alpha's mean height moved to {:.1} (1.3 measured 47.9)",
+        "V2's mean height moved to {:.1} (1.3 measured 47.9)",
         alpha.mean
     );
 

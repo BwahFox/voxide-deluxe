@@ -159,7 +159,7 @@ pub struct Config {
     pub skip_intro: bool,
     pub input_script: Option<PathBuf>,
     /// Host startup shortcut: start a new world immediately
-    /// (seed, flat, sky, Alpha generator).
+    /// (seed, flat, sky, V2 generator).
     pub new_world: Option<(i32, bool, bool, bool)>,
     /// Host startup shortcut: load a card world slot (0-based) immediately.
     pub load_slot: Option<u8>,

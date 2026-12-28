@@ -254,7 +254,7 @@ even without `--shot`.
 ## Implemented on PC
 
 Because the game code is shared, every PS1 feature is present on PC:
-world streaming/generation (Alpha/Classic/Flat/Sky Islands,
+world streaming/generation (V2/Classic/Flat/Sky Islands,
 Overworld/Inferno/Void, the same seam-seeded cave wanderers and 1.3 cave
 chambers),
 block breaking/placing and shaped blocks, crafting/furnaces/chests/signs/

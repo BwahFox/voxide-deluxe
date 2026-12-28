@@ -430,16 +430,16 @@ fn height_shape(kind: u8, s: i32, wx: i32, wz: i32) -> i32 {
 pub fn rock_line() -> i32 {
     match shape_kind() {
         0 => SEA + 22,
-        // Alpha keeps grass well up the hills; rock is for the tops and the
+        // V2 keeps grass well up the hills; rock is for the tops and the
         // mesa faces. SEA+34 turned whole hillsides grey.
         8 => SEA + 46,
         _ => SEA + 50,
     }
 }
 
-/// Above this a mountain keeps a snow cap even in a warm region. Alpha's
+/// Above this a mountain keeps a snow cap even in a warm region. V2's
 /// ceiling (100) is where its mesas top out, and a white mesa is a lie, so the
-/// cap sits just above it: Alpha snow comes from the cold regions instead.
+/// cap sits just above it: V2 snow comes from the cold regions instead.
 pub fn summit_line() -> i32 {
     SEA + 74
 }
@@ -937,7 +937,7 @@ fn carve_caves(
 // distance to decide the vertical span, so the carve is column-major and cheap.
 // Rooms sit under the column's own surface and every carved column keeps three
 // blocks of its own ground, so a room can never open a hole to the sky. Only
-// the Alpha row carves them: Classic regenerates the 1.2 underground.
+// the V2 row carves them: Classic regenerates the 1.2 underground.
 const CHAMBER_CELL: i32 = 32;
 /// Largest horizontal radius a room can have; the per-chunk search widens by it.
 const CHAMBER_MAX_R: i32 = 13;
