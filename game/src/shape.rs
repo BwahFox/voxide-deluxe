@@ -15,8 +15,8 @@
 use crate::bstate::{self, kind_of, state_of};
 use crate::tex;
 use crate::{
-    BED, DOOR_C, FENCE, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, RSTORCH, SIGN, SLAB,
-    STAIRS_E, STAIRS_N, STAIRS_S, STAIRS_W, TORCH, WIRE,
+    BED, BUTTON, DOOR_C, FENCE, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, REPEATER,
+    RSTORCH, SIGN, SLAB, STAIRS_E, STAIRS_N, STAIRS_S, STAIRS_W, TORCH, WIRE,
 };
 
 pub const MAX_PARTS: usize = 5;
@@ -33,7 +33,8 @@ pub enum Uv {
     /// half-height slab shows half the tile.
     Auto,
     /// A narrow strip: sides read columns `u0..u1` over the part's own height,
-    /// aligned to the bottom of the tile (a torch's stick and flame); the top
+    /// aligned to the bottom of the tile (a torch's stick and flame; a short
+    /// torch keeps its flame and loses stick, so it starts at `top_v`); the top
     /// and bottom read `u0..u1` by `top_v..top_v + (u1 - u0)`.
     Strip { u0: u8, u1: u8, top_v: u8 },
 }
@@ -115,6 +116,16 @@ fn turned(p: Part, f: u8) -> Part {
         tile,
         uv: p.uv,
         turn: (p.turn + f) & 3,
+    }
+}
+
+/// The box of a button (facing `f`) when it is in: half as deep.
+pub fn press_in(p: &mut Part, f: u8) {
+    match f & 3 {
+        0 => p.b[5] = 1,
+        1 => p.b[3] = 1,
+        2 => p.b[2] = 15,
+        _ => p.b[0] = 15,
     }
 }
 
@@ -371,6 +382,36 @@ pub fn parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
                 push(out, &mut n, turned(hp, f));
             }
         }
+        REPEATER => {
+            // Laid out for facing 0 (+Z): a plate with a torch at the front that
+            // stays put and one behind it that steps back with the delay.
+            let f = bstate::repeater_facing(b);
+            let side = tex::T_STONE;
+            let plate = part(
+                [0, 0, 0, 16, 2, 16],
+                [side, side, tex::T_REPEATER, NO_TILE, side, side],
+            );
+            push(out, &mut n, turned(plate, f));
+            let torch = |z: u8| Part {
+                uv: Uv::Strip {
+                    u0: 7,
+                    u1: 9,
+                    top_v: 6,
+                },
+                ..part([7, 2, z, 9, 7, z + 2], all(tex::T_RSTORCH))
+            };
+            push(out, &mut n, turned(torch(12), f));
+            push(
+                out,
+                &mut n,
+                turned(torch(10 - 2 * bstate::repeater_delay(b)), f),
+            );
+        }
+        BUTTON => {
+            // Laid out for facing 0, against the -Z wall.
+            let p = part([5, 6, 0, 11, 10, 2], all(tex::T_STONE));
+            push(out, &mut n, turned(p, bstate::state_of(b)));
+        }
         LADDER => {
             // Laid out for facing 0, against the -Z wall: a thin panel.
             let t = tex::T_LADDER_W;
@@ -474,7 +515,9 @@ const fn class_of(b: u8) -> u8 {
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | DOOR_C | BED | PISTON | PISTON_HEAD => {
             SHAPE | BODY_PARTS
         }
-        TORCH | RSTORCH | LEVER | LADDER | WIRE | RAIL | SIGN => SHAPE | BODY_NO,
+        TORCH | RSTORCH | LEVER | BUTTON | REPEATER | LADDER | WIRE | RAIL | SIGN => {
+            SHAPE | BODY_NO
+        }
         // The fence stays a whole solid cell for the body (a fence is 1.5 high
         // in Java, which the player cannot jump), though it draws as a post.
         FENCE => SHAPE,

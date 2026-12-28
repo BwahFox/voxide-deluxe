@@ -9,6 +9,8 @@ use layoutfile::*;
 
 static LAYOUT0: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT0.DAT");
 static LAYOUT1: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT1.DAT");
+static LAYOUT2: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT2.DAT");
+static LAYOUT3: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT3.DAT");
 
 #[test]
 fn committed_layout0_is_valid_and_matches_the_090_tables() {
@@ -47,6 +49,18 @@ fn committed_layout1_adds_the_vehicle_recipes() {
     assert!(&tab_items(LAYOUT1, 1)[..].contains(&124));
     // Revision 0 stays frozen so old demos replay unchanged.
     assert_eq!(recipe_count(LAYOUT0), 75);
+}
+
+#[test]
+fn committed_layout3_adds_the_button_and_the_repeater() {
+    assert!(validate(LAYOUT2) && validate(LAYOUT3));
+    assert_eq!(id(LAYOUT3), Some(3));
+    assert_eq!(recipe_count(LAYOUT3), recipe_count(LAYOUT2) + 2);
+    for k in [47, 126] {
+        assert!(!tab_items(LAYOUT2, 0).contains(&k));
+        assert!(tab_items(LAYOUT3, 0).contains(&k));
+        assert!((0..recipe_count(LAYOUT3)).any(|i| recipe_at(LAYOUT3, i).unwrap().out == k));
+    }
 }
 
 #[test]

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Redstone repeaters.** They carry power one way at full strength after a
+  delay of 1 to 4 redstone ticks, which L2 cycles. A pulse shorter than the
+  delay comes out as long as the delay. They face the way you look when you set
+  them, power the block in front hard, and hear nothing at their sides. Recipe:
+  3 stone and 2 redstone torches (Java also wants one dust, but a recipe here
+  holds two ingredients). They do not lock.
+- **Stone buttons.** On the side of a block: L2 gives power for a second.
+  Recipe: 1 stone.
+- **An empty bottle can no longer be placed.** L2 on a block put it in the world
+  as a white cube.
+- **Saves are VOXS v30.** The layout is v29's; the new number makes a 1.3 build
+  refuse the card instead of deleting its repeaters and buttons. v29, v28, v26
+  and v25 saves still load. Item layout revision 3 holds the two items.
 - **The PC download has its sounds, music, layouts and demos.** The release zip
   held only the two programs, so a copy run outside the repository was mute and
   had no disc demos. The packaging step now adds the `assets/` files the game

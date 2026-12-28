@@ -1,5 +1,5 @@
-//! Redstone: levers and torches that give power, dust that carries it, and the
-//! doors, pistons and TNT that take it.
+//! Redstone: levers, buttons and torches that give power, dust and repeaters
+//! that carry it, and the doors, pistons and TNT that take it.
 //!
 //! The model is Java's, cut down to what the blocks here have:
 //!
@@ -11,26 +11,33 @@
 //! - A redstone torch is lit unless the block it is fixed to is powered, and it
 //!   re-reads that once a redstone tick (two game ticks), so a ring of torches
 //!   is a clock and a torch and a wire is an inverter with its delay.
+//! - A button is a lever that lets go by itself after `BUTTON_TICKS`.
+//! - A repeater takes power at its back and gives 15 out of its front, one to
+//!   four redstone ticks later. A pulse shorter than its delay comes out as
+//!   long as the delay; nothing goes in at its sides or back out of its input.
 //! - A door, piston or TNT reacts when the power next to it changes: it opens
 //!   (extends, lights) when power arrives and shuts (retracts) when it leaves.
 //!   Nothing is remembered for them, so a door you open by hand stays open
 //!   until the power beside it changes.
 //!
-//! Only the emitters (dust, torches, levers) are registered, at most `CAP` of
+//! Only the emitters (dust, torches, levers, buttons, repeaters) are registered, at most `CAP` of
 //! them; the things they power are found from the emitter that changed. The
-//! power itself is derived, never saved: a world loads with every wire dark and
-//! every torch lit, and the first tick settles it. What is saved is the
-//! lever's switch and the door's swing, which are cells (bstate.rs).
+//! power itself is derived, never saved: a world loads with every wire, button
+//! and repeater off and every torch lit, and the next ticks settle it. What is
+//! saved is the lever's switch, the repeater's delay and the door's swing, which
+//! are cells (bstate.rs).
 //!
 //! The rules read the world through `Cells`, so the host tests run them on a
 //! grid in memory.
 
 use crate::bstate::{self, kind_of, FDX, FDZ};
-use crate::{LEVER, RSTORCH, WIRE};
+use crate::{BUTTON, LEVER, REPEATER, RSTORCH, WIRE};
 
 /// Emitters registered at once.
 pub const CAP: usize = 256;
 const HASH: usize = 1024;
+/// How long a stone button stays in: 20 game ticks (Java), in redstone ticks.
+pub const BUTTON_TICKS: u8 = 10;
 
 /// What the rules need to know of the world.
 pub trait Cells {
@@ -56,8 +63,9 @@ pub enum Effect {
 
 pub const EFFECTS: usize = 32;
 
-/// One registered emitter's dynamic value: dust power, or for a torch 1 when
-/// lit and 0 when put out.
+/// One registered emitter's dynamic value: dust power; for a torch 1 when lit
+/// and 0 when put out; for a button the ticks until it lets go; for a repeater
+/// bit 0 its output, and above it the ticks until that turns over (0 at rest).
 pub struct Net {
     x: [i16; CAP],
     y: [i16; CAP],
@@ -65,13 +73,13 @@ pub struct Net {
     kind: [u8; CAP],
     val: [u8; CAP],
     old: [u8; CAP],
-    /// What each torch will be once every torch has read the world.
+    /// What each torch, button and repeater will be once all have read the world.
     nxt: [u8; CAP],
     n: usize,
     idx: [u16; HASH],
     /// Re-evaluate on the next tick.
     dirty: bool,
-    /// A torch changed last tick, so the next may change more.
+    /// A torch or repeater changed last tick, so the next may change more.
     active: bool,
     /// Emitters that fell off a full registry (shown, never powered).
     pub dropped: u32,
@@ -154,7 +162,7 @@ impl Net {
     pub fn changed(&mut self, x: i32, y: i32, z: i32, b: u8) {
         self.dirty = true;
         let k = kind_of(b);
-        if k != WIRE && k != RSTORCH && k != LEVER {
+        if !matches!(k, WIRE | RSTORCH | LEVER | BUTTON | REPEATER) {
             return;
         }
         if self.find(x, y, z).is_some() {
@@ -190,16 +198,111 @@ impl Net {
         }
     }
 
+    /// The value of the emitter of this kind at a cell (0 where there is none).
+    /// One copy: inlined, its lookup cost 5 KB over the callers below.
+    #[inline(never)]
+    #[optimize(size)]
+    fn value(&self, kind: u8, x: i32, y: i32, z: i32) -> u8 {
+        match self.find(x, y, z) {
+            Some(i) if self.kind[i] == kind => self.val[i],
+            _ => 0,
+        }
+    }
+
+    /// Is the button at a cell in?
+    pub fn button_down(&self, x: i32, y: i32, z: i32) -> bool {
+        self.value(BUTTON, x, y, z) > 0
+    }
+
+    /// Is the repeater at a cell giving power?
+    pub fn repeater_on(&self, x: i32, y: i32, z: i32) -> bool {
+        self.value(REPEATER, x, y, z) & 1 != 0
+    }
+
+    /// Push the button at a cell. False if it is in already (Java: it does not
+    /// start again) or the registry had no room for it.
+    pub fn press(&mut self, x: i32, y: i32, z: i32) -> bool {
+        match self.find(x, y, z) {
+            Some(i) if self.kind[i] == BUTTON && self.val[i] == 0 => {
+                self.val[i] = BUTTON_TICKS;
+                self.dirty = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
     // ---- The rules.
+
+    /// Is the cell `b` at (x, y, z) a lever or button that is giving power?
+    fn switch_on(&self, b: u8, x: i32, y: i32, z: i32) -> bool {
+        bstate::lever_on(b) || (kind_of(b) == BUTTON && self.button_down(x, y, z))
+    }
+
+    /// The cell a repeater gives its power to.
+    fn front(b: u8, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+        let f = bstate::repeater_facing(b) as usize;
+        (x + FDX[f], y, z + FDZ[f])
+    }
+
+    /// Is the cell `b` at `at` a repeater that is on and faces `to`?
+    fn repeats_into(&self, b: u8, at: (i32, i32, i32), to: (i32, i32, i32)) -> bool {
+        kind_of(b) == REPEATER
+            && Self::front(b, at.0, at.1, at.2) == to
+            && self.repeater_on(at.0, at.1, at.2)
+    }
+
+    /// Does power reach the back of the repeater `b` at (x, y, z)? Any power
+    /// does, dust that only passes it included.
+    #[inline(never)]
+    #[optimize(size)]
+    fn repeater_input<W: Cells>(&self, w: &W, b: u8, x: i32, y: i32, z: i32) -> bool {
+        let f = bstate::repeater_facing(b) as usize;
+        let (bx, bz) = (x - FDX[f], z - FDZ[f]);
+        let back = w.block(bx, y, bz);
+        match kind_of(back) {
+            WIRE => self.value(WIRE, bx, y, bz) > 0,
+            LEVER | BUTTON => self.switch_on(back, bx, y, bz),
+            RSTORCH => self.torch_lit(bx, y, bz),
+            REPEATER => self.repeats_into(back, (bx, y, bz), (x, y, z)),
+            _ => w.conductor(back) && self.block_powered(w, bx, y, bz),
+        }
+    }
+
+    /// A repeater's next value (see `Net`). A change at the input starts the
+    /// count, and what the output does when it runs out is Java's: it always
+    /// turns on, which stretches a pulse that has already gone to the length of
+    /// the delay, and it only turns off if the input is still off.
+    fn repeater_next(val: u8, input: bool, delay: u8) -> u8 {
+        let (mut on, mut left) = (val & 1 != 0, val >> 1);
+        if left == 0 {
+            if input == on {
+                return val;
+            }
+            left = delay;
+        }
+        left -= 1;
+        if left == 0 {
+            if on {
+                on = input;
+            } else {
+                on = true;
+                if !input {
+                    left = delay;
+                }
+            }
+        }
+        on as u8 | left << 1
+    }
 
     fn is_wire<W: Cells>(w: &W, x: i32, y: i32, z: i32) -> bool {
         kind_of(w.block(x, y, z)) == WIRE
     }
 
     /// How the dust at (x, y, z) joins each of its four sides: 0 not at all, 1
-    /// to something on its own level, 2 up a step, 3 down a step. A lever or a
-    /// torch beside it counts as a join (the dust leans toward it), but only
-    /// dust passes power along.
+    /// to something on its own level, 2 up a step, 3 down a step. A lever, a
+    /// button, a torch or either end of a repeater beside it counts as a join
+    /// (the dust leans toward it), but only dust passes power along.
     pub fn links<W: Cells>(w: &W, x: i32, y: i32, z: i32) -> [u8; 4] {
         let mut out = [0u8; 4];
         let over = w.conductor(w.block(x, y + 1, z));
@@ -208,7 +311,9 @@ impl Net {
             let (nx, nz) = (x + FDX[d], z + FDZ[d]);
             let side = w.block(nx, y, nz);
             let k = kind_of(side);
-            out[d] = if k == WIRE || k == RSTORCH || k == LEVER {
+            out[d] = if matches!(k, WIRE | RSTORCH | LEVER | BUTTON)
+                || (k == REPEATER && bstate::repeater_facing(side) as usize & 1 == d & 1)
+            {
                 1
             } else if !over && Self::is_wire(w, nx, y + 1, nz) && w.conductor(side) {
                 2
@@ -241,7 +346,7 @@ impl Net {
         l[d] != 0 || (l[0] == 0 && l[1] == 0 && l[2] == 0 && l[3] == 0)
     }
 
-    /// The cell a torch or lever is fixed to.
+    /// The cell a torch, lever or button is fixed to.
     fn attach(b: u8, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
         let m = bstate::mount_of(b);
         if m == 0 {
@@ -252,16 +357,20 @@ impl Net {
         }
     }
 
-    /// A conductor that something strong powers: a lever that is on fixed to
-    /// it, or a lit redstone torch standing right under it.
+    /// A conductor that something strong powers: a lever or button that is on
+    /// fixed to it, a repeater that is on facing it, or a lit redstone torch
+    /// standing right under it.
     fn strongly_powered<W: Cells>(&self, w: &W, x: i32, y: i32, z: i32) -> bool {
-        // Levers on any side, fixed to this cell.
+        // Levers and buttons on any side fixed to this cell, repeaters into it.
         let mut d = 0;
         while d < 6 {
             let (dx, dy, dz) = crate::DIRS[d];
             let (nx, ny, nz) = (x + dx, y + dy, z + dz);
             let b = w.block(nx, ny, nz);
-            if bstate::lever_on(b) && Self::attach(b, nx, ny, nz) == (x, y, z) {
+            if self.switch_on(b, nx, ny, nz) && Self::attach(b, nx, ny, nz) == (x, y, z) {
+                return true;
+            }
+            if self.repeats_into(b, (nx, ny, nz), (x, y, z)) {
                 return true;
             }
             d += 1;
@@ -321,7 +430,16 @@ impl Net {
             let b = w.block(nx, ny, nz);
             match kind_of(b) {
                 // On, beside it or fixed to it: either way it powers the block.
-                LEVER if bstate::lever_on(b) => return true,
+                LEVER | BUTTON => {
+                    if self.switch_on(b, nx, ny, nz) {
+                        return true;
+                    }
+                }
+                REPEATER => {
+                    if self.repeats_into(b, (nx, ny, nz), (x, y, z)) {
+                        return true;
+                    }
+                }
                 RSTORCH => {
                     if self.torch_lit(nx, ny, nz) && Self::attach(b, nx, ny, nz) != (x, y, z) {
                         return true;
@@ -347,7 +465,16 @@ impl Net {
             let (nx, ny, nz) = (x + dx, y + dy, z + dz);
             let b = w.block(nx, ny, nz);
             match kind_of(b) {
-                LEVER if bstate::lever_on(b) => return true,
+                LEVER | BUTTON => {
+                    if self.switch_on(b, nx, ny, nz) {
+                        return true;
+                    }
+                }
+                REPEATER => {
+                    if self.repeats_into(b, (nx, ny, nz), (x, y, z)) {
+                        return true;
+                    }
+                }
                 RSTORCH if self.torch_lit(nx, ny, nz) => {
                     // Not through the block it is fixed to: dust on that block
                     // is fed by the block, which the torch under it powers.
@@ -405,20 +532,27 @@ impl Net {
             self.old[i] = self.val[i];
             i += 1;
         }
-        // Torches read the world as it was, all of them at once.
+        // Torches, buttons and repeaters read the world as it was, all at once.
         let mut i = 0;
         while i < n {
             if self.kind[i] == RSTORCH {
                 let (x, y, z) = (self.x[i] as i32, self.y[i] as i32, self.z[i] as i32);
                 let (ax, ay, az) = Self::attach(w.block(x, y, z), x, y, z);
                 self.nxt[i] = !self.block_powered(w, ax, ay, az) as u8;
+            } else if self.kind[i] == BUTTON {
+                self.nxt[i] = self.val[i].saturating_sub(1);
+            } else if self.kind[i] == REPEATER {
+                let (x, y, z) = (self.x[i] as i32, self.y[i] as i32, self.z[i] as i32);
+                let b = w.block(x, y, z);
+                let input = self.repeater_input(w, b, x, y, z);
+                self.nxt[i] = Self::repeater_next(self.val[i], input, bstate::repeater_delay(b));
             }
             i += 1;
         }
         let mut changed_torch = false;
         let mut i = 0;
         while i < n {
-            if self.kind[i] == RSTORCH {
+            if matches!(self.kind[i], RSTORCH | BUTTON | REPEATER) {
                 changed_torch |= self.val[i] != self.nxt[i];
                 self.val[i] = self.nxt[i];
             }
@@ -474,7 +608,8 @@ impl Net {
             moved |= was != now;
             let edge = match self.kind[i] {
                 RSTORCH => was != now,
-                WIRE => (was > 0) != (now > 0),
+                WIRE | BUTTON => (was > 0) != (now > 0),
+                REPEATER => (was ^ now) & 1 != 0,
                 _ => false,
             };
             if edge {
@@ -525,9 +660,11 @@ impl Net {
         mut count: usize,
     ) -> usize {
         let b = w.block(x, y, z);
-        // The block an emitter powers hard: a lever's, a torch's roof.
+        // The block an emitter powers hard: a lever's or a button's, a torch's
+        // roof, the one a repeater faces.
         let (qx, qy, qz) = match kind_of(b) {
-            LEVER => Self::attach(b, x, y, z),
+            LEVER | BUTTON => Self::attach(b, x, y, z),
+            REPEATER => Self::front(b, x, y, z),
             RSTORCH => (x, y + 1, z),
             _ => (x, y, z),
         };
@@ -668,6 +805,28 @@ pub fn poke(x: i32, y: i32, z: i32) {
         Some(Effect::Tnt(x, y, z)) => crate::ignite_tnt(x, y, z),
         None => {}
     }
+}
+
+#[cfg(not(test))]
+pub fn button_down(x: i32, y: i32, z: i32) -> bool {
+    unsafe { NET.button_down(x, y, z) }
+}
+
+#[cfg(not(test))]
+pub fn repeater_on(x: i32, y: i32, z: i32) -> bool {
+    unsafe { NET.repeater_on(x, y, z) }
+}
+
+/// Push the button at a cell; false if it did not go in (see `Net::press`).
+#[cfg(not(test))]
+#[inline(never)]
+#[optimize(size)]
+pub fn press_button(x: i32, y: i32, z: i32) -> bool {
+    let went = unsafe { NET.press(x, y, z) };
+    if went {
+        lever_thrown(x, y, z);
+    }
+    went
 }
 
 /// A lever was thrown: its neighbours may need to react in this tick, and the

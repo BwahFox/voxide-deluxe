@@ -325,8 +325,14 @@ fn convert_rewrites_v27_sections_to_v28() {
 }
 
 #[test]
-fn a_v29_card_is_inspected_and_kept_at_v29() {
-    // v29 is v28's payload with a newer version word (the 1.3 fence), so the
+fn a_fenced_card_is_inspected_and_kept_at_its_version() {
+    for ver in [29u16, 30] {
+        fenced_card(ver);
+    }
+}
+
+fn fenced_card(ver: u16) {
+    // v29 and v30 are v28's payload with a newer version word (the 1.3 and 1.4 fences), so the
     // tools must read it and must never quietly rewrite it as v28 -- that
     // would hand a 1.3 world to a 1.2 build that regenerates V1 terrain
     // under it.
@@ -336,10 +342,10 @@ fn a_v29_card_is_inspected_and_kept_at_v29() {
     let n = e.write_packed(&mut edits);
     edits.truncate(n);
     let mut payload = payload_with_edits(&edits, e.len(), 0, [0; 6]);
-    payload[4..6].copy_from_slice(&29u16.to_le_bytes());
+    payload[4..6].copy_from_slice(&ver.to_le_bytes());
     let image = card_with(&[(WORLD, payload)]);
     let reports = inspect_card(&image, None).unwrap();
-    assert_eq!(reports[0].edits.as_ref().unwrap().version, 29);
+    assert_eq!(reports[0].edits.as_ref().unwrap().version, ver);
     let (out, none) = voxide_tools::save::convert_card(&image, None).unwrap();
     assert!(none.is_empty(), "only a v27 section needs converting");
     assert_eq!(out, image);
@@ -347,7 +353,7 @@ fn a_v29_card_is_inspected_and_kept_at_v29() {
     assert_eq!(vrep.len(), 1);
     assert!(vrep[0].kept_stored, "one record cannot shrink");
     let back = read_payload(&vac, WORLD);
-    assert_eq!(validate_payload(&back).unwrap().0, 29);
+    assert_eq!(validate_payload(&back).unwrap().0, ver);
 }
 
 #[test]

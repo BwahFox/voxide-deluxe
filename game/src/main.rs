@@ -330,10 +330,9 @@ const MINECART: u8 = 124; // item: place on rails and ride
 const RAIL: u8 = 125; // placeable block: minecart track
 const GUNPOWDER: u8 = 45; // item: dropped by slain sappers; crafts TNT
 const DOOR_C: u8 = 46; // placeable door; the cell carries its half, facing and swing (bstate.rs)
-/// The one-block open door of saves from before doors were doors: an id nothing
-/// places any more, turned into a lower open door by `bstate::migrate`.
-#[allow(dead_code)]
-const DOOR_O: u8 = 47;
+/// Stone button, on a wall: power for a second. The id was the one-block open
+/// door of the oldest saves, which `bstate::migrate_pre30` still turns into one.
+const BUTTON: u8 = 47;
 const CACTUS: u8 = 48; // desert plant; hurts on contact
 const CLAY: u8 = 49; // found under shallow water; smelts into brick
 const BRICK: u8 = 50; // placeable brick block (smelted clay)
@@ -422,6 +421,8 @@ const RSTORCH: u8 = 102;
 const LEVER: u8 = 103;
 /// The arm of an extended piston: a block in the world, never an item.
 const PISTON_HEAD: u8 = 104;
+/// Redstone repeater: carries power one way, at full strength, after a delay.
+const REPEATER: u8 = 126;
 /// Crafted music player: plays the soundtrack or an inserted audio CD.
 const JUKEBOX: u8 = 105;
 /// Wooden sign: L2 reads its message; placing one opens the keyboard.
@@ -972,7 +973,7 @@ pub(crate) fn tier_full(_p: &Player, _out: u8, _tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 69] = [
+const PLACEABLE: [u8; 71] = [
     GRASS,
     DIRT,
     STONE,
@@ -1014,6 +1015,8 @@ const PLACEABLE: [u8; 69] = [
     TORCH,
     RSTORCH,
     LEVER,
+    BUTTON,
+    REPEATER,
     PISTON,
     TNT,
     CACTUS,
@@ -4532,6 +4535,12 @@ pub fn main() {
                     } else if kind_of(tb) == LEVER {
                         used = true;
                         blocks::use_lever(pick.bx, pick.by, pick.bz);
+                    } else if kind_of(tb) == BUTTON {
+                        used = true;
+                        blocks::use_button(pick.bx, pick.by, pick.bz);
+                    } else if kind_of(tb) == REPEATER {
+                        used = true;
+                        blocks::use_repeater(pick.bx, pick.by, pick.bz);
                     }
                 }
 
@@ -9664,7 +9673,7 @@ fn held_flat(item: u8) -> bool {
     match item {
         FURNACE | BED | PISTON | ENCHANT | FENCE | FENCE_GATE | GLASS | SLAB => false,
         STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => false,
-        TORCH | RSTORCH | LEVER | LADDER | DOOR_C | WIRE | SUGAR_CANE => true,
+        TORCH | RSTORCH | LEVER | BUTTON | REPEATER | LADDER | DOOR_C | WIRE | SUGAR_CANE => true,
         _ => world::is_cross_plant(item) || icon_tile(item) != face_tile(item, 0),
     }
 }
@@ -11336,13 +11345,25 @@ fn emit_shape(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
         let n = shape::parts(blk, sp);
         (sp, n)
     };
-    // A redstone torch that has been turned off wears the dark head.
-    let off = kind_of(blk) == RSTORCH
-        && !redstone::torch_lit(
-            world_to_block_x(wx),
-            world_to_block_y(wy),
-            world_to_block_z(wz),
-        );
+    // A redstone torch that has been turned off wears the dark head, and so do
+    // the two on a repeater that is giving no power. A button that is in sits
+    // closer to its wall.
+    let (bx, by, bz) = (
+        world_to_block_x(wx),
+        world_to_block_y(wy),
+        world_to_block_z(wz),
+    );
+    let off = match kind_of(blk) {
+        RSTORCH => !redstone::torch_lit(bx, by, bz),
+        REPEATER => !redstone::repeater_on(bx, by, bz),
+        BUTTON => {
+            if redstone::button_down(bx, by, bz) {
+                shape::press_in(&mut ps[0], bstate::state_of(blk));
+            }
+            false
+        }
+        _ => false,
+    };
     let mut i = 0;
     while i < n {
         if off {
@@ -11355,10 +11376,13 @@ fn emit_shape(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
             }
         }
         // A rail lies on the ground like dust does, so it sorts in front of
-        // it; its two iron rails go over the wooden ties.
+        // it; its two iron rails go over the wooden ties. A repeater is the
+        // same: a thin plate, and its torches over that.
         let bias = match kind_of(blk) {
             RAIL if ps[i].tile[2] == tex::T_COBBLE => 48,
             RAIL => 40,
+            REPEATER if i > 0 => 48,
+            REPEATER => 40,
             _ => 0,
         };
         emit_part(cam, &ps[i], wx, wy, wz, bias);
@@ -11522,7 +11546,13 @@ fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, w
         },
         shape::Uv::Strip { u0, u1, top_v } => {
             if dir < 2 || dir > 3 {
-                ((u0, u1), (16 - (by1 - by0), 16))
+                let t = p.tile[dir];
+                let v0 = if t == tex::T_RSTORCH || t == tex::T_RSTORCH_OFF {
+                    top_v // the flame first, then as much stick as there is room for
+                } else {
+                    16 - (by1 - by0)
+                };
+                ((u0, u1), (v0, v0 + by1 - by0))
             } else {
                 ((u0, u1), (top_v, top_v + (u1 - u0)))
             }
@@ -12382,7 +12412,9 @@ fn block_particle_color(b: u8) -> (u8, u8, u8) {
         WATER | WATER_F1..=WATER_F7 => (70, 110, 200),
         SNOW => (232, 234, 244),
         LAVA | LAVA_F1..=LAVA_F3 | FIRE => (220, 110, 40),
-        STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE => (132, 132, 132),
+        STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | BUTTON | REPEATER => {
+            (132, 132, 132)
+        }
         _ => (140, 122, 102),
     }
 }
@@ -15051,6 +15083,8 @@ fn icon_tile(item: u8) -> u8 {
         TORCH => tex::T_I_TORCH,
         RSTORCH => tex::T_I_RSTORCH,
         LEVER => tex::T_I_LEVER,
+        BUTTON => tex::T_I_BUTTON,
+        REPEATER => tex::T_I_REPEATER,
         FLINT_STEEL => tex::T_I_FLINT,
         BOTTLE => tex::T_I_BOTTLE,
         POTION_AWKWARD => tex::T_I_POT_AWKWARD,
@@ -16868,13 +16902,13 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         PLANK | FENCE | FENCE_GATE | DOOR_C | SIGN => 300,
         FURNACE => 350,
         PISTON | PISTON_HEAD => 150,
-        LEVER => 50,
+        LEVER | BUTTON => 50,
         WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
         LADDER | RAIL | CACTUS | CINDERSTONE => 40,
         VOID_STONE => 900,
         ENCHANT | OBSIDIAN => 120_000,
-        WIRE | TORCH | RSTORCH | TNT | WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R | FLOWER_Y
-        | TALL_GRASS | SUGAR_CANE | FIRE | PORTAL | EMBER_CAP => 0,
+        WIRE | TORCH | RSTORCH | REPEATER | TNT | WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R
+        | FLOWER_Y | TALL_GRASS | SUGAR_CANE | FIRE | PORTAL | EMBER_CAP => 0,
         VOID_PORTAL => 360_000_000,
         _ if is_water(b) || is_lava(b) => 10_000,
         _ => 300,
@@ -17256,6 +17290,8 @@ fn face_tile(block: u8, dir: usize) -> u8 {
         WIRE => tex::T_COAL,             // never meshed; the icon is T_I_WIRE
         TORCH | RSTORCH => tex::T_TORCH, // never meshed; the icons are their own
         LEVER => tex::T_COBBLE,
+        BUTTON => tex::T_STONE,
+        REPEATER => tex::T_REPEATER,
         PISTON => tex::T_WOOD_TOP,
         TNT => tex::T_TNT,               // red body with a white band
         WHEAT => tex::T_LEAVES,          // young crop: green
@@ -17623,6 +17659,11 @@ fn block_name(block: u8) -> &'static str {
     if is_wool(block) {
         return WOOL_NAMES[wool_color(block) as usize];
     }
+    // Before the kinds: the tool items share their ids with block states.
+    if let Some((class, tier)) = inventory::tool_item_info(block) {
+        // The tier is part of the name: a diamond pickaxe is not a pickaxe.
+        return TOOL_NAMES[(class - 1) as usize][(tier - 1) as usize];
+    }
     match kind_of(block) {
         GRASS => "GRASS",
         DIRT => "DIRT",
@@ -17703,17 +17744,14 @@ fn block_name(block: u8) -> &'static str {
         DOOR_C => "DOOR",
         RSTORCH => "RSTORCH",
         LEVER => "LEVER",
+        BUTTON => "BUTTON",
+        REPEATER => "REPEATER",
         CACTUS => "CACTUS",
         CLAY => "CLAY",
         BRICK => "BRICK",
         FLOWER_R | FLOWER_Y => "FLOWER",
         TALL_GRASS => "TALLGRASS",
         94..=101 => ARMOR_NAMES[(block - ARMOR0) as usize],
-        _ if inventory::is_tool_item(block) => {
-            // The tier is part of the name: a diamond pickaxe is not a pickaxe.
-            let (class, tier) = inventory::tool_item_info(block).unwrap_or((TOOL_PICK, 1));
-            TOOL_NAMES[(class - 1) as usize][(tier - 1) as usize]
-        }
         _ => "BLOCK",
     }
 }
@@ -18170,12 +18208,12 @@ fn furn_tick() {
 /// is refused by layer). Flowers, crops, torches, fire and redstone are 0.
 fn block_hardness100(block: u8) -> i32 {
     match kind_of(block) {
-        WIRE | TORCH | RSTORCH | WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R | FLOWER_Y
+        WIRE | TORCH | RSTORCH | REPEATER | WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R | FLOWER_Y
         | TALL_GRASS | FIRE | SUGAR_CANE | TNT | EMBER_CAP => 0,
         LEAVES | SNOW | BED => 20,
         GLASS | LUMISTONE => 30,
         LADDER | RAIL | CACTUS | CINDERSTONE => 40,
-        LEVER => 50,
+        LEVER | BUTTON => 50,
         DIRT | SAND | SINK_SAND => 50,
         GRASS | CLAY => 60,
         WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,

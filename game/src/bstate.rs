@@ -12,7 +12,9 @@
 //!   run-length store, the edit log, the save, a piston push and a blast with
 //!   no side table to keep in step;
 //! - everything that only cares *which* block this is calls `kind_of`;
-//! - the id space is the only price: 58 of the 128 spare ids at the moment.
+//! - the id space is the only price: 120 of the 128 spare ids are gone, and the
+//!   rest are recipe output codes. The next family has to come out of the kinds
+//!   that are only ever items, the way repeaters share the tool items' ids.
 //!
 //! Only state that has to survive a save lives here. Derived state (the power
 //! a redstone wire carries, whether a redstone torch is lit) is recomputed by
@@ -22,7 +24,8 @@
 //! tests include this file as it is.
 
 use crate::{
-    BED, DOOR_C, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, RSTORCH, SIGN, TORCH,
+    BED, BUTTON, DOOR_C, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, REPEATER, RSTORCH,
+    SIGN, TORCH,
 };
 
 /// First id past the kinds.
@@ -35,6 +38,11 @@ pub const RAIL_STATES: u8 = 7;
 /// Gate states: bit 0 open, bits 1..2 facing (the way the closed gate's
 /// panel spans across, i.e. the placer's look direction).
 pub const GATE_STATES: u8 = 8;
+/// Repeater states: bits 0..1 facing (the way the signal goes), bits 2..3 the
+/// delay less one, in redstone ticks.
+pub const REPEATER_STATES: u8 = 16;
+/// Button states: the wall it is on, as the way it faces out.
+pub const BUTTON_STATES: u8 = 4;
 
 /// A kind whose cells carry `states` states (state 0 is the kind itself).
 #[derive(Copy, Clone)]
@@ -43,7 +51,7 @@ pub struct Family {
     pub states: u8,
 }
 
-pub const FAMILIES: [Family; 11] = [
+pub const FAMILIES: [Family; 13] = [
     // bit 0 open, bits 1..2 facing, bit 3 upper half
     // bits 0..2 open/facing, bit 3 upper, bit 4 hinge side (0 legacy/default)
     Family {
@@ -99,9 +107,25 @@ pub const FAMILIES: [Family; 11] = [
         kind: FENCE_GATE,
         states: GATE_STATES,
     },
+    // see REPEATER_STATES: bits 0..1 facing, bits 2..3 delay - 1
+    Family {
+        kind: REPEATER,
+        states: REPEATER_STATES,
+    },
+    // 0..3 facing (away from its wall)
+    Family {
+        kind: BUTTON,
+        states: BUTTON_STATES,
+    },
 ];
 
 const NFAM: usize = FAMILIES.len();
+
+/// Families whose ext ids are assigned by hand past the original run, so that
+/// appending one never moves an id a save already holds.
+const fn by_hand(kind: u8) -> bool {
+    matches!(kind, RAIL | FENCE_GATE | REPEATER | BUTTON)
+}
 
 /// Number of ext ids in the original contiguous family runs (door states
 /// 0..15 + every other family). Kept stable so old save ids never move.
@@ -110,7 +134,7 @@ const EXT_BASE_USED: usize = {
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
-        if f.kind == RAIL || f.kind == FENCE_GATE {
+        if by_hand(f.kind) {
             i += 1;
             continue;
         }
@@ -140,8 +164,27 @@ const RAIL_EXTRA: usize = RAIL_STATES as usize - 1;
 pub const GATE_EXT_FIRST: u8 = (RAIL_EXT_FIRST as usize + RAIL_EXTRA) as u8;
 const GATE_OFF: usize = (GATE_EXT_FIRST as usize) - (EXT0 as usize);
 const GATE_EXTRA: usize = GATE_STATES as usize - 1;
-/// Number of ext ids in use (128..=216, 233..=238 and 239..=245).
-pub const EXT_USED: usize = EXT_BASE_USED + DOOR_HINGE_EXTRA + RAIL_EXTRA + GATE_EXTRA;
+/// Repeater states 1..15 are cells 217..=231: the ids the tool items use. A
+/// tool is never a cell and a repeater cell is never an item (its item is the
+/// kind), so the two share them; code that takes either has to ask
+/// `inventory::is_tool_item` before `kind_of`.
+pub const REPEATER_EXT_FIRST: u8 = 217;
+const REPEATER_EXTRA: usize = REPEATER_STATES as usize - 1;
+/// Button states 1..3. The last tool id, and two of the ids past the gates
+/// that no recipe output code (247..=253 and 255, main.rs) uses.
+const BUTTON_EXT: [u8; 3] = [232, 246, 254];
+/// Number of ext ids in use.
+pub const EXT_USED: usize = EXT_BASE_USED
+    + DOOR_HINGE_EXTRA
+    + RAIL_EXTRA
+    + GATE_EXTRA
+    + REPEATER_EXTRA
+    + BUTTON_EXT.len();
+const _: () = assert!(
+    REPEATER_EXT_FIRST as usize == EXT0 as usize + EXT_BASE_USED + DOOR_HINGE_EXTRA
+        && REPEATER_EXT_FIRST as usize + REPEATER_EXTRA == BUTTON_EXT[0] as usize
+        && BUTTON_EXT[1] as usize == GATE_EXT_FIRST as usize + GATE_EXTRA
+);
 const _: () = assert!(RAIL_OFF + RAIL_EXTRA <= 128);
 const _: () = assert!(GATE_OFF + GATE_EXTRA <= 128);
 const _: () = assert!(
@@ -170,7 +213,7 @@ const fn build() -> Tables {
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
-        if f.kind == RAIL || f.kind == FENCE_GATE {
+        if by_hand(f.kind) {
             i += 1;
             continue;
         }
@@ -216,23 +259,34 @@ const fn build() -> Tables {
         }
         i += 1;
     }
-    // Gates follow the rails (239..=245).
+    // Gates follow the rails (239..=245); repeaters fill the tool items' ids.
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
-        if f.kind == FENCE_GATE {
+        if f.kind == FENCE_GATE || f.kind == REPEATER {
+            let first = if f.kind == REPEATER {
+                REPEATER_EXT_FIRST
+            } else {
+                GATE_EXT_FIRST
+            };
             t.fam_of[f.kind as usize] = i as u8;
-            t.first[i] = GATE_EXT_FIRST;
+            t.first[i] = first;
             let mut s = 1;
             while s < f.states {
-                let id = GATE_EXT_FIRST as usize + s as usize - 1;
+                let id = first as usize + s as usize - 1;
                 t.kind[id - EXT0 as usize] = f.kind;
                 t.state[id - EXT0 as usize] = s as u8;
                 s += 1;
             }
-            break;
         }
         i += 1;
+    }
+    // Buttons take what is left, one id at a time (`make` knows the list).
+    let mut s = 0;
+    while s < BUTTON_EXT.len() {
+        t.kind[(BUTTON_EXT[s] - EXT0) as usize] = BUTTON;
+        t.state[(BUTTON_EXT[s] - EXT0) as usize] = s as u8 + 1;
+        s += 1;
     }
     t
 }
@@ -295,6 +349,13 @@ pub fn make(kind: u8, state: u8) -> u8 {
             kind
         };
     }
+    if kind == BUTTON {
+        return if state < BUTTON_STATES {
+            BUTTON_EXT[state as usize - 1]
+        } else {
+            kind
+        };
+    }
     let f = FAM_OF[kind as usize];
     if f == NONE || state >= FAMILIES[f as usize].states {
         return kind;
@@ -305,13 +366,7 @@ pub fn make(kind: u8, state: u8) -> u8 {
 /// True when `b` is a cell this palette can hold (not an unassigned ext id).
 #[inline]
 pub fn valid(b: u8) -> bool {
-    if b < EXT0 {
-        return true;
-    }
-    let i = (b - EXT0) as usize;
-    i < EXT_BASE_USED + DOOR_HINGE_EXTRA
-        || (i >= RAIL_OFF && i < RAIL_OFF + RAIL_EXTRA)
-        || (i >= GATE_OFF && i < GATE_OFF + GATE_EXTRA)
+    b < EXT0 || KIND[(b - EXT0) as usize] != 0
 }
 
 /// Same kind, other state.
@@ -320,13 +375,21 @@ pub fn with_state(b: u8, state: u8) -> u8 {
     make(kind_of(b), state)
 }
 
-/// What a saved or legacy cell becomes now: ids this palette does not hold turn
-/// to AIR, and the one-block open door of the older saves (id 47) becomes the
-/// lower half of an open door. Saves from before the palette have no ext ids.
-pub fn migrate(b: u8) -> u8 {
-    if b == 47 {
+/// What a cell of a save older than VOXS v30 becomes now: id 47 was the
+/// one-block open door of the oldest saves and turns into the lower half of an
+/// open door, and the ids v30 gave to repeaters and buttons meant nothing.
+pub fn migrate_pre30(b: u8) -> u8 {
+    if b == BUTTON {
         return door(false, 0, true);
     }
+    if matches!(kind_of(b), BUTTON | REPEATER) {
+        return 0;
+    }
+    migrate(b)
+}
+
+/// What a saved cell becomes now: ids this palette does not hold turn to AIR.
+pub fn migrate(b: u8) -> u8 {
     if valid(b) {
         b
     } else {
@@ -515,7 +578,30 @@ pub fn piston_extended(b: u8) -> bool {
     kind_of(b) == PISTON && state_of(b) >= 6
 }
 
-// ---- Wall-mounted things: torches, levers, ladders.
+// ---- Repeaters: the signal goes in at the back and out at the front.
+
+/// `delay` is 1..4 redstone ticks.
+#[inline]
+pub fn repeater(facing: u8, delay: u8) -> u8 {
+    make(REPEATER, (facing & 3) | (delay.wrapping_sub(1) & 3) << 2)
+}
+/// The way the signal leaves.
+#[inline]
+pub fn repeater_facing(b: u8) -> u8 {
+    state_of(b) & 3
+}
+#[inline]
+pub fn repeater_delay(b: u8) -> u8 {
+    (state_of(b) >> 2) + 1
+}
+
+// ---- Wall-mounted things: torches, levers, buttons, ladders.
+
+/// A button on the wall behind it, facing out.
+#[inline]
+pub fn button(facing: u8) -> u8 {
+    make(BUTTON, facing & 3)
+}
 
 /// Mount 0 floor, 1..4 wall with the object facing 0..3 (away from the wall).
 #[inline]
@@ -523,6 +609,7 @@ pub fn mount_of(b: u8) -> u8 {
     match kind_of(b) {
         TORCH | RSTORCH => state_of(b),
         LEVER => state_of(b) % 5,
+        BUTTON => 1 + state_of(b),
         _ => 0,
     }
 }
@@ -575,10 +662,19 @@ mod tests {
         assert_eq!(GATE_EXT_FIRST, 239);
         assert!(valid(GATE_EXT_FIRST));
         assert!(valid(GATE_EXT_FIRST + GATE_STATES - 2));
-        assert!(!valid(GATE_EXT_FIRST + GATE_STATES - 1));
-        assert!(!valid(217));
-        assert!(!valid(232));
-        assert_eq!(kind_of(255), 0);
+        // Repeaters and buttons fill the tool items' ids to the last one, and
+        // the recipe output codes stay out of the palette.
+        for b in 217..=231 {
+            assert_eq!(kind_of(b), REPEATER);
+        }
+        for b in [232, 246, 254] {
+            assert_eq!(kind_of(b), BUTTON);
+        }
+        for b in (247..=253).chain([255]) {
+            assert!(!valid(b));
+            assert_eq!(kind_of(b), 0);
+        }
+        assert_eq!(seen.iter().filter(|s| **s).count(), EXT_USED);
     }
 
     #[test]
@@ -706,11 +802,34 @@ mod tests {
     }
 
     #[test]
-    fn legacy_open_door_becomes_a_lower_open_door() {
-        let b = migrate(47);
+    fn only_saves_before_v30_hold_the_legacy_open_door() {
+        let b = migrate_pre30(47);
         assert!(is_door(b) && door_open(b) && !door_upper(b));
-        assert_eq!(migrate(EXT0 + EXT_USED as u8), 0);
-        assert_eq!(migrate(20), 20);
+        assert_eq!(migrate_pre30(20), 20);
+        assert_eq!(migrate_pre30(gate(true, 3)), gate(true, 3));
+        // An id that meant nothing then does not turn into a block now.
+        assert_eq!(migrate_pre30(REPEATER), 0);
+        assert_eq!(migrate_pre30(217), 0);
+        assert_eq!(migrate_pre30(246), 0);
+        assert_eq!(migrate_pre30(255), 0);
+        assert_eq!(migrate(47), button(0));
+        assert_eq!(migrate(217), repeater(1, 1));
+        assert_eq!(migrate(255), 0);
+    }
+
+    #[test]
+    fn repeater_and_button_fields_pack() {
+        for f in 0..4 {
+            for d in 1..=4 {
+                let b = repeater(f, d);
+                assert_eq!(kind_of(b), REPEATER);
+                assert_eq!((repeater_facing(b), repeater_delay(b)), (f, d));
+            }
+            let b = button(f);
+            assert_eq!((kind_of(b), mount_of(b)), (BUTTON, 1 + f));
+        }
+        assert_eq!(repeater(0, 1), REPEATER);
+        assert_eq!(button(0), BUTTON);
     }
 
     #[test]
