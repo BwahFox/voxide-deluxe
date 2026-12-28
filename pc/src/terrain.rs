@@ -924,6 +924,131 @@ fn carve_caves(
     }
 }
 
+// --- 1.18-style chambers ---
+//
+// Alpha's wanders give tunnels; 1.18 adds the *rooms*, the wide open caverns a
+// tunnel opens into. The PS1 generator and this port carve exactly the same
+// rooms from the same hashes (game/src/world.rs): one per coarse 2D lattice
+// cell, a jittered centre, an ellipsoid wider than it is tall. Neighbouring
+// cells overlap into one cavern system, the wanderers still cut tunnels through
+// them, and one cell in four is empty.
+//
+// The lattice is 32 blocks (two chunks). A column only needs its horizontal
+// distance to decide the vertical span, so the carve is column-major and cheap.
+// Rooms sit under the column's own surface and every carved column keeps three
+// blocks of its own ground, so a room can never open a hole to the sky. Only
+// the Alpha row carves them: Classic regenerates the 1.2 underground.
+const CHAMBER_CELL: i32 = 32;
+/// Largest horizontal radius a room can have; the per-chunk search widens by it.
+const CHAMBER_MAX_R: i32 = 13;
+
+/// The room in lattice cell (gx, gz): (wx, wy, wz, rx, ry), or None for the
+/// empty cell.
+fn chamber_at(seed_extra: i32, gx: i32, gz: i32) -> Option<(i32, i32, i32, i32, i32)> {
+    let seed = seedx(seed_extra) + 0x1CA7;
+    let h0 = hash2(gx, gz, seed);
+    if h0 < 64 {
+        return None; // one cell in four is solid rock
+    }
+    let jx = hash2(gx, gz, seed + 1) * (CHAMBER_CELL - 16) / 256 + 8;
+    let jz = hash2(gx, gz, seed + 2) * (CHAMBER_CELL - 16) / 256 + 8;
+    let rx = 8 + hash2(gx, gz, seed + 3) * 6 / 256; // 8..13
+    let ry = 4 + hash2(gx, gz, seed + 4) * 4 / 256; // 4..7
+    let wx = gx * CHAMBER_CELL + jx;
+    let wz = gz * CHAMBER_CELL + jz;
+    let top = height_at(seed_extra, wx, wz);
+    let hi = (top - 3 - ry).max(12 + ry);
+    let y = 12 + hash2(gx, gz, seed + 5) * (hi - 12).max(1) / 256;
+    Some((wx, y, wz, rx, ry))
+}
+
+/// Carve one column of a room: the vertical span of the ellipsoid at this
+/// column, never above the column's own ground. Water is left standing.
+fn chamber_column(
+    blk: &mut [u8; CHUNK_VOL],
+    heights: &[i32; CHUNK_AREA],
+    lx: usize,
+    lz: usize,
+    dx: i32,
+    dz: i32,
+    cy: i32,
+    rx: i32,
+    ry: i32,
+) {
+    let d2 = dx * dx + dz * dz;
+    let rr = rx * rx;
+    if d2 >= rr {
+        return;
+    }
+    let vh = ry * isqrt_i32(rr - d2) / rx;
+    let top = heights[lz * CWU + lx];
+    let hi = (cy + vh).min(top - 3);
+    let mut y = cy - vh;
+    while y <= hi {
+        if y > 0 && y < CH {
+            let i = lidx(lx, y as usize, lz);
+            let b = blk[i];
+            if crate::is_water(b) {
+                return;
+            }
+            if b == STONE || b == DIRT || b == GRASS {
+                blk[i] = if y < LAVA_Y { LAVA } else { AIR };
+            }
+        }
+        y += 1;
+    }
+}
+
+/// Carve the chunk's rooms, after its tunnels and before its ores.
+fn carve_chambers(
+    blk: &mut [u8; CHUNK_VOL],
+    heights: &[i32; CHUNK_AREA],
+    seed_extra: i32,
+    cx: i32,
+    cz: i32,
+) {
+    let (x0, z0) = (cx * CW, cz * CW);
+    let gx0 = floor_div(x0 - CHAMBER_MAX_R, CHAMBER_CELL);
+    let gx1 = floor_div(x0 + CW - 1 + CHAMBER_MAX_R, CHAMBER_CELL);
+    let gz0 = floor_div(z0 - CHAMBER_MAX_R, CHAMBER_CELL);
+    let gz1 = floor_div(z0 + CW - 1 + CHAMBER_MAX_R, CHAMBER_CELL);
+    let mut gz = gz0;
+    while gz <= gz1 {
+        let mut gx = gx0;
+        while gx <= gx1 {
+            if let Some((ccx, ccy, ccz, rx, ry)) = chamber_at(seed_extra, gx, gz) {
+                let wx0 = (ccx - rx).max(x0);
+                let wx1 = (ccx + rx).min(x0 + CW - 1);
+                let wz0 = (ccz - rx).max(z0);
+                let wz1 = (ccz + rx).min(z0 + CW - 1);
+                if wx0 <= wx1 && wz0 <= wz1 {
+                    let mut wz = wz0;
+                    while wz <= wz1 {
+                        let mut wx = wx0;
+                        while wx <= wx1 {
+                            chamber_column(
+                                blk,
+                                heights,
+                                (wx - x0) as usize,
+                                (wz - z0) as usize,
+                                wx - ccx,
+                                wz - ccz,
+                                ccy,
+                                rx,
+                                ry,
+                            );
+                            wx += 1;
+                        }
+                        wz += 1;
+                    }
+                }
+            }
+            gx += 1;
+        }
+        gz += 1;
+    }
+}
+
 fn gen_column(
     blk: &mut [u8; CHUNK_VOL],
     seed_extra: i32,
@@ -1273,6 +1398,12 @@ pub fn gen_chunk(
         gen_column(&mut blk, seed_extra, lx, lz, wx, wz, h, bm);
     }
     carve_caves(&mut blk, &heights, seed_extra, cx, cz);
+    // Rooms are overworld terrain: a Sky Islands world is thin floating
+    // columns, and a room there would hollow the island rather than sit in
+    // stone.
+    if crate::mode::alpha() && !crate::mode::sky() {
+        carve_chambers(&mut blk, &heights, seed_extra, cx, cz);
+    }
     scatter_ores(&mut blk, seed_extra, cx, cz, &heights);
     for col in 0..CHUNK_AREA {
         let lx = col % CWU;
@@ -1343,6 +1474,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn chambers_open_rooms_and_keep_the_sky_out() {
+        let _g = LOCK.lock().unwrap();
+        crate::mode::reset();
+        crate::mode::set_alpha(true);
+        set_shape(8);
+        let mut get = |_: i32, _: i32, _: i32| AIR;
+        let mut room = false;
+        let mut carves = 0usize;
+        // A 3x3-chunk lattice cell holds at most one room, so scan 4x4 chunks
+        // and look for an 8x8 all-air patch on one level. A wander is 2..5
+        // blocks across and a vertical cross-section at most 4 tall, so a
+        // level patch this wide is a room, not a tunnel.
+        for cz in 0..4 {
+            for cx in 0..4 {
+                let blk = gen_chunk(0, 0, cx, cz, &mut get);
+                let (ox, oz) = (cx * 16, cz * 16);
+                for lz in 0..CWU as i32 {
+                    for lx in 0..CWU as i32 {
+                        let top = height_at(0, ox + lx, oz + lz);
+                        for y in 12..(top - 3).max(12) {
+                            if blk[lidx(lx as usize, y as usize, lz as usize)] == AIR {
+                                carves += 1;
+                            }
+                        }
+                    }
+                }
+                for y in 12..96 {
+                    for lz in 0..8usize {
+                        for lx in 0..8usize {
+                            let mut all = true;
+                            for dz in 0..8usize {
+                                for dx in 0..8usize {
+                                    if blk[lidx(lx + dx, y, lz + dz)] != AIR {
+                                        all = false;
+                                    }
+                                }
+                            }
+                            room |= all;
+                        }
+                    }
+                }
+                // The per-column guard holds for rooms too: the two blocks
+                // under a column's surface are never opened, so no chamber
+                // reaches the sky.
+                for lz in 0..CWU as i32 {
+                    for lx in 0..CWU as i32 {
+                        let top = height_at(0, ox + lx, oz + lz);
+                        let y = (top - 2).max(1) as usize;
+                        assert_ne!(
+                            blk[lidx(lx as usize, y, lz as usize)],
+                            AIR,
+                            "chamber opened column {},{} top {top}",
+                            ox + lx,
+                            oz + lz
+                        );
+                    }
+                }
+            }
+        }
+        assert!(room, "no 8x8 room found in 4x4 chunks; carves={carves}");
+        assert!(carves > 2000, "only {carves} underground carves");
+        crate::mode::reset();
+        set_shape(0);
     }
 
     #[test]

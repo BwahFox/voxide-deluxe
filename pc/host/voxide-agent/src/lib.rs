@@ -48,6 +48,8 @@ pub struct Snapshot {
     pub craft_tier: u8,
     pub opt_page: u32,
     pub opt_cursor: u32,
+    /// TEMP: largest committed chunk mesh (faces) this session.
+    pub faces_peak: u32,
 }
 
 impl Snapshot {
@@ -90,6 +92,7 @@ impl Snapshot {
             craft_tier: 0,
             opt_page: 0,
             opt_cursor: 0,
+            faces_peak: 0,
         }
     }
 }

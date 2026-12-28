@@ -8391,6 +8391,7 @@ fn agent_publish_frame(player: &Player, frame: u32, day: u32, menu: u8, menu_sel
     let (col, tier) = craft::agent_state();
     s.craft_col = col;
     s.craft_tier = tier;
+    s.faces_peak = world::faces_peak();
     let (op, oc) = menus::agent_state();
     s.opt_page = op;
     s.opt_cursor = oc;
