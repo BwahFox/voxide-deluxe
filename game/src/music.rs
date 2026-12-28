@@ -263,6 +263,9 @@ pub fn volume_pct() -> i32 {
 }
 
 /// Root names of the CD demo files, scanned once at boot.
+/// Root `DEMO<n>.VXD` names, in slot order. Slot 5 (Sky Citadel) was retired
+/// in 1.3 and has no file, so the boot scan simply does not find it; the
+/// attract pool is DEMO1..4 and DEMO6..8.
 const CD_DEMO_NAMES: [&str; 8] = [
     "DEMO1.VXD",
     "DEMO2.VXD",
