@@ -419,7 +419,7 @@ fn header_of(line: &str) -> String {
 fn last_tick(lines: &[impl AsRef<str>]) -> String {
     lines
         .last()
-        .and_then(|l| l.as_ref().split_whitespace().nth(2))
+        .and_then(|l| l.as_ref().split_whitespace().nth(1))
         .unwrap_or("?")
         .to_string()
 }
@@ -429,12 +429,12 @@ fn last_tick(lines: &[impl AsRef<str>]) -> String {
 fn describe(want: &str, got: &str) -> (String, String) {
     let w: Vec<&str> = want.split_whitespace().collect();
     let g: Vec<&str> = got.split_whitespace().collect();
-    let tick = w.get(2).copied().unwrap_or("?");
+    let tick = w.get(1).copied().unwrap_or("?");
     let mut moved = Vec::new();
     for (i, label) in [
-        (3, "player/inventory"),
-        (4, "world/queues"),
-        (5, "mobs/entities"),
+        (2, "player/inventory"),
+        (3, "world/queues"),
+        (4, "mobs/entities"),
     ] {
         if let (Some(a), Some(b)) = (w.get(i), g.get(i)) {
             if a != b {
@@ -448,4 +448,41 @@ fn describe(want: &str, got: &str) -> (String, String) {
         format!("{} changed", moved.join(", "))
     };
     (tick.to_string(), groups)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Record lines carry the take name first, so the tick is field 1 and the
+    // three hashes are fields 2..4. Getting this wrong reported a world
+    // divergence as "player/inventory changed" and printed the player hash as
+    // the tick.
+    #[test]
+    fn describe_names_the_group_that_moved() {
+        let tape = "DEMO6.VXD 60 e6e4a226 1f1cbcfe f80a2fbe";
+        let world = "DEMO6.VXD 60 e6e4a226 9f37fd57 f80a2fbe";
+        assert_eq!(
+            describe(tape, world),
+            ("60".to_string(), "world/queues changed".to_string())
+        );
+        let player = "DEMO6.VXD 60 e6e4a226 1f1cbcfe 00000000";
+        assert_eq!(
+            describe(tape, player),
+            ("60".to_string(), "mobs/entities changed".to_string())
+        );
+        assert_eq!(
+            describe(tape, tape),
+            ("60".to_string(), "line shape differs".to_string())
+        );
+    }
+
+    #[test]
+    fn last_tick_reads_the_tick_field() {
+        let lines = [
+            "DEMO6.VXD 60 e6e4a226 1f1cbcfe f80a2fbe",
+            "DEMO6.VXD 120 1b60cde7 38f200bf dc6a3672",
+        ];
+        assert_eq!(last_tick(&lines), "120");
+    }
 }
