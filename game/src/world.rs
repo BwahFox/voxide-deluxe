@@ -793,6 +793,7 @@ fn clear_light() {
             LIGHT_ANY = false;
         }
         MESH_NTORCH = 0;
+        MESH_LIGHT_STALE = false;
     }
 }
 
@@ -903,6 +904,16 @@ fn light_step(k: usize, reflow: Reflow) -> bool {
                 // False when the torch is not there (the entry is dropped): nothing to light.
                 return !torchlight::reflow(i, LIGHT_ORIGIN);
             }
+            // Not worked out yet, and this mesh will not wait for it. Mesh with the
+            // light we already have for the torch rather than with none: skipping it
+            // is what turned a block break in a torch-lit room into a dark chunk
+            // until the reflow's remesh landed -- or, when the reflow found the same
+            // flood as before, until a reload. A fresh entry carries no light yet,
+            // so this is only ever an improvement.
+            if torchlight::apply(maps, i, cx, cz) {
+                LIGHT_ANY = true;
+            }
+            MESH_LIGHT_STALE = true;
             return true;
         }
         #[cfg(feature = "torch-lab")]
@@ -1097,6 +1108,12 @@ static mut MESH_COMMIT_I: usize = 0;
 static mut MESH_LIGHT_SOURCES: [(usize, usize, usize); MAX_SOURCES] = [(0, 0, 0); MAX_SOURCES];
 static mut MESH_NLIGHT: usize = 0;
 static mut MESH_LIGHT_I: usize = 0;
+/// A torch whose flood was owed when this mesh was lit, so the mesh carries that
+/// torch's PREVIOUS flood. The chunk must be meshed again once the reflow lands:
+/// the reflow only re-meshes the chunks it reaches when the flood came out
+/// different, and "different" is not guaranteed (a conservative mark can find the
+/// same light again), which left the mesh dark until an unrelated rebuild.
+static mut MESH_LIGHT_STALE: bool = false;
 /// Non-torch emitters (lava, fire, lumistone) of each chunk's last mesh:
 /// packed local x(4) | y(7)<<4 | z(4)<<11. Kept so the close-range shell can
 /// take the same emitter light as the greedy mesh (including its 6-source cap
@@ -1425,6 +1442,13 @@ const CAVE_Y0: i32 = 5;
 /// Blocks of the mouth column's ground a wander may never eat into. Three is
 /// what `cave_disc` enforces while carving; six leaves the mouth itself buried.
 const CAVE_COVER: i32 = 6;
+/// 1.2's mouth band (`Y0..Y1`) and climb ceiling (`TOP`). Classic keeps these
+/// byte for byte, and so does the PC port's own copy of the generator: the caves
+/// under a world saved as Classic are part of the ground it was built on, and
+/// moving them moves the surface light over someone's base. Alpha replaces both
+/// with the mouth column's own ground (`CAVE_COVER` below it).
+const CAVE_Y1: i32 = 26;
+const CAVE_TOP: i32 = 40;
 /// Steps carved per gen tick, so a chunk's caves spread over frames.
 const CAVE_BATCH: i32 = 128;
 
@@ -1493,14 +1517,22 @@ fn cave_begin(cx: i32, cz: i32, i: i32) {
         len = 40 + h * 56 / 256;
         peak = 1;
     }
-    // The mouth column's own surface decides both where the mouth sits and how
-    // high the wander may climb, so a cave is born inside the hill it belongs
-    // to instead of in a fixed y band with the mountain above it solid.
-    let top = unsafe { GEN_H[lz as usize * CWU + lx as usize] } as i32;
-    let hi = (top - CAVE_COVER).max(CAVE_Y0 + 2);
+    // Alpha: the mouth column's own surface decides both where the mouth sits
+    // and how high the wander may climb, so a cave is born inside the hill it
+    // belongs to instead of in a fixed y band with the mountain above it solid.
+    // Classic keeps 1.2's fixed band and ceiling (above): a world saved as
+    // Classic must generate the caves it was saved with, or its ground -- and
+    // the light reaching through it -- moves under the player's build.
+    let (mouth_hi, hi) = if crate::mode::alpha() {
+        let top = unsafe { GEN_H[lz as usize * CWU + lx as usize] } as i32;
+        let hi = (top - CAVE_COVER).max(CAVE_Y0 + 2);
+        (hi, hi)
+    } else {
+        (CAVE_Y1, CAVE_TOP)
+    };
     unsafe {
         CAVE_LX = lx;
-        CAVE_LY = CAVE_Y0 + hy * (hi - CAVE_Y0) / 256;
+        CAVE_LY = CAVE_Y0 + hy * (mouth_hi - CAVE_Y0) / 256;
         CAVE_LZ = lz;
         CAVE_DIR = dir;
         CAVE_LEN = len;
@@ -6216,12 +6248,17 @@ fn mesh_edit_tick() {
         // moved (light changed below the edit, outside the rebuilt planes), or
         // (c) a light source changed (its radius spans many planes). The
         // partial gives instant feedback; the follow-up makes light exact.
-        CHUNKS[s].dirty = EDIT_PENDING_FULL || EDIT_SKY_CHANGED || EDIT_LIGHT_CHANGED;
+        // (d) a torch was still being reflooded: the partial carries that
+        // torch's previous light, and the reflow will not necessarily remesh
+        // this chunk itself.
+        CHUNKS[s].dirty =
+            EDIT_PENDING_FULL || EDIT_SKY_CHANGED || EDIT_LIGHT_CHANGED || MESH_LIGHT_STALE;
         EDIT_MESH_S = usize::MAX;
         EDIT_LIGHT_CHANGED = false;
         EDIT_PLANTS_CHANGED = false;
         EDIT_PENDING_FULL = false;
         EDIT_SKY_CHANGED = false;
+        MESH_LIGHT_STALE = false;
         // Chain the next queued edit; its plane copy reads the mesh this
         // commit just published.
         if EDIT_Q_LEN > 0 {
