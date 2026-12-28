@@ -24,6 +24,31 @@ VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wik
   store of five-byte world boxes fits 14 of the 15 card data blocks; the format
   refuses to save past it rather than truncate a build. See `LIMITS.md`.
 
+## 2026-12-28: a recorded demo frame is one loop pass (DEMO7)
+
+A 1.3 take recorded on DuckStation (`DEMO7`, the personal-world tour) desynced
+when played back, in DuckStation and on the console alike. Not hardware and not
+frame timing: a change of ours. The mine-demo fix below played a recorded frame
+that owed more than two sim ticks over several display frames
+(`PLAY_TICKS_MAX`). Every frame of a take is recorded as exactly one pass of
+the game loop, and the loop's per-frame state is what keeps a replay
+deterministic: `frame` (which seeds action, drop and particle rolls), the fixed
+demo `slack` budget (`DEMO_UNITS`), the deterministic streaming slice count,
+and `day += sim_n`. A spread frame ran each of those once per displayed frame
+instead of once per recorded frame, so from the first frame that owed more than
+two ticks the replay simulated a different world. DEMO7 has 1,766 such frames;
+its first is recorded frame 76, which owed 30 ticks. The same disc desyncs the
+same way in the emulator and on the console, which is what ruled out the host.
+
+The spread is gone: playback is one loop pass per recorded frame again, with
+the pre-1.3 catch-up path that skips rendering (but keeps the input, simulation,
+deterministic streaming budget and `frame += 1`) for frames behind the clock,
+so a 60 Hz take keeps its recorded duration on a slower console. A frame that
+owed many ticks holds or skips its picture for as long as it took. A take that
+must not hitch has to be recorded on a tree where the work is cheap -- the
+crater pass below -- not split at playback. DEMO8 is re-recorded; DEMO7's
+existing take replays correctly with its recorded hitches.
+
 ## 2026-12-27: the frozen mine demo (DEMO8)
 
 Manny: "im looking at the mine demo and its still frozen for a good while." No
@@ -34,14 +59,12 @@ rule changed. Two separate things were in the frame:
   recorded frames ran more than two ticks on the machine that recorded them
   (up to 30, half a second). Playback steps one recorded tick per VBlank, so a
   30-tick frame was thirty VBlanks showing the previous picture -- the demo
-  looked frozen, then jumped. A recorded frame that owes more than
-  `PLAY_TICKS_MAX` = 2 ticks is now played over several frames of at most two
-  ticks each (`play_pend` in `main.rs`), so the demo moves through the hitch.
-  The catch-up path that *skipped* rendering for late frames (`play_skip_render`)
-  is gone with it: it could not help a hitch and turned a heavy frame into no
-  picture at all. Spreading a frame must not age the jukebox table, so
-  `apply_audio_at` takes the recorded frame index (`play_rec_frame`) rather
-  than the playback frame.
+  looked frozen, then jumped. One loop pass per recorded frame is also what
+  makes a replay deterministic (see 2026-12-28 above), so this cannot be fixed
+  in playback: the take has to be recorded where its frames do not owe thirty
+  ticks, which is what the crater pass below is for. Splitting a recorded frame
+  over several passes was tried here and removed the next day; it replays a
+  different world.
 - **The crater log was still expensive enough to make those frames heavy.**
   What a crater costs is the edit store, not the blast: `record` shifts the
   stored tail once a cell, and the join that re-cuts a crater's holes into the
@@ -70,7 +93,7 @@ rule changed. Two separate things were in the frame:
   logged box, never a wrong world.
 
 Result on the demo, per guest frame (1,762 rows): median 0.83 M, 52 frames over
-1.6 M, 11 over 3 M, worst 6.01 M -- against 24.5 M before. The cost is 5,616 B
+1.6 M, 11 over 3 M, worst 6.01 M -- against 24.5 M before. The cost is 5,232 B
 of free RAM (see `docs/RAM.md`, and `PGO_RAM_FLOOR` moves with it), because all
 of it is code: `record_runs`, `runs_overlap_flags`, `merge_pending` and
 `record_plain` in `edits.rs`, plus the caller side in `world.rs`.
@@ -79,8 +102,10 @@ Confirmed on hardware, 2026-12-28 (attract mode, 60 fps capture card, the disc
 built at `06aa5c7`): the demo plays through with no held picture. The longest
 near-static stretch in a 96-second take is about 0.35 s, and it is a slow pan
 close to a wall rather than a repeated frame; the 0.5 s-plus holds the report
-was about do not occur. The demo's heaviest recorded frames do play as slight
-slow motion, which is the spreading working.
+was about do not occur. That disc's playback also carried the frame-spreading
+change, which desynced takes recorded before it (see 2026-12-28 above), so the
+cadence result stands but the playback code did not; the crater pass is what
+lets a fresh DEMO8 take play without hitching.
 
 ## 2026-12-27: the twenty-second stall in the explosion lab
 

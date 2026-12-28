@@ -32,7 +32,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism, quick move, furnace texture/UI) | 2,760 B (`psoxide-pgo ram`; 872 B boot-overlay headroom; cache/inline gates pass) |
 | 1.2.0 (128-tall world, 20,000-record edit store, VOXS v28 + v2 payload codec, title skybox, unified screens, card titles, sign/rail/cart art, cached hotbar/bars, frame-cost ports, wander caves, whole-card demos) | 47,272 B (`psoxide-pgo ram`; 45,384 B boot-overlay headroom; cache/inline gates pass) |
 | 1.3.0 work in progress (fence gates + joined fences, Alpha generator retune with Classic/Flat/Sky, shared encoder table set, DEMO7 retired) | 52,056 B (`psoxide-pgo ram`; cache/inline gates pass) |
-| 1.3.0 work in progress (mine demo playback spreading and the crater-log pass) | 46,440 B (`psoxide-pgo ram`; cache/inline gates pass) |
+| 1.3.0 work in progress (mine demo crater-log pass; one loop pass per recorded demo frame) | 46,824 B (`psoxide-pgo ram`; cache/inline gates pass) |
 
 1.2.0 spends draw distance and the world-quad/AO/UI pools on the 128-tall world
 and the 20,000-record edit store, keeping most of 1.1.3's plant density (128
@@ -46,9 +46,9 @@ that pay for it and the save-cap behaviour.
 `if mode::alpha()` bodies folded into the shared `gen_column`); one match-finder
 table set shared by the world save and the demo encoder gives 16,384 B back.
 Retiring DEMO7's pre-v25 inventory path returned 13,440 B and the mine demo's
-playback spreading and crater-log pass spent 5,616 B of it (nearly all code:
-`Edits::record_runs`, `runs_overlap_flags`, `merge_pending`, `record_plain`),
-leaving 46,440 B. `ARENA_PER_SLOT` 1150 -> 1000 is the next lever (9,000 B).
+crater-log pass spent 5,232 B of it (nearly all code: `Edits::record_runs`,
+`runs_overlap_flags`, `merge_pending`, `record_plain`), leaving 46,824 B.
+`ARENA_PER_SLOT` 1150 -> 1000 is the next lever (9,000 B).
 Code overlays are not a lever here — a four-generator overlay slot nets 10,752 B
 on paper and under 2 KB in practice, because Alpha and Classic are one function
 with a different const row — see `docs/RAM.md` for the measurement and for the

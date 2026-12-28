@@ -15,24 +15,33 @@
   needs the next bump. The stale structure-only exception that let a v24 demo
   snapshot validate went with it (`docs/SAVE-CONVERSION.md`).
 
-- **The mine demo no longer freezes.** DEMO8 ("Dwarven Deep Mine") looked
-  frozen for up to half a second at a time. Its recording carries 52 frames
-  that ran more than two sim ticks on the machine that recorded them (up to
-  thirty), and playback ran each as one step at one tick a VBlank, so the demo
-  held one picture and then jumped; a recorded frame that owes more than two
-  ticks is now played over several frames of at most two ticks each. The work
-  inside those frames is smaller too: a crater's holes are logged as boxes that
+- **Demo playback is one pass of the game loop per recorded frame again.**
+  1.3 briefly played a recorded frame that owed more than two sim ticks over
+  several frames, to move through the hitch that made DEMO8 look frozen. That
+  replayed a different world. The per-frame work that makes a demo
+  deterministic — the `frame` counter and the action/drop/particle rolls seeded
+  from it, the fixed demo `slack` budget, the deterministic streaming slice
+  count and `day += sim_n` — ran once per recorded frame when the take was
+  recorded, and a spread frame ran it once per displayed frame. DEMO7, a take
+  recorded on the 1.3 tree, desynced from its first heavy frame on both the
+  emulator and the console. A recorded frame is one loop pass again, and a
+  frame that owed many ticks holds its picture for as long as it took; the
+  catch-up path that skips rendering for frames behind the clock is back too,
+  so a 60 Hz take keeps its recorded duration on a slower console. Takes that
+  must not hitch are re-recorded on the cheaper tree instead of being split at
+  playback time.
+
+- **The mine demo's crater is cheaper to log.** DEMO8 ("Dwarven Deep Mine")
+  looked frozen for up to half a second at a time partly because the crater log
+  was landing in single frames. A crater's holes are now logged as boxes that
   span the columns that lost the same rows, the blast cube keeps only the cells
   the blast changed, the batch lands in the edit store in one shift, and the
   join that re-cuts it into the few boxes the crater always held runs one
   record a frame instead of inside the blast. Reconciling a chunk's saved edits
   with freshly generated terrain now only runs when the store is short of room,
   and then on one chunk in four. Worst frame of the demo 24.5 M -> 6.0 M cycles,
-  median 0.83 M, frames over 3 M 11 (`AUDIT.md`). Confirmed on hardware on a
-  60 fps capture: the demo plays through with no held picture (longest
-  near-static stretch 0.35 s, a slow pan), and its heaviest recorded frames show
-  as slight slow motion. Spends 5,616 B of free RAM (52,056 -> 46,440 B),
-  because it is nearly all code.
+  median 0.83 M, frames over 3 M 11 (`AUDIT.md`). Spends 5,232 B of free RAM
+  (52,056 -> 46,824 B), because it is nearly all code.
 
 - **16 KB of RAM back, without touching gameplay.** A world save and a demo take each carried their own 16 KiB match-finder table set for the same encoder, and the two never pack at the same time, so they now share one set that each pack resets (`save::PACK_TABLES`). Free RAM goes from 23,080 B to 39,464 B (`psoxide-pgo ram`), which is the room the rest of 1.3 spends. The same pass measured the alternative that was on the table — moving the terrain generators onto the disc as code overlays — and rejected it: an overlay still has to sit in RAM, so four generators in one slot would return `sum - largest` = 10,752 B on paper, and in fact under 2 KB, because Alpha and Classic are the same function with a different const row. `docs/RAM.md` records the numbers, what cannot be aliased (the generator and mesher scratch are both live every frame), and what is left to try.
 

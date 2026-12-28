@@ -13,12 +13,13 @@ free = 0x801F5F00 - __bss_end      # STACK_INIT - 32 KiB stack reserve
 ```
 
 `psoxide-pgo ram <map>` prints exactly that, and it is the number in
-`LIMITS.md`. At 1.3.0-dev (after the work below) it is **46,440 B**.
+`LIMITS.md`. At 1.3.0-dev (after the work below) it is **46,824 B**.
 
 ## The largest residents
 
-Sizes from `llvm-nm --print-size -C` on the shipping ELF (`1.3.0` working tree,
-`text 859,368 / data 96,552 / bss 995,969`).
+Sizes from `llvm-size -A` on the shipping ELF (`1.3.0` working tree,
+`text 874,304 / data 96,520 / bss 996,400`, the boot segments included in
+text).
 
 | Bytes | Symbol | Live when |
 | --- | --- | --- |
@@ -118,20 +119,16 @@ out mid-session anyway: the only swap point is the loading screen.
   gone, frames over 6 M cycles 23 -> 3, worst 170 M -> 38 M (the lab's own
   block writes, 81 M before). The `ram-stress` and PGO gates both still pass
   with 3,824 B over `PGO_RAM_FLOOR`.
-- **The mine demo's hitches spend a second 5,616 B (46,440 B free).** Two
-  things were still landing in one frame when DEMO8 ("Dwarven Deep Mine")
-  played back. Its recording carries 52 frames that ran more than two sim
-  ticks each (the machine that recorded them hitched), and playback ran each
-  of those as one step, so the demo showed one picture for up to half a second;
-  a recorded frame now plays over several frames of at most two ticks each
-  (`PLAY_TICKS_MAX`). The crater log itself is now exact (the blast cube holds
-  only the cells the blast changed, `blast::Cube::unset`), logs a z-spanning
-  box for columns that lost the same rows (`edits::Run::dz`), and lands in the
-  store in one shift while the join pass that re-cuts those boxes into the few
-  the crater always held runs one record a frame (`Edits::merge_pending`,
-  driven from `world::edit_merge_tick`). `Edits::sync_chunk`, which reconciles
-  a chunk's saved edits with fresh terrain, only runs when the store is short
-  of room and then on one chunk in four. The worst guest frame of the demo went
+- **The mine demo's crater log spends a second 5,232 B (46,824 B free).** The
+  work was landing in single frames when DEMO8 ("Dwarven Deep Mine") played
+  back. The crater log is now exact (the blast cube holds only the cells the
+  blast changed, `blast::Cube::unset`), logs a z-spanning box for columns that
+  lost the same rows (`edits::Run::dz`), and lands in the store in one shift
+  while the join pass that re-cuts those boxes into the few the crater always
+  held runs one record a frame (`Edits::merge_pending`, driven from
+  `world::edit_merge_tick`). `Edits::sync_chunk`, which reconciles a chunk's
+  saved edits with fresh terrain, only runs when the store is short of room and
+  then on one chunk in four. The worst guest frame of the demo went
   24.5 M -> 6.0 M cycles (median 0.83 M) and all of it is code: `.bss` grew 432 B
   (`BJ_RUNS` 128 runs with a `dz`, `BJ_OV`, the join cursor), the rest is
   `record_runs`/`runs_overlap_flags`/`merge_pending`/`record_plain` and their
