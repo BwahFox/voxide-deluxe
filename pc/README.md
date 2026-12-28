@@ -60,7 +60,7 @@ byte-compatible with the console:
 - Settings file: `BESLES-00000VOXSET1`, title `VoXide Settings`.
 - Payload: `VOXS` version 29 -- the same layout as v28 (128-tall chunks and
   the v28 packed edit section); v29 exists so a 1.2 build refuses a 1.3 card
-  instead of generating Classic terrain under it. Read window v25/v26/v28/v29
+  instead of generating V1 terrain under it. Read window v25/v26/v28/v29
   identical to PS1 (unreleased v27 is refused); older saves convert through
   `docs/SAVE-CONVERSION.md`.
 - Worlds are stored with the PS1 v2 codec (`psx_mc::Codec::V2`) when it shrinks
@@ -254,7 +254,7 @@ even without `--shot`.
 ## Implemented on PC
 
 Because the game code is shared, every PS1 feature is present on PC:
-world streaming/generation (V2/Classic/Flat/Sky Islands,
+world streaming/generation (V2/V1/Flat/Sky Islands,
 Overworld/Inferno/Void, the same seam-seeded cave wanderers and 1.3 cave
 chambers),
 block breaking/placing and shaped blocks, crafting/furnaces/chests/signs/

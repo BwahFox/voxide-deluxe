@@ -3,7 +3,7 @@
 //! Payload: `VOXS` + u16 version 29, then the player, 36 slot stacks + armor
 //! + off-hand, containers, packed world-box/line/ribbon edits, signs and the
 //! optional vehicle tail. v29 is the same layout as v28 (it exists so a 1.2
-//! build refuses a 1.3 card instead of generating Classic terrain under it),
+//! build refuses a 1.3 card instead of generating V1 terrain under it),
 //! so the reader takes v28, v26 and v25 -- v25 stays one release longer than
 //! the rolling window because the committed demo snapshots are still v25. v27
 //! was never released and rewrote the packed edit section, so it is refused

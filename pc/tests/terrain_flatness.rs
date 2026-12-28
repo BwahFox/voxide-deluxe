@@ -5,7 +5,7 @@
 //! share of 8x8 footprints within three blocks of level (can a house go here),
 //! and the water share. The 1.3 retune was picked on those numbers, so they are
 //! the regression test: the chosen row may not drop below ~75% flat footprints,
-//! no bench row may raise the 3+-block step share above 1%, and Classic (the
+//! no bench row may raise the 3+-block step share above 1%, and V1 (the
 //! shipped 1.2 generator) must keep the numbers it shipped with -- a world
 //! saved on 1.2 regenerates through that row, so a shared-code change that
 //! moves it silently rewrites every pre-1.3 world.
@@ -82,7 +82,7 @@ fn measure() -> Numbers {
     }
 }
 
-/// Every row of the bench, in `--shape` order: 0 Classic (1.2), 1 calm,
+/// Every row of the bench, in `--shape` order: 0 V1 (1.2), 1 calm,
 /// 2 middle, 3 open, 4 ranges, 5 grand, 6 alpine, 7 wild, 8 crags (shipped
 /// V2). The numbers are printed so a failing row is diagnosable.
 #[test]
@@ -127,28 +127,28 @@ fn flatness_floors_hold_across_the_shape_table() {
         alpha.mean
     );
 
-    // Classic is frozen: a pre-1.3 world must regenerate its own terrain. These
+    // V1 is frozen: a pre-1.3 world must regenerate its own terrain. These
     // are its shipped numbers (70.0% flat, 0.2% step 3+, 24.0% water, mean 35.8),
     // not a target.
     let classic = &rows[0];
     assert!(
         (68.0..=72.0).contains(&classic.flat_pct),
-        "Classic's flat share moved to {:.1}% (shipped 70.0%)",
+        "V1's flat share moved to {:.1}% (shipped 70.0%)",
         classic.flat_pct
     );
     assert!(
         classic.big_pct <= 0.5,
-        "Classic's 3+-block step share moved to {:.2}% (shipped 0.2%)",
+        "V1's 3+-block step share moved to {:.2}% (shipped 0.2%)",
         classic.big_pct
     );
     assert!(
         (22.0..=26.0).contains(&classic.water_pct),
-        "Classic's water share moved to {:.1}% (shipped 24.0%)",
+        "V1's water share moved to {:.1}% (shipped 24.0%)",
         classic.water_pct
     );
     assert!(
         (33.0..=39.0).contains(&classic.mean),
-        "Classic's mean height moved to {:.1} (shipped 35.8)",
+        "V1's mean height moved to {:.1} (shipped 35.8)",
         classic.mean
     );
 }

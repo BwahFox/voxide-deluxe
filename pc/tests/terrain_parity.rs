@@ -148,7 +148,7 @@ fn pc_spawn_column(seed: i32, wbx: i32, wbz: i32) -> (i32, i32) {
 /// One generator row, both builds: is the column the game spawns on the one the
 /// PC generator chooses, and is it a walkable plains column?
 fn check_row(dir: &std::path::Path, seeds: &[i32], alpha: bool) {
-    let row = if alpha { "V2" } else { "Classic" };
+    let row = if alpha { "V2" } else { "V1" };
     voxide_pc::mode::set_alpha(alpha);
     voxide_pc::terrain::set_shape(if alpha { 8 } else { 0 });
     for &seed in seeds {
@@ -171,7 +171,7 @@ fn check_row(dir: &std::path::Path, seeds: &[i32], alpha: bool) {
 
 /// The column the game spawns on for a seed is the one the PC generator
 /// chooses for the same seed, in both generator rows (V2, the 1.3 default,
-/// and Classic, the shipped 1.2 row) and in the Sky Islands world type.
+/// and V1, the shipped 1.2 row) and in the Sky Islands world type.
 #[test]
 fn spawn_column_agrees_with_the_ps1_generator() {
     let dir = temp_dir("spawn");

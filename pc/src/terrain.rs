@@ -937,7 +937,7 @@ fn carve_caves(
 // distance to decide the vertical span, so the carve is column-major and cheap.
 // Rooms sit under the column's own surface and every carved column keeps three
 // blocks of its own ground, so a room can never open a hole to the sky. Only
-// the V2 row carves them: Classic regenerates the 1.2 underground.
+// the V2 row carves them: V1 regenerates the 1.2 underground.
 const CHAMBER_CELL: i32 = 32;
 /// Largest horizontal radius a room can have; the per-chunk search widens by it.
 const CHAMBER_MAX_R: i32 = 13;
