@@ -56,27 +56,22 @@ The demo files on the disc each embed a starting snapshot and the recorded
 input; the snapshot is only ever read, never converted or re-saved.
 
 - DEMO1..DEMO6 and DEMO8 embed VOXS v25 snapshots, inside the v28 window.
-- **DEMO7 (Greenvale)** still embeds a **v24** snapshot. The game keeps a
-  narrow, demo-only exception for it (`save::demo_snapshot`): a v24 payload is
-  readable only while `legacy` is loading a demo, and its count-per-kind
-  inventory drives the recorded input exactly as it did on 0.9.x. A v24
-  *world* is still not read; convert it in an older build.
-- Demos recorded with much older pre-demo builds do not exist; a future format
-  drop beyond the two-version window will need its own conversion note here,
-  and DEMO7 would then need re-recording or retirement.
+- DEMO7 (Greenvale) was the last demo carrying a v24 snapshot and was
+  **retired in 1.3**, together with the demo-only reader and the pre-v25
+  inventory path it kept linked. Its slot now holds a fresh four-block take
+  recorded on the 1.3 tree (VOXS v28 snapshot, layout revision 1), so the
+  attract pool stays DEMO1..8. A v24 *world* is still not read; convert it in
+  an older build.
 - `demo-inspect assets/demos/DEMO*.VXD` prints each file's body codec and the
   VOXS version of its embedded snapshot, so this table can be re-checked
-  whenever the reader window changes.
-- DEMO7 was played end to end on the PS1 build (PSoXide emulator, disc demos
-  forced one at a time): Greenvale's wheat field, posts and DEMO HUD come up
-  and the recorded input runs, so the v24 exception covers CD playback and the
-  card-demo path (both go through `restore_snapshot`/`legacy`).
-- That exception is not free: it re-links the old count-per-kind inventory
-  input/draw code and `hand::decide`, **13,440 B** in all (free RAM 65,528 ->
-  52,088 B when it is switched off). The disc requirement for demos does not
-  help here: only data (`LAYOUT<n>.DAT`, the demo file) is read from disc, and
-  the build has no code-overlay loader. Keeping Greenvale playable is the
-  deliberate choice; `docs/MEGA-EDITS.md` and `docs/1.2-ROADMAP.md` record it.
+  whenever the reader window changes. Keep every committed demo's snapshot
+  inside the current two-version window (v26/v25 for v28) so `make pack` never
+  ships a file the game refuses.
+- The old exception was not free: it re-linked the count-per-kind inventory
+  input/draw code and `hand::decide`, **13,440 B** in all. Only data
+  (`LAYOUT<n>.DAT`, the demo file) is read from disc, and the build has no
+  code-overlay loader, so a demo that needs an older reader has to be
+  re-recorded, not replayed from the disc.
 
 ## The v27 converter (`save-convert`)
 

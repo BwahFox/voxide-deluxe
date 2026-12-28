@@ -13,12 +13,12 @@ free = 0x801F5F00 - __bss_end      # STACK_INIT - 32 KiB stack reserve
 ```
 
 `psoxide-pgo ram <map>` prints exactly that, and it is the number in
-`LIMITS.md`. At 1.3.0-dev (after the work below) it is **39,464 B**.
+`LIMITS.md`. At 1.3.0-dev (after the work below) it is **52,056 B**.
 
 ## The largest residents
 
 Sizes from `llvm-nm --print-size -C` on the shipping ELF (`1.3.0` working tree,
-`text 882,476 / data 96,520 / bss 995,584`).
+`text 845,792 / data 96,552 / bss 995,552`).
 
 | Bytes | Symbol | Live when |
 | --- | --- | --- |
@@ -104,28 +104,37 @@ out mid-session anyway: the only swap point is the loading screen.
   pack at the same time and every packing call resets the tables, so one set in
   `save::PACK_TABLES` serves both. `23,080 -> 39,464 B` free. Host tests,
   `make compile`, the link gates and a disc smoke boot all pass.
+- **DEMO7 retired (`legacy` + `hand` + the demo-only v24 reader, 13,440 B).**
+  Greenvale's snapshot was the last v24 payload, and the demo-only exception
+  kept the pre-v25 count-per-kind inventory screen, its input grammar and the
+  v24 loader linked. The old demo is replaced by a fresh four-block take on the
+  current format and the whole path is deleted. `39,464 -> 57,096 B` free.
+- **The explosion stall fix spends 5,040 B of that (52,056 B free).** Logging a
+  crater's holes in one pass needs a run buffer and a merge path in the edit
+  store (`Edits::record_runs`, `world::BJ_RUNS` 768 B, 5 KB in all with its
+  code), and replaying a chunk's edits onto `GEN_SCRATCH` before packing costs
+  a second copy of that loop (`world::replay_edits`). It buys the fix in
+  `AUDIT.md`: the six 2.5-to-5 s lab freezes and the 0.8 s stream hitch are
+  gone, frames over 6 M cycles 23 -> 3, worst 170 M -> 38 M (the lab's own
+  block writes, 81 M before). The `ram-stress` and PGO gates both still pass
+  with 3,824 B over `PGO_RAM_FLOOR`.
 
 ## If more RAM is needed, in order of value per risk
 
-1. **Retire DEMO7's embedded VOXS v24 snapshot (13,440 B of code).** The
-   pre-v25 inventory path (`legacy`, `hand::decide`, the old tabbed inventory)
-   is linked only because that demo's snapshot is v24. Re-recording the demo on
-   the current format brings the 13 KB back. This is the biggest safe win left;
-   `AGENTS.md` already describes the trade.
-2. **Mesh arena budget, `ARENA_PER_SLOT` 1150 -> 1000 (9,000 B).** −6,000 B of
+1. **Mesh arena budget, `ARENA_PER_SLOT` 1150 -> 1000 (9,000 B).** −6,000 B of
    `ARENA_F` and −3,000 B of `ARENA_S`. Cost: denser chunks compact and then
    truncate sooner; the `ram-stress` feature (slot 500 + invariant checks) is
    the harness for measuring how often.
-3. **`POOL_PLANE_BOUNDS` (13,040 B).** Two `u8` plane coordinates per entry
+2. **`POOL_PLANE_BOUNDS` (13,040 B).** Two `u8` plane coordinates per entry
    instead of a `u32` would halve it, at the cost of a packing change in
    `commit_mesh` and the cull loop. The per-plane rect is a pure culling
    accelerator; dropping it entirely restores per-face testing.
-4. **`save::JOB` staging (up to ~90 KB).** `psx_mc::CardJob` copies the payload
+3. **`save::JOB` staging (up to ~90 KB).** `psx_mc::CardJob` copies the payload
    into `Stage<N>` so it can step the write across frames from data the caller
    may not mutate. Writing from `BUF` in place needs a `psx-mc` API change,
    which means a commit on the pinned PSoXide fork (`voxide-opt`) and a
    `components.lock.json` bump — not a local edit to `.psoxide/`.
-5. **Overlays.** See above: under 2 KB net.
+4. **Overlays.** See above: under 2 KB net.
 
 ## How to measure
 

@@ -892,20 +892,25 @@ re-packs every committed demo and compares the body byte for byte.
 | DEMO6 | 18,038 | 3 | **13,790** | **2** |
 | DEMO7 | 25,654 | 4 | **16,686** | **3** |
 | DEMO8 | 10,139 | 2 | **6,597** | **1** |
-| **total** | **140,739** | **22** | **93,273** | **16** |
+| **total (1.2 pack)** | **140,739** | **22** | **93,273** | **16** |
 
 66 % of the original, and six of the eight drop a block. Where the bytes are
 matters: measured per section (`tools/voxide-tools/examples/demo_report.rs`),
-the event stream is already a delta codec and only loses 13 % (DEMO7 15,144 ->
-13,149), the world snapshot loses a third (DEMO7 2,176 -> 1,467), and the
-sim-tick RLE, which is long runs, loses the most (DEMO7 8,290 -> 1,637).
+the event stream is already a delta codec and only loses 13 % (the retired
+Greenvale DEMO7 15,144 -> 13,149), the world snapshot loses a third (DEMO7
+2,176 -> 1,467), and the sim-tick RLE, which is long runs, loses the most
+(DEMO7 8,290 -> 1,637).
+
+The 1.3 pack replaces the retired Greenvale demo with a new four-block take
+(`THEWORLD`): 48,534 -> 28,788 B, 6 -> 4 blocks. The seven shipped demos now
+total **163,619 -> 105,375 B (24 -> 17 blocks)**; seven of the eight in the
+table drop at least one block.
 
 A recorded demo on the card uses the same codec, so a card holds noticeably
-more of them: the eight CD demos together went from 22 blocks to 16, and seven
-of the eight now fit in the 14 data blocks a card has left after its settings
-file (every seven-demo set except the one that leaves DEMO8 out, which keeps
-all six two-block demos plus the three-block DEMO7 and needs 15). Before, only
-five fit.
+more of them: the eight 1.2 CD demos together went from 22 blocks to 16. With
+the 1.3 sizes, only the seven-demo set that leaves DEMO7 out fits the 14 data
+blocks a card has left after its settings file (all the two-block demos total
+13); before compression, only five fit.
 
 ### Proved on the console
 
@@ -981,6 +986,13 @@ forced to `false`: free RAM **65,528 -> 52,088 B**, boot-overlay headroom
 63,640 -> 50,200 B. The price is paid knowingly: it is what keeps the
 hand-recorded Greenvale demo playing, and 52 KB is still far above anything the
 1.1.x line shipped with. Retiring DEMO7 would reclaim the 13 KB.
+
+That is what 1.3 did: the Greenvale take is replaced by a fresh four-block
+recording on the current format, and `legacy.rs`, `hand.rs` and the demo-only
+v24 reader are deleted. On the 1.3 tree the removal measured **39,464 ->
+57,096 B** free, the larger win including the shared fastlz table set described
+in `docs/RAM.md`. The 1.3 explosion stall fix then spends 5,040 B of it
+(batching a crater's edits, `docs/RAM.md`), leaving **52,056 B**.
 
 The 1.2 title/menu pass (title skybox, live-sky backdrop, WORLDS/DEMOS restyle)
 settles 992 B under that. Folding in the upstream 0.4.6 correctness fixes (the

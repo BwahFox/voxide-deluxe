@@ -483,10 +483,6 @@ pub fn stock_creative() {
 #[inline(never)]
 #[optimize(size)]
 pub fn inventory_open(_selected: u8) {
-    if crate::legacy::active() {
-        crate::legacy::inventory_open(_selected);
-        return;
-    }
     unsafe {
         PAGE = 0;
         CAT_PAGE = 0;
@@ -906,9 +902,6 @@ fn sort_hotbar() {
 #[inline(never)]
 #[optimize(size)]
 pub fn inventory_input(pad: ButtonState, previous: ButtonState, player: &mut Player) -> bool {
-    if crate::legacy::active() {
-        return crate::legacy::inventory_input(pad, previous, player);
-    }
     #[cfg(not(target_arch = "mips"))]
     let (ui_left, ui_right, ui_wheel, ui_right_outside) = {
         let ui = crate::ui_mouse();
@@ -1466,10 +1459,6 @@ fn cursor_item_name(page: u8) -> &'static str {
 #[inline(never)]
 #[optimize(size)]
 pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
-    if crate::legacy::active() {
-        crate::legacy::draw_inventory(font, _player);
-        return;
-    }
     let creative = crate::mode::creative();
     let page = unsafe { PAGE };
     dim_screen();

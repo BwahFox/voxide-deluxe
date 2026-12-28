@@ -1,10 +1,10 @@
 # Demo system — recording and attract playback (PS1)
 
 Status: implemented in 0.9.0 and shipped in 0.9.1; the 1.0 attract pack
-refreshed DEMO1..6 and DEMO8 to VOXS v25/layout revision 1 (DEMO7 Greenvale
-remains the v24/layout 0 legacy recording). The format, guards, card writes,
-pruning, CD attract path and host builder below are live; no new large static
-buffer is used.
+refreshed DEMO1..6 and DEMO8 to VOXS v25/layout revision 1, and 1.3 replaced
+the retired Greenvale v24 DEMO7 with a fresh four-block take (layout revision
+1). The format, guards, card writes, pruning, CD attract path and host builder
+below are live; no new large static buffer is used.
 
 Implementation notes (0.9.0):
 
@@ -41,8 +41,9 @@ Implementation notes (0.9.0):
   tape; `--god`, `--hide-hud`, `--fly` set the starting cheat header flags);
   `assets/demos/DEMO1.VXD`..`DEMO8.VXD` are the committed CD attract demos, one
   recorded take per original example world (Castle Town, Metropolis, Grand
-  Cathedral, Sun Pyramid, Sky Citadel, Harbor Lighthouse, Greenvale Farm,
-  Dwarven Deep Mine), packaged by `make pack` with `--file`.
+  Cathedral, Sun Pyramid, Sky Citadel, Harbor Lighthouse, a personal survival
+  tour, Dwarven Deep Mine; DEMO7 is the 1.3 replacement for the retired
+  Greenvale take), packaged by `make pack` with `--file`.
   `tools/voxide-tools/src/bin/demo-convert.rs` converts v1 `.VXD` files or
   cards (`BESLES-00000VXDEMO*`) in place to v2.
 - `TITLE_DEMO`/`TITLE_ATTRACT`/`TITLE_NOTICE` drive the title demo request,
@@ -417,7 +418,7 @@ The input header checksum covers the final compact header + input + sim + audio
 Legacy v1 (40-byte header, four raw quantised stick axes, `sim_n` inline in
 the event stream, reserved bytes 37..39) is not read by the game; use
 `demo-convert` to rewrite existing `.VXD` files and every `VXDEMO` card file to
-v3 (it also re-packs an already-current file when the body codec shrinks it). The converter uses deadzone 60 for both sticks, the game defaults (v24 demo snapshots still replay through `legacy.rs` with the old count inventory and inventory-screen rules; v26 reads v25/v24 snapshots, so older v23 snapshots need a build that reads v23);
+v3 (it also re-packs an already-current file when the body codec shrinks it). The converter uses deadzone 60 for both sticks, the game defaults (v26 reads v25 snapshots, so older v23/v24 snapshots need a build that reads them);
 `--move-dz`/`--look-dz` override them for a recording made with other settings,
 and writes exact signed deadzone-scaled axes with `PROFILE_RAW_AXES` so the
 converted replay matches the v1 recording's integer gameplay input exactly.

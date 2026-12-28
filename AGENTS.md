@@ -325,12 +325,13 @@ logo and the PS1 boot intro are intentionally absent on PC.
 - Both demo recording and all demo playback (card, CD and title attract)
   require the game disc inserted; removing it ends playback with the reinsert
   warning. `assets/layouts/LAYOUT*.DAT` are normal non-licensed assets.
-- DEMO7 (Greenvale) still embeds a VOXS v24 snapshot. `save::demo_snapshot`
-  reads v24 only while a demo is loading, which keeps the pre-v25 inventory
-  path (`legacy`, `hand::decide`, the old tabbed inventory screen) linked:
-  **13,440 B** of code. Only data overlays come off the disc (LAYOUT<n>.DAT);
-  there is no code-overlay loader, so this cannot be moved to the disc. Leave
-  it alone unless DEMO7 is retired -- then the 13 KB comes back.
+- DEMO7 (Greenvale) was retired in 1.3. Its snapshot was the last VOXS v24
+  payload, and it kept the pre-v25 inventory path (`legacy`, `hand::decide`,
+  the old tabbed screen) linked: 13,440 B of code. The slot now holds a fresh
+  four-block take recorded on the 1.3 tree, so the attract pool is still
+  DEMO1..8 and `make pack` packages whatever `assets/demos/DEMO*.VXD` files
+  exist. Only data overlays come off the disc (LAYOUT<n>.DAT); there is no
+  code-overlay loader.
 
 ### Save-format changes
 

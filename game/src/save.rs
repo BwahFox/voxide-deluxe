@@ -42,12 +42,6 @@ const VERSION: u16 = 28;
 const fn readable(ver: u16) -> bool {
     matches!(ver, 25 | 26 | VERSION)
 }
-/// A pre-v25 demo snapshot. DEMO7 (Greenvale) still embeds a v24 snapshot, and
-/// its recorded input only plays back the same through `legacy`, so that one
-/// version is readable while a demo is loading. Card worlds are not.
-fn demo_snapshot(ver: u16) -> bool {
-    ver == 24 && crate::legacy::loading()
-}
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
 static mut CUR_NAME: [u8; NAME_BYTES] = *b"WORLD   "; 
@@ -799,20 +793,19 @@ const EMPTY_ENTRY: psx_mc::Entry = psx_mc::Entry {
     blocks: 0,
 };
 
-/// Where a supported layout version keeps its sections. v23 and v24 share
-/// the same packed header; v25 introduces the slot inventory/chest records
-/// and v26 keeps that layout with the sloped-rail palette states.
+/// Where a supported layout version keeps its sections. v25 introduced the
+/// slot inventory/chest records, v26 kept that layout with the sloped-rail
+/// palette states and v28 the 128-tall edit records; the section offsets are
+/// the same in every readable version.
 #[derive(Copy, Clone)]
 struct Layout {
     counts: usize,
     hdr: usize,
     /// Where x,y,z end in a container record (8 since v4).
     pos: usize,
-    /// v25/v26 real slot inventory and 27-slot chests.
-    slots: bool,
 }
 
-const fn layout(version: u16) -> Layout {
+const fn layout(_version: u16) -> Layout {
     let counts = OFF_EXTRA
         + 8     // extras
         + 8     // hunger
@@ -827,7 +820,6 @@ const fn layout(version: u16) -> Layout {
         counts,
         hdr: counts + 4,
         pos: 8,
-        slots: version >= 25,
     }
 }
 
@@ -889,25 +881,12 @@ fn kind(b: u8) -> u8 {
 }
 
 const CUR: Layout = layout(VERSION);
-/// x y z i16 (and, from version 4, dimension u8 + pad), then every kind's
-/// count as u16. Stored whole rather than sparse: it keeps the buffer bound
-/// simple, and 16 full chests still fit two blocks.
-const fn chest_rec(l: Layout) -> usize {
-    l.pos + BLOCK_KINDS * 2
-}
-const CHEST_BITS: usize = BLOCK_KINDS / 8;
-
 /// The length of the chest record at `at`, or None if the file ends inside it.
+/// A chest is its position (8 B since v4) then 27 stacks.
 #[inline(never)]
 #[optimize(size)]
 fn chest_len(buf: &[u8], at: usize, l: Layout) -> Option<usize> {
-    let len = if l.slots {
-        l.pos + CHEST_SLOTS_BYTES
-    } else {
-        let bits = buf.get(at + l.pos..at + l.pos + CHEST_BITS)?;
-        let held: u32 = bits.iter().map(|b| b.count_ones()).sum();
-        l.pos + CHEST_BITS + held as usize * 2
-    };
+    let len = l.pos + CHEST_SLOTS_BYTES;
     (at + len <= buf.len()).then_some(len)
 }
 /// Position as above, then input u8, output u8, input count, fuel, output
@@ -915,22 +894,12 @@ fn chest_len(buf: &[u8], at: usize, l: Layout) -> Option<usize> {
 const fn furn_rec(l: Layout) -> usize {
     l.pos + 10
 }
-// Slot chests are fixed 116-byte records (position + 27 stacks); the v24
-// compatibility window can still read a 16-chest packed save of up to 280 B
-// each. Budget the larger of the two so doubling MAX_CHESTS does not grow BUF
-// or the card-job queue while old saves still fit.
-const LEGACY_MAX_CHESTS: usize = 16;
-const SLOT_CHEST_BYTES: usize =
-    MAX_CHESTS * (CUR.pos + CHEST_SLOTS_BYTES);
-const LEGACY_CHEST_BYTES: usize =
-    LEGACY_MAX_CHESTS * (chest_rec(CUR) + CHEST_BITS);
+// Slot chests are fixed records (position + 27 stacks). Budgeting exactly
+// MAX_CHESTS of them keeps BUF and the card-job queue as small as the save
+// itself allows.
 const MAX_PAYLOAD: usize =
     CUR.hdr
-        + if SLOT_CHEST_BYTES > LEGACY_CHEST_BYTES {
-            SLOT_CHEST_BYTES
-        } else {
-            LEGACY_CHEST_BYTES
-        }
+        + MAX_CHESTS * (CUR.pos + CHEST_SLOTS_BYTES)
         + MAX_FURNACES * furn_rec(CUR)
         + crate::edits::CARD_MAX
         + crate::sign::SAVE_MAX;
@@ -2129,7 +2098,7 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
         return None;
     }
     let ver = get_u16(buf, 4);
-    if !readable(ver) && !demo_snapshot(ver) {
+    if !readable(ver) {
         return None;
     }
     let l = layout(ver);
@@ -2137,11 +2106,8 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
         return None;
     }
     unsafe { EDITS.held_back = 0 };
-    if !load_versioned(p, buf, l) {
+    if !load_v25(p, buf, l) {
         return None;
-    }
-    if ver < 25 {
-        crate::legacy::load_v24(buf);
     }
     crate::mob::set_dragon_slain(buf[7] & 1 != 0);
     let d = buf[6];
@@ -2189,13 +2155,9 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
         // the whole catalogue into the old per-kind count pool. The slot
         // inventory cannot hold every kind in 36 slots, and the frozen
         // LAYOUT<n>.DAT revision keeps the catalogue fixed anyway, so the flag
-        // is cleared on a normal load: worlds keep their migrated hotbar and
-        // storage stacks and fall back to the virtual creative catalogue. A
-        // legacy demo keeps it, because that pool is the state its recorded
-        // input was played against.
-        if !crate::legacy::loading() {
-            meta.flags &= !crate::mode::FLAG_CREATIVE_INV;
-        }
+        // is cleared on load: worlds keep their migrated hotbar and storage
+        // stacks and fall back to the virtual creative catalogue.
+        meta.flags &= !crate::mode::FLAG_CREATIVE_INV;
     }
     if len >= OFF_NAME + NAME_BYTES {
         let mut n = [b' '; NAME_BYTES];
@@ -2348,97 +2310,6 @@ fn load_v25(p: &mut Player, buf: &[u8], l: Layout) -> bool {
     true
 }
 
-#[inline(never)]
-#[optimize(size)] // card I/O dominates; keep the bytes
-fn load_versioned(p: &mut Player, buf: &[u8], l: Layout) -> bool {
-    if l.slots {
-        return load_v25(p, buf, l);
-    }
-    // Refuse a truncated or out-of-range file before changing any state.
-    if !check_contents(buf, l) {
-        return false;
-    }
-    p.x = get_i32(buf, 8);
-    p.y = get_i32(buf, 12);
-    p.z = get_i32(buf, 16);
-    p.yaw = get_u16(buf, 20);
-    p.health = get_i32(buf, 24);
-    p.food = get_i32(buf, 28).clamp(0, crate::MAX_FOOD);
-    p.efficiency = buf[33];
-    p.xp = get_i32(buf, 34);
-    p.sharpness = buf[OFF_EXTRA];
-    p.protection = buf[OFF_EXTRA + 1];
-    p.food_items = get_i32(buf, OFF_EXTRA + 4);
-    p.saturation = get_i32(buf, OFF_EXTRA + 8).clamp(0, p.food * 100);
-    p.exhaustion = get_i32(buf, OFF_EXTRA + 12).max(0);
-    let mut legacy = inventory::LegacyPlayer {
-        counts: [0; BLOCK_KINDS],
-        hotbar: [AIR; inventory::HOTBAR_SLOTS],
-        selected: (buf[OFF_HOTBAR_SEL] as usize % inventory::HOTBAR_SLOTS) as u8,
-        tool_tiers: [buf[22], buf[38], buf[39], buf[40]],
-        tool_dur: [0; 4],
-        worn: [AIR; inventory::ARMOR_SLOTS],
-        armor_dur: [0; inventory::ARMOR_SLOTS],
-        offhand: kind(buf[OFF_EQUIP + 4]),
-        item_dur: [0; 3],
-    };
-    let mut k = 0usize;
-    while k < 4 {
-        legacy.tool_dur[k] = get_u16(buf, OFF_EXTRA + 16 + k * 2);
-        legacy.armor_dur[k] = get_u16(buf, OFF_EXTRA + 24 + k * 2);
-        k += 1;
-    }
-    k = 0;
-    while k < 3 {
-        legacy.item_dur[k] = get_u16(buf, OFF_EXTRA + 32 + k * 2);
-        k += 1;
-    }
-    k = 0;
-    while k < inventory::HOTBAR_SLOTS {
-        legacy.hotbar[k] = kind(buf[OFF_HOTBAR + k]);
-        k += 1;
-    }
-    k = 0;
-    while k < BLOCK_KINDS {
-        legacy.counts[k] = get_u16(buf, OFF_INV + k * 2);
-        k += 1;
-    }
-    k = 0;
-    while k < 4 {
-        let w = buf[OFF_EQUIP + k];
-        legacy.worn[k] = match crate::armor_piece(w) {
-            Some((_, slot)) if slot == k => w,
-            _ => AIR,
-        };
-        if legacy.worn[k] == AIR || legacy.armor_dur[k] == 0 {
-            legacy.worn[k] = AIR;
-            legacy.armor_dur[k] = 0;
-        }
-        k += 1;
-    }
-    let (inv, _) = inventory::migrate_legacy(&legacy);
-    unsafe { STOCK = inv };
-    // Old spare armor durability (taken-off armor in counts): restore onto a
-    // matching inventory stack when present.
-    let mut si = 0usize;
-    while si < inventory::INV_SLOTS {
-        unsafe {
-            let st = STOCK.slots[si];
-            if let Some((tier, slot)) = crate::armor_piece(st.item) {
-                let idx = (st.item - crate::ARMOR0) as usize;
-                let sp = get_u16(buf, OFF_EQUIP + 8 + idx * 2);
-                if sp > 0 && sp < crate::ARMOR_DUR[tier][slot] {
-                    STOCK.slots[si].durability = sp;
-                }
-            }
-        }
-        si += 1;
-    }
-    p.selected = unsafe { STOCK.selected_stack().item };
-    read_contents(buf, l);
-    true
-}
-
 /// Are the chests, furnaces and edits of this payload whole and in range?
 #[inline(never)]
 #[optimize(size)]
@@ -2485,26 +2356,9 @@ fn read_contents(buf: &[u8], l: Layout) {
             CHEST_Y[i] = get_i16(buf, off + 2) as i32;
             CHEST_Z[i] = get_i16(buf, off + 4) as i32;
             CHEST_D[i] = buf[off + 6];
-            if l.slots {
-                let slots = inventory::read_chest_slots(&buf[off + l.pos..])
-                    .unwrap_or([ItemStack::EMPTY; CHEST_SLOTS]);
-                CHEST_INV[i] = slots;
-            } else {
-                let mut counts = [0u16; BLOCK_KINDS];
-                let mut held = off + l.pos + CHEST_BITS;
-                let mut k = 0;
-                while k < BLOCK_KINDS {
-                    counts[k] = if buf[off + l.pos + k / 8] & (1 << (k % 8)) != 0 {
-                        held += 2;
-                        get_u16(buf, held - 2)
-                    } else {
-                        0
-                    };
-                    k += 1;
-                }
-                let (slots, _) = inventory::migrate_legacy_chest(&counts);
-                CHEST_INV[i] = slots;
-            }
+            let slots = inventory::read_chest_slots(&buf[off + l.pos..])
+                .unwrap_or([ItemStack::EMPTY; CHEST_SLOTS]);
+            CHEST_INV[i] = slots;
         }
         // The whole list was measured before anything changed.
         off += chest_len(buf, off, l).unwrap_or(0);
