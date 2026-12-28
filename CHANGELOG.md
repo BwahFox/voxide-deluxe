@@ -2,12 +2,12 @@
 
 ## 1.3.0 | unreleased
 
-- **The underground has rooms now.** Under the Alpha cave tunnels, 1.3 carves
+- **The underground has rooms now.** Under the V2 cave tunnels, 1.3 carves
   open chambers: one room per two-chunk lattice cell, 8..13 blocks wide and
   4..7 tall, with neighbouring rooms overlapping into a cavern system the
   wanderers cut tunnels through. Rooms sit under the column's own surface
   (higher inside a mountain) and keep the same three-block roof guard as the
-  tunnels, so a room can never open a hole to the sky. Only Alpha worlds get
+  tunnels, so a room can never open a hole to the sky. Only V2 worlds get
   them: Classic still regenerates its 1.2 underground, and Sky Islands' thin
   columns are left alone. Measured mesh cost: the busiest chunk mesh was 1316
   faces on a long walk, against `MAX_FACES = 3000` (pre-chamber peak 1219).
@@ -43,7 +43,7 @@
   loading the wrong world. The reader still covers v28, v26 and v25 -- v25 stays
   one release longer than the two-format rule asks because DEMO1..6 and DEMO8
   embed v25 snapshots, and re-recording those on the 1.3 tree retires it. The
-  flags byte is frozen here too: bit 6 Alpha, bit 7 reserved, and a new option
+  flags byte is frozen here too: bit 6 V2, bit 7 reserved, and a new option
   needs the next bump. The stale structure-only exception that let a v24 demo
   snapshot validate went with it (`docs/SAVE-CONVERSION.md`).
 
@@ -75,7 +75,7 @@
   median 0.83 M, frames over 3 M 11 (`AUDIT.md`). Spends 5,232 B of free RAM
   (52,056 -> 46,824 B), because it is nearly all code.
 
-- **16 KB of RAM back, without touching gameplay.** A world save and a demo take each carried their own 16 KiB match-finder table set for the same encoder, and the two never pack at the same time, so they now share one set that each pack resets (`save::PACK_TABLES`). Free RAM goes from 23,080 B to 39,464 B (`psoxide-pgo ram`), which is the room the rest of 1.3 spends. The same pass measured the alternative that was on the table — moving the terrain generators onto the disc as code overlays — and rejected it: an overlay still has to sit in RAM, so four generators in one slot would return `sum - largest` = 10,752 B on paper, and in fact under 2 KB, because Alpha and Classic are the same function with a different const row. `docs/RAM.md` records the numbers, what cannot be aliased (the generator and mesher scratch are both live every frame), and what is left to try.
+- **16 KB of RAM back, without touching gameplay.** A world save and a demo take each carried their own 16 KiB match-finder table set for the same encoder, and the two never pack at the same time, so they now share one set that each pack resets (`save::PACK_TABLES`). Free RAM goes from 23,080 B to 39,464 B (`psoxide-pgo ram`), which is the room the rest of 1.3 spends. The same pass measured the alternative that was on the table — moving the terrain generators onto the disc as code overlays — and rejected it: an overlay still has to sit in RAM, so four generators in one slot would return `sum - largest` = 10,752 B on paper, and in fact under 2 KB, because V2 and Classic are the same function with a different const row. `docs/RAM.md` records the numbers, what cannot be aliased (the generator and mesher scratch are both live every frame), and what is left to try.
 
 - **DEMO7 retired; the pre-v25 inventory path is gone.** Greenvale's attract demo still embedded a VOXS v24 snapshot, which kept the 0.9.x count-per-kind inventory screen, its input grammar (`hand`) and the demo-only v24 loader linked — 13,440 B of code. The old demo is replaced by a fresh four-block take recorded on the 1.3 tree (layout revision 1, VOXS v28), and `legacy.rs`, `hand.rs`, the old tabbed inventory screen and the v24 demo exception are deleted. Card worlds keep the documented v25/v26 conversion window; a v24 *world* still needs an older build. Free RAM goes from 39,464 B to 57,096 B, and the stall fix below spends 5,040 B of that, leaving 52,056 B.
 
@@ -95,8 +95,8 @@
 so keep 1.3 worlds on 1.3 until VOXS v29 (above) makes such a build refuse the
 card. Fences now draw their two rails toward every fence or gate beside them instead of standing as lone posts, so a fence line reads as one continuous fence -- including across a chunk border, because the neighbour mask is read at draw time rather than stored. The gate and the joined fence need up to nine boxes, which draw from a dedicated array; the general shape array and its collision stack stay at five. The creative catalogue and crafting list gain a frozen layout revision 2 (`LAYOUT2.DAT`), leaving revisions 0 and 1 byte-identical for old demos.
 
-- **A new default world, and 1.2 kept as Classic.** The overworld generator is retuned: longer-wavelength landforms, a detail and a fine octave, broad massifs with a wobbling crest, and flat-topped stone buttes. `CREATE NEW WORLD` offers `ALPHA / CLASSIC / FLAT / SKY ISLANDS` with Alpha first, and the choice is recorded with the world as one mode-flag bit -- every card written before 1.3 has it clear, so old worlds load as Classic and keep generating exactly the terrain they were saved with. Classic is the same code path with the retune's knobs zeroed, not a second generator: no extra code and no disc overlay.
-- **Terrain tops out at 100 blocks.** Classic keeps 1.2's 124. The Alpha massifs that used to run higher now end in table-top summits, which is as much as a 20-block draw distance can present; snow on Alpha comes from the cold regions instead of from altitude, because every Alpha butte tops out at the ceiling and a white butte is a lie.
+- **A new default world, and 1.2 kept as Classic.** The overworld generator is retuned: longer-wavelength landforms, a detail and a fine octave, broad massifs with a wobbling crest, and flat-topped stone buttes. `CREATE NEW WORLD` offers `V2 / CLASSIC / FLAT / SKY ISLANDS` with V2 first, and the choice is recorded with the world as one mode-flag bit -- every card written before 1.3 has it clear, so old worlds load as Classic and keep generating exactly the terrain they were saved with. Classic is the same code path with the retune's knobs zeroed, not a second generator: no extra code and no disc overlay.
+- **Terrain tops out at 100 blocks.** Classic keeps 1.2's 124. The V2 massifs that used to run higher now end in table-top summits, which is as much as a 20-block draw distance can present; snow on V2 comes from the cold regions instead of from altitude, because every V2 butte tops out at the ceiling and a white butte is a lie.
 - **Grass runs up the hills.** Rock starts at `SEA + 46` (was `SEA + 34`): at 34 whole 70-block hillsides came out bare stone, which read as rubble rather than as a mountain. Stone is for the tops and the butte faces now.
 - **No more one-column fins along the coast.** The ridge and butte terms fade in over ten blocks of coastline spline instead of switching on at `base >= SEA`. A per-column gate on a smooth field gave the column inside the line the whole ridge (up to 90 blocks) and its neighbour none.
 - **Caves can reach inside mountains.** A wander is seeded through the column it is born in: the mouth's own surface less six blocks sets where the mouth sits and how high that wander may climb. A plain keeps caves at 5..27; a 90-block mountain gets them through its own stone. The carve still keeps three blocks of cover, so a cave never opens a hole to the sky. Classic worlds keep 1.2's 5..26 mouths and y 40 ceiling exactly, so the caves under a world saved as Classic -- and the light reaching through them -- do not move.

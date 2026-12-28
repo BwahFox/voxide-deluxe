@@ -35,10 +35,13 @@ pub struct WorldCreate {
 const MODES: [(u8, &str); 2] = [(0, "ENDLESS"), (1, "128 X 128")];
 const GAME_MODES: [&str; 2] = ["SURVIVAL", "CREATIVE"];
 const DIFFICULTIES: [&str; 2] = ["NORMAL", "PEACEFUL"];
-/// 1.3's terrain rows: ALPHA is the retuned generator and the default for new
+/// 1.3's terrain rows: V2 is the retuned generator and the default for new
 /// worlds; CLASSIC is 1.2's, kept so old cards load the terrain they were
-/// saved with (and anyone can still pick it).
-const WORLD_TYPES: [&str; 4] = ["ALPHA", "CLASSIC", "FLAT", "SKY ISLANDS"];
+/// saved with (and anyone can still pick it). The row was labelled ALPHA while
+/// 1.3 was in development; the code and the save bit still spell it
+/// `mode::alpha()` / `mode::FLAG_ALPHA` (bit 6), and that must not move -- a
+/// card's bit is its terrain identity.
+const WORLD_TYPES: [&str; 4] = ["V2", "CLASSIC", "FLAT", "SKY ISLANDS"];
 
 #[optimize(size)]
 fn text(font: &FontAtlas, y: i16, line: &str, color: (u8, u8, u8)) {
@@ -597,7 +600,7 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry, notice: bool) {
     } else if e.flags & mode::FLAG_SKY != 0 {
         put_bytes(&mut l1, &mut n1, b"SKY ISLANDS");
     } else if e.flags & mode::FLAG_ALPHA != 0 {
-        put_bytes(&mut l1, &mut n1, b"ALPHA WORLD");
+        put_bytes(&mut l1, &mut n1, b"V2 WORLD");
     } else {
         put_bytes(&mut l1, &mut n1, b"CLASSIC WORLD");
     }

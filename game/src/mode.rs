@@ -12,7 +12,7 @@ pub const FLAG_TIME_LOCK: u8 = 16;
 /// (VOXS snapshot); later versions must not re-stock it from a changed
 /// creative layout.
 pub const FLAG_CREATIVE_INV: u8 = 32;
-/// 1.3 terrain: the retuned "Alpha" surface generator. Absent means the 1.2
+/// 1.3 terrain: the retuned "V2" surface generator. Absent means the 1.2
 /// generator, which is what every world saved before 1.3 was built with --
 /// so an old card loads as Classic without any conversion. New worlds set
 /// this bit by default.
@@ -77,7 +77,7 @@ pub fn sky() -> bool {
     unsafe { SKY }
 }
 
-/// 1.3 surface generator ("Alpha terrain") rather than the 1.2 one.
+/// 1.3 surface generator ("V2 terrain") rather than the 1.2 one.
 #[inline]
 pub fn alpha() -> bool {
     unsafe { ALPHA }
