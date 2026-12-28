@@ -58,6 +58,21 @@ const P_TNT_END: i32 = 5400;
 #[no_mangle]
 pub static mut VOXIDE_LAB_TNT: [i32; 15] = [0x544e_544c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
+/// Bring the meshes a scripted stage changed up to date.
+///
+/// The capture labs need the whole ring meshed before the shot, so they do it
+/// here. The TNT lab builds six stages and only flags them: meshing the ring in
+/// one call cost it 80 to 170 M cycles (2.5 to 5 s) a stage, about twenty
+/// seconds of freeze a run, and its stages are 300 ticks apart, which is plenty
+/// for the streaming mesher to catch up (`AUDIT.md`).
+fn refresh() {
+    if cfg!(feature = "tnt-lab") {
+        world::dirty_loaded();
+    } else {
+        world::remesh_loaded();
+    }
+}
+
 fn put(x: i32, y: i32, z: i32, b: u8) {
     world::set_raw_pub(x, y, z, b);
 }
@@ -194,7 +209,7 @@ fn stage(ox: i32, oz: i32, x0: i32, z0: i32, w: i32, h: i32, d: i32) {
         unsafe { Y0 = BY + 1 };
     }
     boxed(x0, unsafe { Y0 }, z0, w, h, d, TNT);
-    world::remesh_loaded();
+    refresh();
 }
 
 /// Chunks the player (facing +Z, as the lab holds him) could see that wait for
@@ -242,11 +257,11 @@ pub fn step(p: &mut Player) {
             let stand = world::surface_y(ox, oz) * BLOCK;
             #[cfg(not(feature = "tnt-meadow"))]
             arena(ox, oz);
-            world::remesh_loaded();
+            refresh();
             mob::reset();
             place(p, ox, stand, oz);
             p.food = MAX_FOOD;
-            p.pick = 0;
+            p.selected = 0;
         }
         #[cfg(feature = "tnt-lab")]
         P_ONE => stage(ox, oz, ox, oz + 8, 1, 1, 1),
@@ -262,26 +277,26 @@ pub fn step(p: &mut Player) {
         x if x == P_SIXTEEN + 300 => ignite_tnt(ox - 2, unsafe { Y0 }, oz + 15),
         P_SINGLE => {
             put(ox, BY + 1, oz + 8, TNT);
-            world::remesh_loaded();
+            refresh();
         }
         x if x == P_SINGLE + 60 => ignite_tnt(ox, BY + 1, oz + 8),
         P_CHAIN => {
             arena(ox, oz);
             boxed(ox - 1, BY + 1, oz + 8, 3, 2, 2, TNT);
-            world::remesh_loaded();
+            refresh();
         }
         x if x == P_CHAIN + 60 => ignite_tnt(ox - 1, BY + 1, oz + 8),
         P_CUBE => {
             arena(ox, oz);
             boxed(ox - 1, BY + 1, oz + 9, 3, 3, 3, TNT);
-            world::remesh_loaded();
+            refresh();
         }
         x if x == P_CUBE + 60 => ignite_tnt(ox - 1, BY + 1, oz + 9),
         P_FIRE_TNT => {
             arena(ox, oz);
             put(ox, BY + 1, oz + 8, TNT);
             put(ox + 1, BY + 1, oz + 8, TNT);
-            world::remesh_loaded();
+            refresh();
         }
         x if x == P_FIRE_TNT + 60 => {
             // Flint and steel on the dirt beside the pair: fire in the air
@@ -291,7 +306,7 @@ pub fn step(p: &mut Player) {
         P_HUT => {
             arena(ox, oz);
             hut(ox - 2, oz + 8);
-            world::remesh_loaded();
+            refresh();
         }
         x if x == P_HUT + 60 => {
             // The doorway's floor cell, as the player would strike it.
@@ -302,7 +317,7 @@ pub fn step(p: &mut Player) {
             arena(ox, oz);
             put(ox, BY + 1, oz + 8, TNT);
             put(ox + 1, BY + 1, oz + 8, LAVA);
-            world::remesh_loaded();
+            refresh();
             world::wake_fluid(ox + 1, BY + 1, oz + 8);
         }
         _ => {}

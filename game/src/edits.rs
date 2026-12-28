@@ -169,6 +169,38 @@ const EMPTY_REC: Rec = Rec {
     kind: 0,
 };
 
+/// One vertical run of cells set at once by `Edits::record_runs`: the column
+/// `x`/`z` and the rows `y0..=y1`. Six bytes, `i16`/`u8` because a run only
+/// ever names a cell inside the world.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub x: i16,
+    pub z: i16,
+    pub y0: u8,
+    pub y1: u8,
+}
+
+impl Run {
+    #[inline]
+    fn rec(&self, blk: u8) -> Rec {
+        Rec {
+            x0: self.x as i32,
+            z0: self.z as i32,
+            x1: self.x as i32,
+            z1: self.z as i32,
+            y0: self.y0 as i32,
+            y1: self.y1 as i32,
+            blk,
+            kind: 0,
+        }
+    }
+}
+
+/// Runs one `record_runs` call takes (512 x 6 B in the caller's buffer), and
+/// the home chunks it may name (a blast's cube spans three by three at most).
+pub const RUNS_MAX: usize = 512;
+pub const RUNS_HOMES: usize = 16;
+
 pub struct Edits {
     // Two u32 words per record (8 B * CAP = 32 KiB). Fields:
     //   lo: x0 offset 15 | z0 offset 15 << 15 | y0 low 2 << 30
@@ -2255,6 +2287,136 @@ impl Edits {
     pub fn get(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<u8> {
         self.find_box_idx(dim, x, y, z).map(|i| self.get_rec(i).blk)
     }
+
+    /// Log a crater's holes in one pass over the store.
+    ///
+    /// `runs` are disjoint vertical runs in store key order (home chunk, then
+    /// x, then z, then y0), which is the order a blast walks its cube in. The
+    /// batch is refused (false, nothing logged) when the store has no room,
+    /// when it would name more than `RUNS_HOMES` home chunks, or when a run
+    /// touches a record that is already there — the caller then applies those
+    /// cells one at a time, as `record` does, so a blast into a wall the player
+    /// built still splits that record.
+    ///
+    /// The point is the cost: `record` shifts the stored tail once a cell, so a
+    /// crater in a world with a few thousand edits spent whole seconds of the
+    /// frame in the store. The runs that touch nothing are merged once.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn record_runs(&mut self, dim: u8, runs: &[Run], blk: u8) -> bool {
+        if dim > 2 {
+            return false;
+        }
+        let k = runs.len();
+        if k == 0 {
+            return true;
+        }
+        if k > RUNS_MAX || self.room() < k {
+            return false;
+        }
+        // Every run has to be encodable and inside the world, and no run may
+        // cover a cell an existing record already holds.
+        let mut homes = [(0i32, 0i32); RUNS_HOMES];
+        let mut nhomes = 0usize;
+        let mut i = 0;
+        while i < k {
+            let r = runs[i].rec(blk);
+            if !encodable(&r)
+                || !(0..MAX_Y).contains(&r.y0)
+                || !(0..MAX_Y).contains(&r.y1)
+                || r.x0 < WORLD_MIN
+                || r.x0 > WORLD_MAX
+                || r.z0 < WORLD_MIN
+                || r.z0 > WORLD_MAX
+            {
+                return false;
+            }
+            let h = (r.x0 >> 4, r.z0 >> 4);
+            let mut seen = false;
+            let mut j = 0;
+            while j < nhomes {
+                if homes[j] == h {
+                    seen = true;
+                    break;
+                }
+                j += 1;
+            }
+            if !seen {
+                if nhomes == RUNS_HOMES {
+                    return false;
+                }
+                homes[nhomes] = h;
+                nhomes += 1;
+            }
+            if self.overlaps_any(dim, &r) {
+                return false;
+            }
+            i += 1;
+        }
+        // The home chunks the batch names must fit the card's budget, and the
+        // ones it adds count once (as `insert_raw` counts them).
+        let mut nnew = 0usize;
+        i = 0;
+        while i < nhomes {
+            if !self.home_exists(dim, homes[i].0, homes[i].1) {
+                nnew += 1;
+            }
+            i += 1;
+        }
+        if self.nck + nnew > CHUNKS {
+            return false;
+        }
+        // One shift for the whole batch, then a forward merge of the runs into
+        // the gap it left.
+        let end = self.n;
+        let start = self.lower_bound_rec(dim, &runs[0].rec(blk));
+        if start < end {
+            self.move_shapes(start, end, start + k);
+            self.lo.copy_within(start..end, start + k);
+            self.hi.copy_within(start..end, start + k);
+        }
+        let mut dst = start;
+        let mut src = start + k;
+        let src_end = end + k;
+        i = 0;
+        while i < k {
+            let r = runs[i].rec(blk);
+            while src < src_end {
+                let o = self.get_rec(src);
+                if key(&o) > key(&r) {
+                    break;
+                }
+                self.put_rec(dst, &o);
+                dst += 1;
+                src += 1;
+            }
+            self.put_rec(dst, &r);
+            dst += 1;
+            i += 1;
+        }
+        while src < src_end {
+            let o = self.get_rec(src);
+            self.put_rec(dst, &o);
+            dst += 1;
+            src += 1;
+        }
+        self.n = end + k;
+        self.dim_n[dim as usize] += k as u16;
+        self.nck += nnew;
+        // Join the batch with itself and with what was already beside it, as
+        // `record` does for a lone cell: the crater then holds the same few
+        // boxes it always did, not one run a column.
+        i = 0;
+        while i < k {
+            let r = runs[i].rec(blk);
+            if let Some(at) = self.box_run_at(dim, &r) {
+                let _ = self.merge_at(dim, at);
+            }
+            i += 1;
+        }
+        true
+    }
+
     /// Reconcile one chunk's saved edits with the freshly generated chunk.
     /// Only cells inside (cx, cz) are checked; parts of a cross-chunk box
     /// outside the chunk are untouched. Returns the number of cells dropped.

@@ -31,6 +31,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.1.2 (demo pacing/menu-close replay, startup jump fix, PC-port merge) | 2,728 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.1.3 (furnace fuel return/display, 24 chests x 127-stack slots, stick outer radius, demo pause determinism, quick move, furnace texture/UI) | 2,760 B (`psoxide-pgo ram`; 872 B boot-overlay headroom; cache/inline gates pass) |
 | 1.2.0 (128-tall world, 20,000-record edit store, VOXS v28 + v2 payload codec, title skybox, unified screens, card titles, sign/rail/cart art, cached hotbar/bars, frame-cost ports, wander caves, whole-card demos) | 47,272 B (`psoxide-pgo ram`; 45,384 B boot-overlay headroom; cache/inline gates pass) |
+| 1.3.0 work in progress (fence gates + joined fences, Alpha generator retune with Classic/Flat/Sky, shared encoder table set) | 39,464 B (`psoxide-pgo ram`; cache/inline gates pass) |
 
 1.2.0 spends draw distance and the world-quad/AO/UI pools on the 128-tall world
 and the 20,000-record edit store, keeping most of 1.1.3's plant density (128
@@ -38,6 +39,15 @@ plant quads vs 256; 192 per-chunk entries unchanged): a 3x3 loaded chunk ring,
 512 world quads and 32 AO quads. The taller world costs 58,576 B of static RAM
 and the store 147,691 B; `docs/MEGA-EDITS.md` has the full budget, the trades
 that pay for it and the save-cap behaviour.
+
+1.3.0's second generator, the fence gates and their layout revision cost about
+25 KB between them, most of it the Alpha generator's own branches (16,672 B of
+`if mode::alpha()` bodies folded into the shared `gen_column`); one match-finder
+table set shared by the world save and the demo encoder gives 16,384 B back.
+Code overlays are not a lever here — a four-generator overlay slot nets 10,752 B
+on paper and under 2 KB in practice, because Alpha and Classic are one function
+with a different const row — see `docs/RAM.md` for the measurement and for the
+options that are left.
 
 The diagnostic receipts/gate disc adds state blocks and helper code on top of
 the shipping image; its build uses `GATE_PGO_VARIANT=hot=250` (less inlining

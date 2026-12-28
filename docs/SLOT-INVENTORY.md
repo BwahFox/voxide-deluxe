@@ -343,17 +343,18 @@ tables, not the underlying inventory mechanics. Before changing playback:
       old hotbar and up-to-36-slot storage; overflow is dropped because the old
       count pool could hold every kind at once. Survival count pools migrate to
       36 slots deterministically (hotbar first, then ascending item id).
-- [x] Legacy pre-v25 demo playback path: `game/src/legacy.rs` is activated
-      only while loading a v23/v24 demo snapshot. It restores the old
-      count-per-kind inventory, global tool tiers, armor/off-hand/weapon stats
-      and the old tabbed inventory screen input/draw rules, so old attract/card
-      demos (including Sun Pyramid) replay their recorded actions while normal
-      play and new recordings use the real slot model.
+- [x] Legacy pre-v25 demo playback path existed in the v25 release
+      (`game/src/legacy.rs`, activated only while loading a v23/v24 demo
+      snapshot). It was **deleted in 1.3** when DEMO7, the last v24 snapshot,
+      was retired: the pre-v25 inventory screen, its input grammar (`hand`) and
+      the demo-only v24 reader are gone, so every remaining demo is a current
+      slot-inventory recording.
 - [x] Demo snapshots are VOXS payloads; old snapshots load via migration. The
-      refreshed DEMO1..6/8 are v25/layout 1 recordings with matching slot
-      hotbar/inventory inputs; DEMO7 stays legacy v24/layout 0 via `legacy.rs`.
-      Creative hotbar/selected order is preserved; survival overflow beyond 36
-      slots is dropped.
+      committed DEMO1..6/8 are v25/layout 1 recordings with matching slot
+      hotbar/inventory inputs, and 1.3 replaced the retired DEMO7 (the only
+      legacy v24/layout 0 demo) with a new layout-1 take, so no legacy branch
+      is needed. Creative hotbar/selected order is preserved; survival
+      overflow beyond 36 slots is dropped.
 - [x] PS1 attract/demo gate journey added (`tests/demo-attract.toml`: title
       ATTRACT MODE loads a CD demo, cancels to title, card unchanged); PC parity
       scenarios stay on the deferred `pc-port` branch.

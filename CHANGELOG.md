@@ -2,6 +2,22 @@
 
 ## 1.3.0 | unreleased
 
+- **16 KB of RAM back, without touching gameplay.** A world save and a demo take each carried their own 16 KiB match-finder table set for the same encoder, and the two never pack at the same time, so they now share one set that each pack resets (`save::PACK_TABLES`). Free RAM goes from 23,080 B to 39,464 B (`psoxide-pgo ram`), which is the room the rest of 1.3 spends. The same pass measured the alternative that was on the table — moving the terrain generators onto the disc as code overlays — and rejected it: an overlay still has to sit in RAM, so four generators in one slot would return `sum - largest` = 10,752 B on paper, and in fact under 2 KB, because Alpha and Classic are the same function with a different const row. `docs/RAM.md` records the numbers, what cannot be aliased (the generator and mesher scratch are both live every frame), and what is left to try.
+
+- **DEMO7 retired; the pre-v25 inventory path is gone.** Greenvale's attract demo still embedded a VOXS v24 snapshot, which kept the 0.9.x count-per-kind inventory screen, its input grammar (`hand`) and the demo-only v24 loader linked — 13,440 B of code. The old demo is replaced by a fresh four-block take recorded on the 1.3 tree (layout revision 1, VOXS v28), and `legacy.rs`, `hand.rs`, the old tabbed inventory screen and the v24 demo exception are deleted. Card worlds keep the documented v25/v26 conversion window; a v24 *world* still needs an older build. Free RAM goes from 39,464 B to 57,096 B, and the stall fix below spends 5,040 B of that, leaving 52,056 B.
+
+- **Streaming a built-up area no longer hitches.** A chunk that finished
+  generating replayed its saved edits one cell at a time onto the *packed*
+  chunk, and each cell unpacked and repacked a 128-block RLE column: up to
+  0.8 s for a chunk at the edge of a crater, 9.6 s across a 111 s lab run, every
+  time the crater streamed back in. The edits now land on the unpacked chunk
+  before it is packed, one array store a cell. The `tnt-lab` disc, which also
+  meshed its whole ring in one call at each stage build, now flags that ring for
+  the streaming mesher instead: frames over 6 M cycles 23 -> 3, worst
+  170 M -> 38 M (81 M -> 38 M for the lab's own start frame, and the three
+  left are block writes the lab asks for), mean frame 774k -> 543k, and no
+  frame in the crater path is left over 4.5 M (`AUDIT.md`).
+
 - **Fence gates, and fences that join.** A fence gate is a new wood block for the fence line: L2 swings it open and closed, a closed gate blocks the body like a fence while an open one is walk-through, and it is crafted from 2 planks and 4 sticks into 1 gate. Placement faces the way you are looking. The gate's states live in the palette after the rails (ext ids 239..245), so old saves and ids do not move; a build from before 1.3 would drop a saved gate, so keep 1.3 worlds on 1.3 until the planned VOXS v29 refusal lands. Fences now draw their two rails toward every fence or gate beside them instead of standing as lone posts, so a fence line reads as one continuous fence -- including across a chunk border, because the neighbour mask is read at draw time rather than stored. The gate and the joined fence need up to nine boxes, which draw from a dedicated array; the general shape array and its collision stack stay at five. The creative catalogue and crafting list gain a frozen layout revision 2 (`LAYOUT2.DAT`), leaving revisions 0 and 1 byte-identical for old demos.
 
 - **A new default world, and 1.2 kept as Classic.** The overworld generator is retuned: longer-wavelength landforms, a detail and a fine octave, broad massifs with a wobbling crest, and flat-topped stone buttes. `CREATE NEW WORLD` offers `ALPHA / CLASSIC / FLAT / SKY ISLANDS` with Alpha first, and the choice is recorded with the world as one mode-flag bit -- every card written before 1.3 has it clear, so old worlds load as Classic and keep generating exactly the terrain they were saved with. Classic is the same code path with the retune's knobs zeroed, not a second generator: no extra code and no disc overlay.

@@ -314,10 +314,11 @@ PGO_MEASURE  = "$$PSOXIDE_PGO" measure --frontend "$(FRONTEND)" --image "$$PSOXI
 # (hot=500, --features lockstep: 48,232 B on the 128-tall 1.2.0 tree with
 # the 1.2 title/menu pass, the 0.4.6 correctness fixes, the frame-cost ports, the
 # cave wanderer and the whole-card demo scratch folded in, SDK 15fa85b5 plus the
-# local psx-mc fork; the DEMO7 v24 demo exception re-links the old inventory UI
-# for 13,440 B, so switching it off leaves 61,672 B): a variant that links under
-# it is refused, not gated. Retake it from the committed build (`psoxide-pgo ram
-# MAP`) when the shipped variant or the SDK pin changes.
+# local psx-mc fork; the current 1.3 tree measures 52,056 B after DEMO7's
+# 13,440 B pre-v25 demo path was retired and the explosion stall fix spent
+# 5,040 B): a variant that links under it is refused, not gated. Retake it from
+# the committed build (`psoxide-pgo ram MAP`) when the shipped variant or the
+# SDK pin changes.
 PGO_RAM_FLOOR ?= 48232
 pgo-choose: psoxide
 	PSOXIDE="$(PSOXIDE)" $(PGO) choose --crate "$(GAME)" --profile "$(PGO_PROFILE)" \

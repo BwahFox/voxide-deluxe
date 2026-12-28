@@ -40,7 +40,6 @@ mod firelab;
 mod fixture;
 mod flame;
 mod grid;
-mod hand;
 #[cfg(feature = "hwtest")]
 mod hwtest;
 mod inv;
@@ -61,7 +60,6 @@ mod intro;
 )))]
 mod introdata;
 mod layout;
-mod legacy;
 mod layoutfile;
 mod light;
 mod loading;
@@ -893,10 +891,6 @@ fn wear_armor(_p: &mut Player, raw: i32) {
 /// on the held item stack; at 0 the stack breaks and is gone.
 fn wear_tool(_p: &mut Player, class: u8, uses: u16) {
     if crate::mode::creative() || class == TOOL_NONE {
-        return;
-    }
-    if legacy::active() {
-        legacy::wear_tool(class, uses);
         return;
     }
     let item = held_item();
@@ -2248,9 +2242,19 @@ fn torch_note(x: i32, y: i32, z: i32, d: u8) {
 /// Record a player block edit (last write wins per position). False when the
 /// store has no room for it.
 fn record_edit(wx: i32, wy: i32, wz: i32, b: u8) -> bool {
+    // Side effects read the block the record held before this write, so they
+    // run first (a blast calls the same function before its crater is logged).
+    edit_side_effects(wx, wy, wz, b);
+    unsafe { EDITS.record(world::dimension(), wx, wy, wz, b) }
+}
+
+/// What a block edit needs besides the record itself: sign and torch slots
+/// freed, the redstone net told, the meshes marked dirty. A blast runs this a
+/// cell as it breaks one and logs the whole crater at the end
+/// (`edit_log_runs`), so the cells do not shift the store one at a time.
+pub(crate) fn edit_side_effects(wx: i32, wy: i32, wz: i32, b: u8) {
     let d = world::dimension();
     let old = unsafe { EDITS.get(d, wx, wy, wz) };
-    let ok = unsafe { EDITS.record(d, wx, wy, wz, b) };
     if let Some(ob) = old {
         if bstate::is_sign(ob) && (!bstate::is_sign(b) || bstate::sign_slot(ob) != bstate::sign_slot(b)) {
             sign::free_slot(bstate::sign_slot(ob));
@@ -2260,10 +2264,22 @@ fn record_edit(wx: i32, wy: i32, wz: i32, b: u8) -> bool {
         torch_note(wx, wy, wz, d);
     }
     redstone::note(wx, wy, wz, b);
-    if ok {
-        mark_world_dirty();
+    mark_world_dirty();
+}
+
+/// One crater's runs logged at once; false when the store will not take the
+/// batch whole (see `edits::Edits::record_runs`).
+pub(crate) fn edit_log_runs(dim: u8, runs: &[edits::Run]) -> bool {
+    unsafe { EDITS.record_runs(dim, runs, 0) }
+}
+
+/// A hole logged one cell at a time, without the side effects a broken block's
+/// notes (the blast's break pass ran those already).
+pub(crate) fn edit_log_cell(wx: i32, wy: i32, wz: i32, b: u8) {
+    unsafe {
+        EDITS.record(world::dimension(), wx, wy, wz, b);
     }
-    ok
+    mark_world_dirty();
 }
 // RECIP[z] = (PROJ_H << 16) / z, so projection multiplies by 1/z instead of
 // dividing (R3000 div stalls ~36 cycles; projection is the render hot loop).
@@ -3889,27 +3905,15 @@ pub fn main() {
                     player.attack_t = 0; // switching items restarts the attack cooldown
                 }
                 if pad.pressed_since(previous, button::R1) {
-                    if legacy::active() {
-                        legacy::step_hotbar(1);
-                        legacy::sync_stock();
-                        legacy::sync_player(&mut player);
-                    } else {
-                        let next = (unsafe { STOCK.selected } as usize + 1) % HOTBAR_VIS;
-                        unsafe { STOCK.set_selected(next) };
-                        player.selected = held_item();
-                    }
+                    let next = (unsafe { STOCK.selected } as usize + 1) % HOTBAR_VIS;
+                    unsafe { STOCK.set_selected(next) };
+                    player.selected = held_item();
                     sfx::blip();
                 }
                 if pad.pressed_since(previous, button::L1) {
-                    if legacy::active() {
-                        legacy::step_hotbar(-1);
-                        legacy::sync_stock();
-                        legacy::sync_player(&mut player);
-                    } else {
-                        let prev = (unsafe { STOCK.selected } as usize + HOTBAR_VIS - 1) % HOTBAR_VIS;
-                        unsafe { STOCK.set_selected(prev) };
-                        player.selected = held_item();
-                    }
+                    let prev = (unsafe { STOCK.selected } as usize + HOTBAR_VIS - 1) % HOTBAR_VIS;
+                    unsafe { STOCK.set_selected(prev) };
+                    player.selected = held_item();
                     sfx::blip();
                 }
                 // L1 and R1 together (one pressed with the other held) swap the
@@ -3919,11 +3923,7 @@ pub fn main() {
                 if (pad.pressed_since(previous, l) && pad.is_held(r))
                     || (pad.pressed_since(previous, r) && pad.is_held(l))
                 {
-                    if legacy::active() {
-                        legacy::swap_hands(&mut player);
-                    } else {
-                        equip::swap_hands(&mut player);
-                    }
+                    equip::swap_hands(&mut player);
                 }
             }
             // Java pauses a single-player world only for the pause menu (OPTIONS
@@ -5212,7 +5212,6 @@ fn reset_session() {
 #[optimize(size)]
 pub(crate) fn reset_runtime_state() {
     plant_adaptive_reset();
-    legacy::reset();
     unsafe {
         WORLD_RAND = 0x2545_F491;
         PART_LIFE = [0; MAX_PARTICLES];
@@ -7400,9 +7399,6 @@ fn restore_world_state(
     dim: u8,
     meta: &save::WorldMeta,
 ) {
-    if !legacy::loading() {
-        legacy::reset();
-    }
     mode::apply_flags(meta.flags);
     player.fly = false;
     player.fly_tap = 0;
@@ -17576,9 +17572,6 @@ pub(crate) fn held_stack() -> inventory::ItemStack {
 }
 
 pub(crate) fn held_item() -> u8 {
-    if legacy::active() {
-        return legacy::held_item();
-    }
     held_stack().item
 }
 
@@ -17587,9 +17580,6 @@ pub(crate) fn held_tool() -> (u8, u8) {
 }
 
 pub(crate) fn inv_count(item: u8) -> u16 {
-    if legacy::active() {
-        return legacy::inv_count(item);
-    }
     unsafe { STOCK.count_item(item) }
 }
 
@@ -17612,10 +17602,6 @@ pub(crate) fn has_tool(class: u8) -> bool {
 /// matching stacks then empty hotbar/storage slots. Anything that does not fit
 /// in a full pack is dropped on the ground at the player instead of vanishing.
 fn inv_give(item: u8, n: u16) {
-    if legacy::active() {
-        legacy::inv_give(item, n);
-        return;
-    }
     if n == 0 {
         return;
     }
@@ -17646,10 +17632,6 @@ fn inv_give(item: u8, n: u16) {
 
 /// Add a dropped stack (with durability) to the inventory; returns leftover.
 fn inv_give_drop(item: u8, n: u16, durability: u16) -> u16 {
-    if legacy::active() {
-        legacy::inv_give(item, n);
-        return 0;
-    }
     let item = normalize_item(item);
     if item == AIR || !inventory::is_valid_item(item) {
         return n;
@@ -17700,20 +17682,12 @@ fn hotbar_add(_item: u8) {}
 /// Once per frame: keep the cached selected item kind in sync with the real
 /// selected hotbar stack.
 fn hotbar_sync(player: &mut Player) {
-    if legacy::active() {
-        legacy::sync_stock();
-        legacy::sync_player(player);
-        return;
-    }
     player.selected = held_item();
 }
 
 fn hotbar_sync_sync_kind() {}
 
 fn inv_take(block: u8) -> bool {
-    if legacy::active() {
-        return legacy::inv_take(block);
-    }
     if crate::mode::creative() {
         return true;
     }
@@ -17968,18 +17942,17 @@ fn furn_tick() {
     while i < MAX_FURNACES {
         unsafe {
             if FURN_USED[i] && FURN_IN_N[i] > 0 && FURN_FUEL[i] >= FUEL_PER_SMELT {
-                let r = smelt_result(FURN_IN[i]);
+                let smelt = smelt_result(FURN_IN[i]);
                 // A full output slot stops the furnace, as in Java: smelting
-                // into it anyway burned the input and fuel for nothing. Old
-                // demos replay without the limit they were recorded on.
-                let room = FURN_OUT_N[i] < inventory::MAX_STACK as u16 || legacy::active();
-                if r != AIR && (FURN_OUT[i] == AIR || (FURN_OUT[i] == r && room)) {
+                // into it anyway burned the input and fuel for nothing.
+                let room = FURN_OUT_N[i] < inventory::MAX_STACK as u16;
+                if smelt != AIR && (FURN_OUT[i] == AIR || (FURN_OUT[i] == smelt && room)) {
                     FURN_PROG[i] += 1;
                     if FURN_PROG[i] >= SMELT_TIME {
                         FURN_PROG[i] = 0;
                         FURN_IN_N[i] -= 1;
                         FURN_FUEL[i] -= FUEL_PER_SMELT;
-                        FURN_OUT[i] = r;
+                        FURN_OUT[i] = smelt;
                         FURN_OUT_N[i] = FURN_OUT_N[i].saturating_add(1);
                         if FURN_IN_N[i] == 0 {
                             FURN_IN[i] = AIR;
@@ -18034,9 +18007,6 @@ const TOOL_SPEED: [i32; 5] = [1, 2, 4, 6, 8];
 /// obsidian diamond); a snow block needs a shovel. Everything else harvests
 /// by hand.
 fn can_harvest(_p: &Player, block: u8) -> bool {
-    if legacy::active() {
-        return legacy::can_harvest(block);
-    }
     let (class, tier) = held_tool();
     match kind_of(block) {
         STONE | COBBLE | BRICK | SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | FURNACE
@@ -18152,9 +18122,6 @@ fn tool_for(block: u8) -> u8 {
 
 /// The player's tier in one tool class.
 fn tool_tier(_p: &Player, class: u8) -> u8 {
-    if legacy::active() {
-        return legacy::tool_tier(class);
-    }
     let (c, tier) = held_tool();
     if c == class {
         tier

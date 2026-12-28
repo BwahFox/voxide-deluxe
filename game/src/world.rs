@@ -2782,7 +2782,6 @@ fn pack_blocks(s: usize, from: usize, count: usize) -> usize {
 /// refreshes those ranges.
 #[optimize(size)]
 fn publish_chunk(s: usize, cx: i32, cz: i32) {
-    replay_edits(s, cx, cz);
     unsafe {
         CHUNKS[s].loaded = true;
         CHUNKS[s].dirty = true;
@@ -2801,22 +2800,32 @@ fn publish_chunk(s: usize, cx: i32, cz: i32) {
 /// happening to their house. The edit store already existed for the memory
 /// card; this makes it authoritative for streaming too.
 ///
-/// Runs on the frame a chunk completes, which already carries the last gen
-/// tick. It reads that chunk's edits only (edits.rs keeps them per chunk), not
-/// the whole world's.
-fn replay_edits(s: usize, cx: i32, cz: i32) {
+/// Reads that chunk's edits only (edits.rs keeps them per chunk), not the whole
+/// world's.
+///
+/// It runs on `GEN_SCRATCH`, the unpacked chunk, *before* it is packed. It used
+/// to run on the packed slot after publishing, and `rset` per cell unpacks and
+/// repacks the whole 128-block RLE column, so a chunk carrying a few thousand
+/// edits spent up to 0.8 s in one `gen_tick` (measured: 9.6 s of a 111 s lab
+/// run, every stall at the crater's edge as chunks re-streamed). One array
+/// store per cell now, and the pack that follows builds the runs once.
+///
+/// Called when generation reaches the pack phase, and by `finish_chunk` before
+/// its whole-chunk pack.
+fn replay_edits(cx: i32, cz: i32) {
     let dim = unsafe { DIM };
     let (x0, z0) = (cx * CW, cz * CW);
+    let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     unsafe {
         // Compare saved edits with the freshly generated chunk before applying
         // them: drop any that already match the terrain, and remember the base
         // block for the rest so editing it back can free the slot.
         crate::EDITS.sync_chunk(dim, cx, cz, |cell, b| {
-            crate::bstate::migrate(b) != rget(s, cell as usize)
+            crate::bstate::migrate(b) != blk[cell as usize]
         });
         crate::EDITS.for_chunk(dim, cx, cz, |lx, ly, lz, b| {
             let b = crate::bstate::migrate(b);
-            rset(s, lidx(lx, ly, lz), b);
+            blk[lidx(lx, ly, lz)] = b;
             crate::redstone::note(x0 + lx as i32, ly as i32, z0 + lz as i32, b);
             if crate::kind_of(b) == crate::TORCH {
                 crate::torch_note(x0 + lx as i32, ly as i32, z0 + lz as i32, dim);
@@ -2832,6 +2841,7 @@ fn finish_chunk(s: usize, cx: i32, cz: i32) {
         scatter_ores(blk, cx, cz); // no overworld ores down there
         decorate_columns(cx, cz, 0, CHUNK_AREA);
     }
+    replay_edits(cx, cz);
     if pack_blocks(s, 0, CHUNK_VOL) == usize::MAX {
         return; // no block RAM: stays unloaded (rle::BLK_SHORT counts it)
     }
@@ -3296,6 +3306,21 @@ static mut BJ_N: u32 = 0;
 static mut BJ_LO: (i32, i32) = (0, 0);
 static mut BJ_HI: (i32, i32) = (0, 0);
 static mut BJ_LOG: bool = false;
+/// The finished crater's holes have been logged (once a blast).
+static mut BJ_LOGGED: bool = false;
+/// Runs a crater's hole log collects before merging them into the edit store
+/// in one pass (see `Edits::record_runs`), 128 x 6 B. A home chunk's 256 columns
+/// hold at most three stretches each, so this is a safety net; the log also
+/// flushes at every home chunk border, where the store's order starts a new
+/// run of keys, which keeps a batch small and a whole crater to a handful of
+/// passes.
+const BLAST_LOG_RUNS: usize = 128;
+static mut BJ_RUNS: [crate::edits::Run; BLAST_LOG_RUNS] = [crate::edits::Run {
+    x: 0,
+    z: 0,
+    y0: 0,
+    y1: 0,
+}; BLAST_LOG_RUNS];
 /// Cells blasts have broken, cumulative (the TNT lab's words).
 #[cfg(feature = "fire-lab")]
 static mut LAB_BROKEN: u32 = 0;
@@ -3449,6 +3474,7 @@ pub fn blast_tick() {
                 BJ_LO = (i32::MAX, i32::MAX);
                 BJ_HI = (i32::MIN, i32::MIN);
                 BJ_LOG = false;
+                BJ_LOGGED = false;
                 (*(&raw mut BCUBE)).clear();
                 blast_res_table();
             }
@@ -3505,6 +3531,13 @@ pub fn blast_tick() {
             crate::telemetry::stage_end(38);
             if more {
                 return;
+            }
+            // Every column is broken: log the holes as runs, in one pass over
+            // the store (blast_column noted each cell's side effects as it
+            // went). Demo recording/playback have deterministic streaming.
+            if BJ_LOG && !BJ_LOGGED {
+                BJ_LOGGED = true;
+                blast_log(&job);
             }
             // Every column is broken. A player-edit mesh in flight snapshots its
             // chunk and would clear the dirty flag we set, so wait for it
@@ -3637,7 +3670,11 @@ fn blast_column(job: &BlastJob, x: i32, z: i32, mask: u32) {
         unsafe { BJ_N = n };
         clear |= 1 << k;
         if unsafe { BJ_LOG } {
-            crate::record_edit(x, y, z, AIR);
+            // The record itself is logged once, for the whole crater, by
+            // `blast_log` after the last column: a cell at a time shifted the
+            // store once a cell, which a chain in a built-up world felt as a
+            // freeze. Only the bookkeeping each broken block needs happens here.
+            crate::edit_side_effects(x, y, z, AIR);
         }
         if b == crate::TNT {
             // The blast lights TNT instead of breaking it, with a short fuse.
@@ -3713,6 +3750,105 @@ fn blast_column(job: &BlastJob, x: i32, z: i32, mask: u32) {
             let (lo, hi) = (clear.trailing_zeros() as i32, 31 - clear.leading_zeros() as i32);
             torchlight::column_changed(x, z, y0 + lo, y0 + hi);
         }
+    }
+}
+
+/// Log a finished crater's holes: one vertical run a column stretch, walked in
+/// the edit store's order (home chunk, then x, then z, then y0), so a batch
+/// merges into the store in one pass instead of one shift a cell
+/// (`Edits::record_runs`). A batch the store will not take that way (a run
+/// touching a record already there, or no room) is applied a cell at a time,
+/// exactly as the break pass used to.
+#[optimize(size)] // one pass over a crate-sized cube, not a gameplay path
+fn blast_log(job: &BlastJob) {
+    let r = crate::blast::REACH_CELLS;
+    let side = crate::blast::SIDE as i32;
+    let dim = dimension();
+    let (lo_x, hi_x) = (job.cx - r, job.cx + r);
+    let (lo_z, hi_z) = (job.cz - r, job.cz + r);
+    let out = unsafe {
+        core::slice::from_raw_parts_mut(
+            &raw mut BJ_RUNS as *mut crate::edits::Run,
+            BLAST_LOG_RUNS,
+        )
+    };
+    let mut n = 0usize;
+    let mut hcx = lo_x >> 4;
+    let hcx1 = hi_x >> 4;
+    while hcx <= hcx1 {
+        let mut hcz = lo_z >> 4;
+        let hcz1 = hi_z >> 4;
+        while hcz <= hcz1 {
+            let mut x = (hcx << 4).max(lo_x);
+            let x1 = ((hcx << 4) | 15).min(hi_x);
+            while x <= x1 {
+                let mut z = (hcz << 4).max(lo_z);
+                let z1 = ((hcz << 4) | 15).min(hi_z);
+                while z <= z1 {
+                    let col = ((z - job.cz + r) * side + (x - job.cx + r)) as usize;
+                    let mut mask = unsafe { (*(&raw const BCUBE)).column_mask(col) };
+                    while mask != 0 {
+                        let k0 = mask.trailing_zeros();
+                        let mut k1 = k0;
+                        while k1 < 31 && (mask >> (k1 + 1)) & 1 != 0 {
+                            k1 += 1;
+                        }
+                        let len = k1 - k0 + 1;
+                        mask &= !((u32::MAX >> (32 - len)) << k0);
+                        // The rows this stretch covers; below the floor and
+                        // above the sky nothing breaks (blast_column skips
+                        // them), so they are not holes to log.
+                        let mut y0 = job.cy - r + k0 as i32;
+                        let mut y1 = job.cy - r + k1 as i32;
+                        if y1 >= 1 && y0 < CH {
+                            y0 = y0.max(1);
+                            y1 = y1.min(CH - 1);
+                            out[n] = crate::edits::Run {
+                                x: x as i16,
+                                z: z as i16,
+                                y0: y0 as u8,
+                                y1: y1 as u8,
+                            };
+                            n += 1;
+                            if n == BLAST_LOG_RUNS {
+                                blast_log_flush(dim, &out[..n]);
+                                n = 0;
+                            }
+                        }
+                    }
+                    z += 1;
+                }
+                x += 1;
+            }
+            // A new home chunk: flush, so a batch never spans two (and the
+            // next batch's keys all sort after this one's).
+            if n > 0 {
+                blast_log_flush(dim, &out[..n]);
+                n = 0;
+            }
+            hcz += 1;
+        }
+        hcx += 1;
+    }
+}
+
+/// One batch of a crater's runs: merged into the store in one pass, or applied
+/// a cell at a time when the store cannot take the batch whole.
+#[inline(never)]
+#[optimize(size)]
+fn blast_log_flush(dim: u8, runs: &[crate::edits::Run]) {
+    if crate::edit_log_runs(dim, runs) {
+        return;
+    }
+    let mut i = 0;
+    while i < runs.len() {
+        let r = runs[i];
+        let mut y = r.y0 as i32;
+        while y <= r.y1 as i32 {
+            crate::edit_log_cell(r.x as i32, y, r.z as i32, AIR);
+            y += 1;
+        }
+        i += 1;
     }
 }
 
@@ -4709,6 +4845,27 @@ pub fn remesh_loaded() {
                 } else {
                     CHUNKS[s].dirty = true;
                 }
+            }
+        }
+        s += 1;
+    }
+}
+
+/// Flag every loaded chunk for a mesh after a bulk edit, instead of meshing
+/// them here.
+///
+/// This used to mesh every in-range chunk on the spot, and the TNT lab builds
+/// six stages: 80-170 M cycles (2.5-5 s) per call, about twenty seconds of
+/// freeze across one lab run. The streaming mesher does the same cells a
+/// budget at a time and catches up within the 300 sim ticks the lab leaves
+/// before lighting each stage (`view_pending` reads the backlog it drains).
+#[inline(never)]
+pub fn dirty_loaded() {
+    let mut s = 0;
+    while s < NCHUNKS {
+        unsafe {
+            if CHUNKS[s].loaded {
+                CHUNKS[s].dirty = true;
             }
         }
         s += 1;
@@ -6486,6 +6643,9 @@ pub fn gen_tick() {
                     GEN_COL = StreamStack::run(|| decorate_columns(cx, cz, from, DECORATE_BATCH));
                 }
                 if GEN_COL >= CHUNK_AREA {
+                    // Saved edits go onto the unpacked chunk, before the pack
+                    // builds its runs (see replay_edits).
+                    replay_edits(GEN_CX, GEN_CZ);
                     GEN_PHASE = 3;
                     GEN_COL = 0;
                 }

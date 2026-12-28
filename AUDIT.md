@@ -24,6 +24,55 @@ VoXide matches Minecraft Java Edition values. Each fix below cites minecraft.wik
   store of five-byte world boxes fits 14 of the 15 card data blocks; the format
   refuses to save past it rather than truncate a build. See `LIMITS.md`.
 
+## 2026-12-27: the twenty-second stall in the explosion lab
+
+Manny: "it freezes for a solid 20 seconds in the explosion demo." No rule
+changed; the work the demo asks for was landing in a handful of frames. This
+was profiled on the `tnt-lab` disc, headless (`--profile-log`, 5e9 steps,
+cycles at 33.87 MHz), and bisected with A/B images. Two causes, and the first
+is the lab's own doing:
+
+- **The lab meshed the whole ring by hand.** `firelab::stage()` built each
+  scene and called `world::remesh_loaded()`, which meshes every loaded chunk in
+  range *in one call*: 81 chunks, 80 to 170 M cycles (2.4 to 5 s) a stage. The
+  lab builds six stages, and six of those is the twenty seconds. It now calls
+  `world::dirty_loaded()`, which only flags the chunks; the streaming mesher
+  drains the same cells a budget at a time, and the lab already leaves 300
+  ticks (5 s) between building a stage and lighting it. The only callers left on
+  the shipping path are the world load (`save::apply_edits`) and the return
+  portal at a dimension change, both of which run inside the loading screen.
+- **A chunk finishing generation replayed its edits a cell at a time.**
+  `publish_chunk` ran `Edits::for_chunk` over the *packed* chunk, and `rset`
+  per cell unpacks and repacks a whole 128-block RLE column: 790 ms in one
+  `gen_tick` (26 M cycles) for a chunk at the crater's edge, 9.6 s over a 111 s
+  run, every time the crater streamed back in. The edits now go onto the
+  unpacked `GEN_SCRATCH` before it is packed, one array store a cell, and the
+  pack builds the runs once (`replay_edits` in `world.rs`). This one is in the
+  shipping path: it is the hitch when terrain with a build in it re-streams.
+
+Same disc, same steps, per-frame cycles:
+
+| | frames | mean | p99 | max | frames > 6 M | > 20 M |
+|---|---|---|---|---|---|---|
+| before | 4,595 | 774k | 2,157k | 169,817k | 23 | 20 |
+| after | 6,703 | 543k | 1,354k | 38,209k | 3 | 1 |
+
+"Before" is the tree without either change. The edit replay alone took the mean
+to 735k and left all twenty giant frames, so the lab's remesh was the twenty
+seconds and the replay is the steady cost under it. The whole run is about
+3.6e9 cycles either way; the frames are just spread evenly now.
+
+The three frames over 6 M are the lab's own block writes, not the crater. The
+first frame of the run builds `arena()` -- 650 columns of 17 `set_raw_pub`
+calls into chunks that also mesh -- and costs 38 M (1.1 s); while that frame
+still meshed the ring by hand it was 81 M. The two largest stage builds
+(`boxed()`) are 6.6 and 7.2 M (0.2 s). Everything between runs at a p99 of
+1.35 M (40 ms), and the backlog stays shallow: across the run `VOXIDE_LAB_TNT`
+word 8 (`lab_dirty`) never passed 10 chunks and word 14 (`view_pending`) never
+passed 8, so the mesher is finished well before each stage's 300-tick ignition.
+A capture that needs the whole ring meshed before it is taken must still wait
+on the backlog, as it always had to once the mesher became incremental.
+
 ## 2026-12-25: 1.1.3 playtest fixes (deliberate deviations)
 
 - **Smelting 5 s a item (Java 10 s).** Restored the old pre-clock-pass VoXide
