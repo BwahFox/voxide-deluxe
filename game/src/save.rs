@@ -1337,10 +1337,20 @@ pub(crate) fn card_buf() -> &'static mut [u8] {
 const PACK_SCRATCH: usize = 24 * 1024;
 static mut PACKED: [u8; PACK_SCRATCH] = [0; PACK_SCRATCH];
 
-/// The v2 encoder's hash-chain tables (16 KiB), only touched while a world is
-/// being packed for a save. The card job is idle at that point, so this is the
-/// one new buffer the compressed world path needs.
-static mut SAVE_TABLES: crate::fastlz::Tables = crate::fastlz::Tables::new();
+/// The v2 encoder's hash-chain tables, shared by the two things that pack: a
+/// world save and a demo take. They are never packed at the same time, and
+/// every packing call starts by resetting the tables (each chain is a leftover
+/// from the previous payload), so one 16 KiB set serves both instead of each
+/// path carrying a copy.
+static mut PACK_TABLES: crate::fastlz::Tables = crate::fastlz::Tables::new();
+
+/// The shared match-finder tables (see [`PACK_TABLES`]); the demo encoder takes
+/// them from here too.
+#[inline]
+pub(crate) fn pack_tables() -> &'static mut crate::fastlz::Tables {
+    // SAFETY: the guest is single-threaded, and nothing packs while a pack runs.
+    unsafe { &mut *core::ptr::addr_of_mut!(PACK_TABLES) }
+}
 
 /// A format leaves no old entries to delete. On an already formatted
 /// card the same allowance covers every old directory entry, even if
@@ -1965,7 +1975,7 @@ fn pack_world(src: &[u8]) -> Option<usize> {
     if src.is_empty() {
         return None;
     }
-    let tables = unsafe { &mut *core::ptr::addr_of_mut!(SAVE_TABLES) };
+    let tables = pack_tables();
     let dst = unsafe { &mut *core::ptr::addr_of_mut!(PACKED) };
     match crate::fastlz_v2::compress_v2_stream(src, dst, tables) {
         Some(n) if n < src.len() => Some(n),

@@ -17,6 +17,8 @@ changes, then read the document that owns the area you are changing.
   door, bed and fence pool starvation; hidden/off-screen shape culling).
 - **`LIMITS.md`** — PS1 fixed limits (no allocator, static tables, edit store,
   light, etc.). Read before adding state to the PS1 build.
+- **`docs/RAM.md`** — where the 2 MB goes, the measured case against putting the
+  terrain generators in disc code overlays, and what is left for more free RAM.
 - **`AUDIT.md`** — Java-parity tuning rules and deliberate PS1 deviations.
 - **`docs/1.0-ROADMAP.md`** — 1.0 scope, Alpha 1.1.2_01 target, polish and
   release checklist.

@@ -33,10 +33,6 @@ static mut LAST_DIM: u8 = 0xFF;
 static mut LAST_CX: i32 = i32::MAX;
 static mut LAST_CZ: i32 = i32::MAX;
 
-/// The demo encoder's match-finder tables (16 KiB, `.bss`). Only the recording
-/// path uses them: playback decodes from BUF with no tables at all.
-static mut DEMO_TABLES: fastlz::Tables = fastlz::Tables::new();
-
 static mut DEC: Decoder = Decoder::new(0, 0);
 static mut PLAY_INPUT_LEN: usize = 0;
 static mut PLAY_SIM_OFF: usize = 0;
@@ -635,7 +631,9 @@ fn pack_demo_body(total: usize) -> Option<usize> {
     }
     let buf = save::card_buf();
     let cap = buf.len().checked_sub(total)?;
-    let tables = unsafe { &mut *core::ptr::addr_of_mut!(DEMO_TABLES) };
+    // The demo encoder shares the guest's one match-finder table set with the
+    // world save: a take and a save are never packed at the same time.
+    let tables = save::pack_tables();
     let (src_part, dst_part) = buf.split_at_mut(total);
     let n = fastlz_v2::compress_v2_stream(
         &src_part[HEADER_LEN..total],
