@@ -210,7 +210,10 @@ impl World {
                     if b == AIR {
                         continue;
                     }
-                    if kind_of(b) == crate::FENCE {
+                    let k = kind_of(b);
+                    if k == crate::FENCE
+                        || (k == crate::FENCE_GATE && !bstate::gate_open(b))
+                    {
                         let top = (by + 2) * BLOCK;
                         if feet < top && feet + height > by * BLOCK {
                             return true;

@@ -2327,6 +2327,13 @@ fn held_model(item: u8) -> [HeldBox; 5] {
             (10, 16, 6, 9, 7, 9),
             (10, 16, 12, 15, 7, 9),
         ],
+        crate::FENCE_GATE => [
+            (0, 2, 0, 16, 6, 10),
+            (14, 16, 0, 16, 6, 10),
+            (2, 14, 2, 4, 6, 10),
+            (2, 14, 7, 9, 6, 10),
+            (2, 14, 12, 14, 6, 10),
+        ],
         crate::BED => [(0, 16, 0, 9, 0, 16), E, E, E, E],
         crate::ENCHANT => [(0, 16, 0, 12, 0, 16), E, E, E, E],
         _ => [(0, 16, 0, 16, 0, 16), E, E, E, E],
@@ -2336,7 +2343,7 @@ fn held_model(item: u8) -> [HeldBox; 5] {
 fn held_flat(item: u8) -> bool {
     use crate::*;
     match item {
-        FURNACE | BED | PISTON | ENCHANT | FENCE | GLASS | SLAB => false,
+        FURNACE | BED | PISTON | ENCHANT | FENCE | FENCE_GATE | GLASS | SLAB => false,
         STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => false,
         TORCH | RSTORCH | LEVER | LADDER | DOOR_C | WIRE | SUGAR_CANE => true,
         _ => blocks::is_cross_plant(item) || blocks::icon_tile(item) != blocks::face_tile(item, 0),

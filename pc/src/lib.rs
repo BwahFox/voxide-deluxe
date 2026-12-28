@@ -160,6 +160,7 @@ pub const RAW_FISH: u8 = 122;
 pub const BOAT: u8 = 123;
 pub const MINECART: u8 = 124;
 pub const RAIL: u8 = 125;
+pub const FENCE_GATE: u8 = 127;
 pub const GUNPOWDER: u8 = 45;
 pub const DOOR_C: u8 = 46;
 pub const DOOR_O: u8 = 47;

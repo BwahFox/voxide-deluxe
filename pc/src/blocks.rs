@@ -5,7 +5,7 @@ use crate::bstate;
 use crate::tex;
 use crate::{
     kind_of, AIR, BED, BOW, BRICK, BUCKET, CACTUS, CHEST, CLAY, COAL_ORE, COBBLE, COOKED_MEAT,
-    CRAFT_TABLE, DIAMOND_ORE, DIRT, DOOR_C, ENCHANT, FENCE, FIRE, FLINT_STEEL, FLOWER_R, FLOWER_Y,
+    CRAFT_TABLE, DIAMOND_ORE, DIRT, DOOR_C, ENCHANT, FENCE, FENCE_GATE, FIRE, FLINT_STEEL, FLOWER_R, FLOWER_Y,
     FURNACE, GLASS, GOLD_ORE, GRASS, GUNPOWDER, IRON_INGOT, IRON_ORE, JUKEBOX, LADDER, LAVA, LEAVES,
     LEVER, LUMISTONE, OBSIDIAN, PISTON, PISTON_HEAD, PLANK, RAW_MEAT, RSTORCH, SAND, SAPLING, SIGN,
     SLAB, SNOW, STAIRS_E, STAIRS_N, STAIRS_S, STAIRS_W, STONE, STRING, TALL_GRASS, TNT, TORCH,
@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Blocks the hotbar lets you place (same order as game/src/main.rs).
-pub const PLACEABLE: [u8; 68] = [
+pub const PLACEABLE: [u8; 69] = [
     GRASS,
     DIRT,
     STONE,
@@ -29,6 +29,7 @@ pub const PLACEABLE: [u8; 68] = [
     WOOD,
     PLANK,
     FENCE,
+    FENCE_GATE,
     LEAVES,
     SAND,
     SNOW,
@@ -154,6 +155,7 @@ pub fn block_name(block: u8) -> &'static str {
         crate::MAGMA_PASTE => "MAGMA",
         STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => "STAIRS",
         FENCE => "FENCE",
+        FENCE_GATE => "GATE",
         COAL_ORE => "COAL",
         IRON_ORE => "IRON",
         GOLD_ORE => "GOLD",
@@ -260,7 +262,7 @@ pub fn block_hardness100(block: u8) -> i32 {
         GRASS | CLAY => 60,
         WOOL | crate::ORANGE_WOOL..=crate::BLACK_WOOL => 80,
         STONE | PISTON | PISTON_HEAD => 150,
-        WOOD | PLANK | COBBLE | BRICK | FENCE | JUKEBOX | SIGN => 200,
+        WOOD | PLANK | COBBLE | BRICK | FENCE | FENCE_GATE | JUKEBOX | SIGN => 200,
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200,
         CHEST | CRAFT_TABLE => 250,
         COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | VOID_STONE | DOOR_C => 300,
@@ -279,7 +281,7 @@ pub fn tool_for(block: u8) -> u8 {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | ENCHANT | SLAB | STAIRS_N | STAIRS_E
         | STAIRS_S | STAIRS_W | PISTON | PISTON_HEAD | crate::CINDERSTONE | VOID_STONE | COAL_ORE
         | IRON_ORE | GOLD_ORE | DIAMOND_ORE => TOOL_PICK,
-        WOOD | PLANK | FENCE | CHEST | CRAFT_TABLE | JUKEBOX | SIGN | DOOR_C | LADDER | BED => {
+        WOOD | PLANK | FENCE | FENCE_GATE | CHEST | CRAFT_TABLE | JUKEBOX | SIGN | DOOR_C | LADDER | BED => {
             TOOL_AXE
         }
         GRASS | DIRT | SAND | crate::SINK_SAND | SNOW | CLAY => TOOL_SHOVEL,
@@ -401,7 +403,7 @@ pub fn face_tile(block: u8, dir: usize) -> u8 {
         POTION_AWKWARD | POTION_SPEED | POTION_STRENGTH | POTION_REGEN | POTION_FIRE => {
             tex::T_PORTAL
         }
-        FENCE => tex::T_WOOD_SIDE,
+        FENCE | FENCE_GATE => tex::T_WOOD_SIDE,
         COAL_ORE => tex::T_COAL,
         IRON_ORE => tex::T_IRON,
         GOLD_ORE => tex::T_GOLD,
@@ -528,6 +530,7 @@ pub fn icon_tile(item: u8) -> u8 {
         PISTON => tex::T_I_PISTON,
         ENCHANT => tex::T_I_ENCHANT,
         FENCE => tex::T_I_FENCE,
+        FENCE_GATE => tex::T_I_GATE,
         GLASS => tex::T_I_GLASS,
         SLAB => tex::T_I_SLAB,
         STAIRS_N => tex::T_I_STAIRS,
