@@ -28,8 +28,11 @@
   record a frame instead of inside the blast. Reconciling a chunk's saved edits
   with freshly generated terrain now only runs when the store is short of room,
   and then on one chunk in four. Worst frame of the demo 24.5 M -> 6.0 M cycles,
-  median 0.83 M, frames over 3 M 11 (`AUDIT.md`). Spends 5,616 B of free RAM
-  (52,056 -> 46,440 B), because it is nearly all code.
+  median 0.83 M, frames over 3 M 11 (`AUDIT.md`). Confirmed on hardware on a
+  60 fps capture: the demo plays through with no held picture (longest
+  near-static stretch 0.35 s, a slow pan), and its heaviest recorded frames show
+  as slight slow motion. Spends 5,616 B of free RAM (52,056 -> 46,440 B),
+  because it is nearly all code.
 
 - **16 KB of RAM back, without touching gameplay.** A world save and a demo take each carried their own 16 KiB match-finder table set for the same encoder, and the two never pack at the same time, so they now share one set that each pack resets (`save::PACK_TABLES`). Free RAM goes from 23,080 B to 39,464 B (`psoxide-pgo ram`), which is the room the rest of 1.3 spends. The same pass measured the alternative that was on the table — moving the terrain generators onto the disc as code overlays — and rejected it: an overlay still has to sit in RAM, so four generators in one slot would return `sum - largest` = 10,752 B on paper, and in fact under 2 KB, because Alpha and Classic are the same function with a different const row. `docs/RAM.md` records the numbers, what cannot be aliased (the generator and mesher scratch are both live every frame), and what is left to try.
 

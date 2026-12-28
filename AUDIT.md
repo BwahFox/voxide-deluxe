@@ -75,6 +75,13 @@ of free RAM (see `docs/RAM.md`, and `PGO_RAM_FLOOR` moves with it), because all
 of it is code: `record_runs`, `runs_overlap_flags`, `merge_pending` and
 `record_plain` in `edits.rs`, plus the caller side in `world.rs`.
 
+Confirmed on hardware, 2026-12-28 (attract mode, 60 fps capture card, the disc
+built at `06aa5c7`): the demo plays through with no held picture. The longest
+near-static stretch in a 96-second take is about 0.35 s, and it is a slow pan
+close to a wall rather than a repeated frame; the 0.5 s-plus holds the report
+was about do not occur. The demo's heaviest recorded frames do play as slight
+slow motion, which is the spreading working.
+
 ## 2026-12-27: the twenty-second stall in the explosion lab
 
 Manny: "it freezes for a solid 20 seconds in the explosion demo." No rule
