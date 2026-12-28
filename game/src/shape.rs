@@ -15,11 +15,14 @@
 use crate::bstate::{self, kind_of, state_of};
 use crate::tex;
 use crate::{
-    BED, DOOR_C, FENCE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, RSTORCH, SIGN, SLAB, STAIRS_E,
-    STAIRS_N, STAIRS_S, STAIRS_W, TORCH, WIRE,
+    BED, DOOR_C, FENCE, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, RSTORCH, SIGN, SLAB,
+    STAIRS_E, STAIRS_N, STAIRS_S, STAIRS_W, TORCH, WIRE,
 };
 
 pub const MAX_PARTS: usize = 5;
+/// A fence draws up to a post and two rails for each of its four sides; only
+/// the renderer's fence path needs this many boxes.
+pub const FENCE_PARTS: usize = 9;
 /// Marks a face that is not drawn.
 pub const NO_TILE: u8 = 0xFF;
 
@@ -152,11 +155,65 @@ fn aimed(p: Part, dir: u8) -> Part {
     }
 }
 
-fn push(out: &mut [Part; MAX_PARTS], n: &mut usize, p: Part) {
-    if *n < MAX_PARTS {
+fn push(out: &mut [Part], n: &mut usize, p: Part) {
+    if *n < out.len() {
         out[*n] = p;
         *n += 1;
     }
+}
+
+/// The boxes of a fence that joins the neighbours in `mask` (bit 0 +X,
+/// bit 1 -X, bit 2 +Z, bit 3 -Z): the central post, then two rails per joined
+/// side, at the post's heights 6..9 and 12..15, running out to the cell edge
+/// where the neighbour's own rails begin. The renderer calls this with the
+/// live neighbour mask; `parts` returns a post plus one tall box per side,
+/// which is the area the crosshair (which has no world to read) accepts.
+pub fn fence_parts(mask: u8, out: &mut [Part; FENCE_PARTS]) -> usize {
+    let mut n = 0;
+    push(
+        out,
+        &mut n,
+        part([6, 0, 6, 10, 16, 10], all(tex::T_WOOD_SIDE)),
+    );
+    // +X, -X, +Z, -Z: the low rail then the high one.
+    const SIDE: [(u8, [u8; 6], [u8; 6]); 4] = [
+        (0x01, [10, 6, 6, 16, 9, 10], [10, 12, 6, 16, 15, 10]),
+        (0x02, [0, 6, 6, 6, 9, 10], [0, 12, 6, 6, 15, 10]),
+        (0x04, [6, 6, 10, 10, 9, 16], [6, 12, 10, 10, 15, 16]),
+        (0x08, [6, 6, 0, 10, 9, 6], [6, 12, 0, 10, 15, 6]),
+    ];
+    let mut i = 0;
+    while i < 4 {
+        if mask & SIDE[i].0 != 0 {
+            push(out, &mut n, part(SIDE[i].1, all(tex::T_WOOD_SIDE)));
+            push(out, &mut n, part(SIDE[i].2, all(tex::T_WOOD_SIDE)));
+        }
+        i += 1;
+    }
+    n
+}
+
+/// The fence boxes the crosshair and body tests see: the post and one box per
+/// side covering both rails.
+fn fence_pick_parts(out: &mut [Part; MAX_PARTS]) -> usize {
+    let mut n = 0;
+    push(
+        out,
+        &mut n,
+        part([6, 0, 6, 10, 16, 10], all(tex::T_WOOD_SIDE)),
+    );
+    const SIDE: [[u8; 6]; 4] = [
+        [10, 6, 6, 16, 15, 10],
+        [0, 6, 6, 6, 15, 10],
+        [6, 6, 10, 10, 15, 16],
+        [6, 6, 0, 10, 15, 6],
+    ];
+    let mut i = 0;
+    while i < 4 {
+        push(out, &mut n, part(SIDE[i], all(tex::T_WOOD_SIDE)));
+        i += 1;
+    }
+    n
 }
 
 /// The boxes of block `b` (any cell, state included), in drawing order. Empty
@@ -178,11 +235,31 @@ pub fn parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
             };
             push(out, &mut n, part(step, all(tex::T_COBBLE)));
         }
-        FENCE => push(
-            out,
-            &mut n,
-            part([6, 0, 6, 10, 16, 10], all(tex::T_WOOD_SIDE)),
-        ),
+        FENCE => n = fence_pick_parts(out),
+        FENCE_GATE => {
+            let f = bstate::gate_facing(b);
+            let wood = all(tex::T_WOOD_SIDE);
+            let plank = all(tex::T_PLANK);
+            // Laid out for facing 0: the closed gate spans the cell across
+            // the placer's look, its panel coplanar with the fence line, the
+            // two frame posts at the cell edges. Open, the three bars swing
+            // back against the -X post (the leaf folded into the cell) while
+            // the posts stay put, exactly like a fence gate whose leaf is
+            // swung open.
+            if bstate::gate_open(b) {
+                push(out, &mut n, turned(part([0, 0, 6, 2, 16, 10], wood), f));
+                push(out, &mut n, turned(part([14, 0, 6, 16, 16, 10], wood), f));
+                push(out, &mut n, turned(part([2, 2, 2, 6, 4, 14], plank), f));
+                push(out, &mut n, turned(part([2, 7, 2, 6, 9, 14], plank), f));
+                push(out, &mut n, turned(part([2, 12, 2, 6, 14, 14], plank), f));
+            } else {
+                push(out, &mut n, turned(part([0, 0, 6, 2, 16, 10], wood), f));
+                push(out, &mut n, turned(part([14, 0, 6, 16, 16, 10], wood), f));
+                push(out, &mut n, turned(part([2, 2, 6, 14, 4, 10], plank), f));
+                push(out, &mut n, turned(part([2, 7, 6, 14, 9, 10], plank), f));
+                push(out, &mut n, turned(part([2, 12, 6, 14, 14, 10], plank), f));
+            }
+        }
         DOOR_C => {
             let f = bstate::door_facing(b);
             let tile = if bstate::door_upper(b) {
@@ -401,6 +478,16 @@ const fn class_of(b: u8) -> u8 {
         // The fence stays a whole solid cell for the body (a fence is 1.5 high
         // in Java, which the player cannot jump), though it draws as a post.
         FENCE => SHAPE,
+        // A closed gate is a full cell like the fence; an open one is the
+        // posts and a folded-back leaf, so only its boxes would matter -- and
+        // those are clear of the walkway.
+        FENCE_GATE => {
+            if bstate::state_of_c(b) & 1 != 0 {
+                SHAPE | BODY_NO
+            } else {
+                SHAPE
+            }
+        }
         _ => 0,
     }
 }
@@ -672,6 +759,49 @@ mod tests {
     fn a_ray_inside_a_part_enters_at_zero() {
         let o = [10, 10, 10];
         assert_eq!(ray_hit(SLAB, 0, 0, 0, o, [4096, 0, 0], 400), Some(0));
+    }
+
+    #[test]
+    fn a_fence_joins_each_neighbour_with_two_rails() {
+        let mut ps = [EMPTY; FENCE_PARTS];
+        assert_eq!(fence_parts(0, &mut ps), 1, "a lone fence is its post");
+        assert_eq!(fence_parts(0x0F, &mut ps), 9, "post + two rails per side");
+        // With only +X joined, the arms run from the post (x=10) to the edge.
+        assert_eq!(fence_parts(0x01, &mut ps), 3);
+        assert_eq!(ps[1].b[0], 10);
+        assert_eq!(ps[1].b[3], 16);
+        assert_eq!(ps[1].b[1], 6);
+        assert_eq!(ps[2].b[1], 12);
+        assert_eq!(fence_parts(0x08, &mut ps), 3);
+        assert_eq!(ps[1].b[2], 0);
+        assert_eq!(ps[1].b[5], 6);
+        // The picking boxes are the post plus one tall arm per side.
+        let mut pp = [EMPTY; MAX_PARTS];
+        assert_eq!(parts(FENCE, &mut pp), 5);
+        assert_eq!(pp[0].b, [6, 0, 6, 10, 16, 10]);
+    }
+
+    #[test]
+    fn a_gate_opens_into_the_cell_and_stops_blocking() {
+        let mut ps = [EMPTY; MAX_PARTS];
+        for f in 0..4 {
+            let closed = bstate::gate(false, f);
+            assert_eq!(parts(closed, &mut ps), 5, "two posts and three bars");
+            assert_eq!(solid(closed), Solid::Full);
+            let open = bstate::gate(true, f);
+            assert_eq!(parts(open, &mut ps), 5);
+            assert_eq!(solid(open), Solid::No);
+        }
+        // Facing 0: the closed panel spans x at the cell's middle depth, and
+        // the open bars fold back along the -X post.
+        assert_eq!(parts(bstate::gate(false, 0), &mut ps), 5);
+        assert_eq!(ps[0].b, [0, 0, 6, 2, 16, 10]);
+        assert_eq!(ps[2].b, [2, 2, 6, 14, 4, 10]);
+        assert_eq!(parts(bstate::gate(true, 0), &mut ps), 5);
+        assert_eq!(ps[2].b, [2, 2, 2, 6, 4, 14]);
+        // Facing 1 turns the panel to span z.
+        assert_eq!(parts(bstate::gate(false, 1), &mut ps), 5);
+        assert_eq!(ps[2].b, [6, 2, 2, 10, 4, 14]);
     }
 
     #[test]
