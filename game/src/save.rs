@@ -30,17 +30,26 @@ use psx_mc::{
 
 /// Payload magic. A new layout bumps VERSION and teaches `layout` where its
 /// sections moved. Since 1.1.0 (VOXS v26) the reader keeps the current format
-/// plus the previous two *released* ones: v28 reads v26 and v25, and v27 (an
-/// unreleased in-development format) is not read. v27 rewrote only the packed
-/// edit section's encoding (edits.rs); v28 adds the y high bits for 128-tall
-/// chunks there, with the layout otherwise unchanged.
+/// plus the previous two *released* ones, and refuses anything else at the
+/// version field. v27 (unreleased) rewrote only the packed edit section's
+/// encoding (edits.rs); v28 adds the y high bits for 128-tall chunks there,
+/// with the layout otherwise unchanged.
+///
+/// v29 changes no byte of the layout: it is a v28 payload with a newer version
+/// word, and exists as a fence. A pre-1.3 build reads a v28 card, ignores
+/// `mode::FLAG_ALPHA` and generates Classic terrain over an Alpha world, and
+/// `bstate::migrate` turns the fence-gate block states into AIR; the version
+/// field makes such a build refuse the card instead.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 28;
-/// Can this build read a payload written as `ver`? The rolling window is the
-/// two released formats below v28 (v26, v25); v27 was in development only and
+const VERSION: u16 = 29;
+/// Can this build read a payload written as `ver`? v29 plus the released
+/// formats in the window (v28, v26, v25). v27 was in development only and
 /// rewrote the packed edit section, so it is refused rather than half-read.
+/// v25 stays one release longer than the rule would ask: the committed demo
+/// snapshots (DEMO1..6, DEMO8) are still v25 and are read through this same
+/// reader, and re-recording them on the 1.3 tree is what retires it.
 const fn readable(ver: u16) -> bool {
-    matches!(ver, 25 | 26 | VERSION)
+    matches!(ver, 25 | 26 | 28 | VERSION)
 }
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
@@ -227,8 +236,11 @@ pub(crate) const DEMO_TITLE: &str = "VOXIDE DEMO";
 // Version 28 raises the world to 128 blocks and stores each edit record's
 // seventh y bit in form-specific spare bits (edits.rs): the marker becomes
 // V28_MARK, runs and chunk-local boxes use their high flag bits, and the
-// extended world box grows to 8 bytes. The reader parses v25/v26 legacy
-// packed sections and v28; older saves go through docs/SAVE-CONVERSION.md.
+// extended world box grows to 8 bytes.
+// Version 29 is byte-identical to v28 apart from the version word (see the
+// VERSION comment); it exists to fence 1.3 cards off from 1.2 builds. The
+// reader parses v25/v26 legacy packed sections and v28/v29; older saves go
+// through docs/SAVE-CONVERSION.md.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
 const OFF_INV: usize = 52;
@@ -2022,9 +2034,7 @@ pub(crate) fn payload_valid(buf: &[u8]) -> bool {
         return false;
     }
     let ver = get_u16(buf, 4);
-    // Structure only: a v24 demo snapshot must validate before playback sets
-    // the legacy flag (`load_payload` is what then insists on it).
-    if !readable(ver) && ver != 24 {
+    if !readable(ver) {
         return false;
     }
     let l = layout(ver);

@@ -17,7 +17,10 @@ pub const FLAG_CREATIVE_INV: u8 = 32;
 /// so an old card loads as Classic without any conversion. New worlds set
 /// this bit by default.
 pub const FLAG_ALPHA: u8 = 64;
-/// All flags this build understands (older loaders masked with 7).
+/// All flags this build understands (older loaders masked with 7). Every bit
+/// of the byte is now named and bit 7 stays 0: a new option needs a VOXS bump,
+/// because `save::readable` refuses a newer version outright rather than
+/// masking bits it does not know.
 pub const FLAG_MASK: u8 =
     FLAG_CREATIVE | FLAG_FLAT | FLAG_PEACEFUL | FLAG_SKY | FLAG_TIME_LOCK | FLAG_CREATIVE_INV | FLAG_ALPHA;
 
