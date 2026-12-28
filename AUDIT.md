@@ -31,6 +31,16 @@ Deliberate deviations from Java, all for the same reason (no per-cell 3D field):
 - Alpha only. A Classic world must regenerate the 1.2 underground it was saved
   with, and a Sky Islands world's columns are too thin to hold a room.
 
+Saved takes: every committed demo snapshot except DEMO7 is VOXS v25 with the
+Alpha bit clear (Castle Town, Metropolis, Cathedral, Sun Pyramid, Sky Citadel,
+Harbor, the mine), so it still regenerates the 1.2 underground byte for byte --
+a Classic world cannot see a chamber. DEMO7 (`THEWORLD`, v28, Alpha, recorded
+on this tree before the chambers landed) was replayed against the generators
+with and without chambers on the host: eleven checkpoints spread over the whole
+take (frames 1354..14663, including the loop back to the start) were identical
+in player position, health and air. The take's start column is a wander, not a
+room, and the 1.18-style rooms it passes over are held under the ground guard.
+
 Mesh budget, measured rather than assumed (the roadmap's open question):
 `MAX_FACES = 3000` per chunk. With chambers live, walking two seeds across ~20
 chunks each through the host build of the real PS1 mesher, the largest committed
