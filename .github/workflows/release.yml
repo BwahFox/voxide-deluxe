@@ -55,7 +55,13 @@ jobs:
           # PC package is built only on branches that carry pc/; the PS1-only release
           # branch ships the PS1 zip while PC parity remains deferred on pc-port.
           if [ -f pc/Cargo.toml ]; then
-            (cd pc/target/release && zip -9 "../../../dist-release/VoXide-${tag}-PC-linux-x86_64.zip" voxide-pc voxide-map-editor)
+            # voxide-pc reads its sounds, music, layouts and disc demos from an
+            # assets/ folder beside it; without one it runs mute and demo-less.
+            stage="$(mktemp -d)"
+            cp pc/target/release/voxide-pc pc/target/release/voxide-map-editor "$stage/"
+            cp --parents assets/sfx/pak/chunk_3000.bin assets/intro/INTRO.XA \
+              assets/music/MUSIC*.XA assets/layouts/LAYOUT*.DAT assets/demos/DEMO*.VXD "$stage/"
+            (cd "$stage" && zip -9 -r "$GITHUB_WORKSPACE/dist-release/VoXide-${tag}-PC-linux-x86_64.zip" .)
             cp pc/README.md "dist-release/PC-README.md"
           else
             echo "PC port deferred (no pc/ on this branch); packaging PS1 release only"
