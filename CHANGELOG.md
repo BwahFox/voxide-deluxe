@@ -2,6 +2,23 @@
 
 ## 1.3.0 | unreleased
 
+- **The underground has rooms now.** Under the Alpha cave tunnels, 1.3 carves
+  open chambers: one room per two-chunk lattice cell, 8..13 blocks wide and
+  4..7 tall, with neighbouring rooms overlapping into a cavern system the
+  wanderers cut tunnels through. Rooms sit under the column's own surface
+  (higher inside a mountain) and keep the same three-block roof guard as the
+  tunnels, so a room can never open a hole to the sky. Only Alpha worlds get
+  them: Classic still regenerates its 1.2 underground, and Sky Islands' thin
+  columns are left alone. Measured mesh cost: the busiest chunk mesh was 1316
+  faces on a long walk, against `MAX_FACES = 3000` (pre-chamber peak 1219).
+
+- **The square and triangle button hints are drawn glyphs.** Every menu hint,
+  slot prompt and tutorial toast already shares one badge (colored pill, 8px
+  glyph); the square and triangle were text stand-ins, `[]` and `/\`. They are
+  now a 9px hollow square and an 11px hollow triangle in the same PlayStation
+  tints, centred in the same pill so every layout keeps its coordinates. The
+  lettered X and O already *are* the cross and circle, so they stay as text.
+
 - **A door that swings into the player pushes them aside instead of lifting
   them.** Opening the door whose own cell you are standing in (or having a door
   or piston grow into the body any other way) left the player inside that

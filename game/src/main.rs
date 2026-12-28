@@ -2939,6 +2939,40 @@ fn badge_tint(key: &str) -> (u8, u8, u8) {
     }
 }
 
+/// The PlayStation square and triangle have no ASCII glyph, and the old text
+/// stand-ins ("[]" and "/\") read as punctuation beside the lettered X and O.
+/// Draw the real outlines: a 9px hollow square and an 11px hollow triangle,
+/// centred in the badge's glyph cell. `now` picks the immediate (pause/menu)
+/// path over the double-buffered HUD one. The pill keeps its text-sized width,
+/// so every hint and toast lays out exactly as before.
+fn badge_shape(key: &str, x: i16, y: i16, w: i16, tint: (u8, u8, u8), now: bool) {
+    let put = |px: i16, py: i16, pw: i16, ph: i16| {
+        if now {
+            rect_now(px, py, pw, ph, tint.0, tint.1, tint.2);
+        } else {
+            rect(px, py, pw, ph, tint.0, tint.1, tint.2);
+        }
+    };
+    if key == "[]" {
+        let gx = x + (w - 9) / 2;
+        put(gx, y, 9, 1);
+        put(gx, y + 8, 9, 1);
+        put(gx, y + 1, 1, 7);
+        put(gx + 8, y + 1, 1, 7);
+    } else {
+        // "/\": two pixels a row widening to the base, then the base itself.
+        let gx = x + (w - 11) / 2;
+        let mut r = 0;
+        while r < 8 {
+            let t = r * 5 / 8;
+            put(gx + 5 - t, y + r, 1, 1);
+            put(gx + 5 + t, y + r, 1, 1);
+            r += 1;
+        }
+        put(gx, y + 8, 11, 1);
+    }
+}
+
 /// The hint toast, console-edition style: panel chrome, badge, dark ink.
 fn draw_tutorial(font: &FontAtlas) {
     let (step, t, on) = unsafe { (TUT_STEP, TUT_TIMER, TUT_ENABLED) };
@@ -6311,7 +6345,11 @@ fn badge_now(font: &FontAtlas, x: i16, y: i16, key: &str, tint: (u8, u8, u8)) ->
     let w = key.len() as i16 * 8 + 7;
     rect_now(x + 1, y - 2, w - 2, 12, 0x22, 0x22, 0x22);
     rect_now(x, y - 1, w, 10, 0x22, 0x22, 0x22);
-    text_now(font, x + 4, y, key, tint);
+    if key == "[]" || key == "/\\" {
+        badge_shape(key, x, y, w, tint, true);
+    } else {
+        text_now(font, x + 4, y, key, tint);
+    }
     x + w
 }
 
@@ -15972,7 +16010,11 @@ fn ui_badge(font: &FontAtlas, x: i16, y: i16, key: &str, tint: (u8, u8, u8)) -> 
     // at 8px glyph scale.
     rect(x + 1, y - 2, w - 2, 12, 0x22, 0x22, 0x22);
     rect(x, y - 1, w, 10, 0x22, 0x22, 0x22);
-    ui_text(font, x + 4, y, key, tint);
+    if key == "[]" || key == "/\\" {
+        badge_shape(key, x, y, w, tint, false);
+    } else {
+        ui_text(font, x + 4, y, key, tint);
+    }
     x + w
 }
 
