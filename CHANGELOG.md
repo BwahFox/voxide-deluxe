@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1 | 2026-12-28
 
 - **Jumping under a low roof no longer shoves you sideways.** 1.3.0's door
   push-out ran whenever the finished position still collided, but the collision
@@ -36,7 +36,7 @@
 
 - **The Sky Citadel demo is off the 1.3 disc.** DEMO5 desynced on the 1.3 tree
   and is retired rather than shipped: the file is deleted and the attract pool
-  is DEMO1..4 and DEMO6..8. Fresh takes for the retired slot arrive in 1.3.1.
+  is DEMO1..4 and DEMO6..8. The slot stays empty in 1.3.1.
 
 - **The underground has rooms now.** Under the V2 cave tunnels, 1.3 carves
   open chambers: one room per two-chunk lattice cell, 8..13 blocks wide and

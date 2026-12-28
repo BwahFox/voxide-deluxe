@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.3.0
+VoXide Deluxe (PSX)  -  v1.3.1
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -10,7 +10,17 @@ non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
 native PC port ships as a separate Linux x86_64 zip with the map editor and PC
 README.
 
-New in v1.3.0 (the terrain release):
+New in v1.3.1 (a fix for 1.3.0):
+- Touching a low ceiling with your head no longer shoves you a quarter of a
+  block sideways. The 1.3.0 door push-out mistook a head resting on a ceiling
+  for a body stuck in a block. Doors, gates and pistons still slide you out.
+- The Harbor Lighthouse and THEWORLD demos play to the end again; the same bug
+  threw them off after 45 seconds and a minute.
+- Every disc demo is now replayed and checked against a recorded state tape
+  before a release. The Sky Citadel slot (DEMO5) stays empty.
+- Saves are unchanged: VOXS v29, the same as 1.3.0.
+
+Includes the v1.3.0 release (the terrain release):
 - 1.18-style cave chambers under the V2 cave tunnels: ellipsoid rooms on a
   two-chunk lattice, 8..13 blocks wide and 4..7 tall, overlapping into cavern
   systems the wandering caves cut through. A room sits under its own column's
