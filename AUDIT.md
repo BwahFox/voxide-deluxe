@@ -28,13 +28,13 @@ Deliberate deviations from Java, all for the same reason (no per-cell 3D field):
 - the roof guard is the tunnel disc's: carve only where `y < top - 2` for that
   column, so a room never opens a hole to the sky. Water is not carved through,
   which makes a room that meets the sea read as an aquifer wall;
-- V2 only. A Classic world must regenerate the 1.2 underground it was saved
+- V2 only. A V1 world must regenerate the 1.2 underground it was saved
   with, and a Sky Islands world's columns are too thin to hold a room.
 
 Saved takes: every committed demo snapshot except DEMO7 is VOXS v25 with the
 V2 bit clear (Castle Town, Metropolis, Cathedral, Sun Pyramid, Sky Citadel,
 Harbor, the mine), so it still regenerates the 1.2 underground byte for byte --
-a Classic world cannot see a chamber. DEMO7 (`THEWORLD`, v28, V2, recorded
+a V1 world cannot see a chamber. DEMO7 (`THEWORLD`, v28, V2, recorded
 on this tree before the chambers landed) was replayed against the generators
 with and without chambers on the host: eleven checkpoints spread over the whole
 take (frames 1354..14663, including the loop back to the start) were identical

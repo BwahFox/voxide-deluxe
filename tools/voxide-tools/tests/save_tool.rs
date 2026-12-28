@@ -328,7 +328,7 @@ fn convert_rewrites_v27_sections_to_v28() {
 fn a_v29_card_is_inspected_and_kept_at_v29() {
     // v29 is v28's payload with a newer version word (the 1.3 fence), so the
     // tools must read it and must never quietly rewrite it as v28 -- that
-    // would hand a 1.3 world to a 1.2 build that regenerates Classic terrain
+    // would hand a 1.3 world to a 1.2 build that regenerates V1 terrain
     // under it.
     let mut e = Box::new(Edits::new());
     assert!(e.record(0, 8, 70, 4, 3));

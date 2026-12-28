@@ -9,7 +9,7 @@ current save format plus the **previous two released formats**:
 - **v29** (1.3) reads and converts **v28**, **v26** and **v25** saves on load.
   It changes no byte of the layout: a v29 payload is a v28 payload with a newer
   version word, so the version field is the whole point. A 1.2 build reads a
-  v28 card, ignores `mode::FLAG_ALPHA` and generates Classic terrain over a
+  v28 card, ignores `mode::FLAG_ALPHA` and generates V1 terrain over a
   V2 world, and turns the fence-gate block states into AIR; at v29 it refuses
   the card instead. v25 stays one release longer than the rule asks because the
   committed demo snapshots are still v25 (see **Demos** below); re-recording
