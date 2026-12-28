@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.2.0
+VoXide Deluxe (PSX)  -  v1.3.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -9,6 +9,38 @@ license/splash screen. It includes the Purring Cat Studios boot intro and its
 non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
 native PC port ships as a separate Linux x86_64 zip with the map editor and PC
 README.
+
+New in v1.3.0 (the terrain release):
+- 1.18-style cave chambers under the V2 cave tunnels: ellipsoid rooms on a
+  two-chunk lattice, 8..13 blocks wide and 4..7 tall, overlapping into cavern
+  systems the wandering caves cut through. A room sits under its own column's
+  surface, never opens the last three blocks of ground to the sky, and stops at
+  water. V1 and Sky Islands keep their old underground.
+- A retuned overworld generator, `V2`, now first on `CREATE NEW WORLD`, with
+  1.2's world kept as `V1`: longer landforms, broad massifs, flat-topped stone
+  buttes, grass further up the hills, no one-column fins on the coast, and
+  caves that can reach inside mountains. `V2` tops out at 100 blocks; `V1`
+  stays at 124 and regenerates exactly the 1.2 terrain for saved worlds.
+- Fence gates and joined fences: place a gate in a fence line, swing it with
+  L2, craft it from 2 planks and 4 sticks. Fences draw both rails toward every
+  fence or gate beside them, including across chunk borders. Layout revision 2
+  freezes the new catalogue entry and recipe; revisions 0 and 1 are unchanged.
+- The square and triangle button hints are drawn glyphs in the same
+  PlayStation tints as the lettered cross and circle, centred in the existing
+  pills.
+- A door that swings into the player slides them out sideways at the same
+  height instead of lifting them a block a tick into its upper half.
+- VOXS v29: a 1.2 build refuses a 1.3 card with `SAVE CANNOT BE READ` instead
+  of regenerating V1 terrain under it and dropping gates. The payload is
+  byte-identical to v28; the reader still covers v28, v26 and v25.
+- Demo playback is one pass of the game loop per recorded frame again, so a
+  take keeps its recorded world. The Sky Citadel take (DEMO5) desynced on this
+  tree and is retired for 1.3.0; the attract pool is DEMO1..4 and DEMO6..8.
+- The mine demo's crater is logged as fewer, larger boxes and lands in one
+  shift, and a world save and a demo take share one 16 KB match-finder table.
+  Shipping PS1 link leaves 43,560 B free RAM with 41,672 B boot-overlay
+  headroom; version bumped to 1.3.0 (`VERSION`, crate manifests/locks, release
+  docs).
 
 New in v1.2.0 (the tall-world release):
 - The world is 128 blocks tall. Chunks are 16x16x128 in the generator, mesher,
