@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The PC download has its sounds, music, layouts and demos.** The release zip
+  held only the two programs, so a copy run outside the repository was mute and
+  had no disc demos. The packaging step now adds the `assets/` files the game
+  reads. The 1.3.1 zip was replaced on the release page.
+
 ## 1.3.1 | 2026-12-28
 
 - **Jumping under a low roof no longer shoves you sideways.** 1.3.0's door
