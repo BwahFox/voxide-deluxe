@@ -65,12 +65,13 @@ if you want to move a payload without booting the game.
 The demo files on the disc each embed a starting snapshot and the recorded
 input; the snapshot is only ever read, never converted or re-saved.
 
-- DEMO1..DEMO6 and DEMO8 embed VOXS v25 snapshots, inside the v29 window.
+- DEMO1..DEMO4 and DEMO6..DEMO8 embed VOXS v25 snapshots, inside the v29
+  window (DEMO5 was retired in 1.3).
 - DEMO7 (Greenvale) was the last demo carrying a v24 snapshot and was
   **retired in 1.3**, together with the demo-only reader and the pre-v25
   inventory path it kept linked. Its slot now holds a fresh four-block take
   recorded on the 1.3 tree (VOXS v28 snapshot, layout revision 1), so the
-  attract pool stays DEMO1..8. A v24 *world* is still not read; convert it in
+  attract pool is DEMO1..4 and DEMO6..8. A v24 *world* is still not read; convert it in
   an older build, and a v24 *demo* is refused outright (`payload_valid` no
   longer has the structure-only exception).
 - `demo-inspect assets/demos/DEMO*.VXD` prints each file's body codec and the

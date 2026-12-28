@@ -3,8 +3,10 @@
 Status: implemented in 0.9.0 and shipped in 0.9.1; the 1.0 attract pack
 refreshed DEMO1..6 and DEMO8 to VOXS v25/layout revision 1, and 1.3 replaced
 the retired Greenvale v24 DEMO7 with a fresh four-block take (layout revision
-1). The format, guards, card writes, pruning, CD attract path and host builder
-below are live; no new large static buffer is used.
+1). DEMO5 (Sky Citadel) was retired for the 1.3 release after its take
+desynced, so the shipped CD pool is DEMO1..4 and DEMO6..8. The format, guards,
+card writes, pruning, CD attract path and host builder below are live; no new
+large static buffer is used.
 
 Implementation notes (0.9.0):
 
@@ -41,9 +43,10 @@ Implementation notes (0.9.0):
   tape; `--god`, `--hide-hud`, `--fly` set the starting cheat header flags);
   `assets/demos/DEMO1.VXD`..`DEMO8.VXD` are the committed CD attract demos, one
   recorded take per original example world (Castle Town, Metropolis, Grand
-  Cathedral, Sun Pyramid, Sky Citadel, Harbor Lighthouse, a personal survival
-  tour, Dwarven Deep Mine; DEMO7 is the 1.3 replacement for the retired
-  Greenvale take), packaged by `make pack` with `--file`.
+  Cathedral, Sun Pyramid, Harbor Lighthouse, a personal survival tour, Dwarven
+  Deep Mine; DEMO7 is the 1.3 replacement for the retired Greenvale take and
+  DEMO5's Sky Citadel slot is retired, so the shipped pool is DEMO1..4 and
+  DEMO6..8), packaged by `make pack` with `--file`.
   `tools/voxide-tools/src/bin/demo-convert.rs` converts v1 `.VXD` files or
   cards (`BESLES-00000VXDEMO*`) in place to v2.
 - `TITLE_DEMO`/`TITLE_ATTRACT`/`TITLE_NOTICE` drive the title demo request,

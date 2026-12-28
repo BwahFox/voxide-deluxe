@@ -348,10 +348,11 @@ scaling/input mapping, and the separate map editor/CLI tools.
 - DEMO7 (Greenvale) was retired in 1.3. Its snapshot was the last VOXS v24
   payload, and it kept the pre-v25 inventory path (`legacy`, `hand::decide`,
   the old tabbed screen) linked: 13,440 B of code. The slot now holds a fresh
-  four-block take recorded on the 1.3 tree, so the attract pool is still
-  DEMO1..8 and `make pack` packages whatever `assets/demos/DEMO*.VXD` files
-  exist. Only data overlays come off the disc (LAYOUT<n>.DAT); there is no
-  code-overlay loader.
+  four-block take recorded on the 1.3 tree. DEMO5 (Sky Citadel) was retired
+  for the 1.3 release after it desynced, so the attract pool is DEMO1..4 and
+  DEMO6..8 and `make pack` packages whatever `assets/demos/DEMO*.VXD` files
+  exist (the scan skips the missing name). Only data overlays come off the
+  disc (LAYOUT<n>.DAT); there is no code-overlay loader.
 
 ### Save-format changes
 

@@ -902,15 +902,16 @@ Greenvale DEMO7 15,144 -> 13,149), the world snapshot loses a third (DEMO7
 (DEMO7 8,290 -> 1,637).
 
 The 1.3 pack replaces the retired Greenvale demo with a new four-block take
-(`THEWORLD`): 48,534 -> 28,788 B, 6 -> 4 blocks. The seven shipped demos now
-total **163,619 -> 105,375 B (24 -> 17 blocks)**; seven of the eight in the
-table drop at least one block.
+(`THEWORLD`): 48,534 -> 28,788 B, 6 -> 4 blocks. DEMO5 (Sky Citadel) was then
+retired for the 1.3.0 release, so the disc carries seven takes, DEMO1..4 and
+DEMO6..8: **142,676 -> 91,250 B (21 -> 15 blocks)**, 64% of the original.
 
 A recorded demo on the card uses the same codec, so a card holds noticeably
 more of them: the eight 1.2 CD demos together went from 22 blocks to 16. With
-the 1.3 sizes, only the seven-demo set that leaves DEMO7 out fits the 14 data
-blocks a card has left after its settings file (all the two-block demos total
-13); before compression, only five fit.
+the 1.3 sizes the seven takes total 15 blocks, so a card with its settings
+file taking the last of 15 blocks cannot hold DEMO7 alongside the rest; the
+six remaining takes total 11 and fit. Before compression, only five 1.2 demos
+fit.
 
 ### Proved on the console
 

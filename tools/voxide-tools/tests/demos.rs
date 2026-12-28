@@ -116,7 +116,7 @@ fn the_demo_bodies_actually_shrink() {
     );
     assert_eq!(
         (verbatim, stored, blocks_before, blocks_after),
-        (163_619, 105_375, 24, 17),
+        (142_676, 91_250, 21, 15),
         "the committed demo sizes changed: re-measure docs/MEGA-EDITS.md"
     );
 }

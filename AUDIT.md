@@ -32,9 +32,10 @@ Deliberate deviations from Java, all for the same reason (no per-cell 3D field):
   with, and a Sky Islands world's columns are too thin to hold a room.
 
 Saved takes: every committed demo snapshot except DEMO7 is VOXS v25 with the
-V2 bit clear (Castle Town, Metropolis, Cathedral, Sun Pyramid, Sky Citadel,
-Harbor, the mine), so it still regenerates the 1.2 underground byte for byte --
-a V1 world cannot see a chamber. DEMO7 (`THEWORLD`, v28, V2, recorded
+V2 bit clear (Castle Town, Metropolis, Cathedral, Sun Pyramid, Harbor, the
+mine), so it still regenerates the 1.2 underground byte for byte -- a V1 world
+cannot see a chamber. (The Sky Citadel take was retired from the 1.3 disc
+after it desynced.) DEMO7 (`THEWORLD`, v28, V2, recorded
 on this tree before the chambers landed) was replayed against the generators
 with and without chambers on the host: eleven checkpoints spread over the whole
 take (frames 1354..14663, including the loop back to the start) were identical
