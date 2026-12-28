@@ -3196,23 +3196,23 @@ pub fn main() {
         // Demo playback wall-clock pacing: recorded frames carry sim_n ticks
         // each; consume them at one recorded tick per VBlank so a demo plays at
         // real-time speed even on a host/console whose render rate is below
-        // the recording's frame rate. Frames ahead of schedule hold the
-        // previous picture instead of advancing early.
+        // the recording's frame rate. Frames behind schedule skip rendering
+        // (still stepping sim + deterministic streaming); frames ahead of
+        // schedule hold the previous picture instead of advancing early.
         //
-        // A recorded frame that ran many ticks on the machine that recorded it
-        // (a hitch there) is played over several frames of at most
-        // `PLAY_TICKS_MAX` ticks, so the demo moves through the hitch instead of
-        // showing one frozen picture for its whole length: DEMO8's mine hitches
-        // are 30 ticks, half a second with nothing drawn.
-        const PLAY_TICKS_MAX: u32 = 2;
+        // A recorded frame is exactly one pass of this loop, always. The
+        // recording ran its `sim_n` ticks, the per-frame work once and
+        // `frame += 1` once, so playback must do the same: per-frame state is
+        // what makes a demo deterministic (`frame` seeds action/drop/particle
+        // rolls, `slack` spends its fixed DEMO_UNITS per frame, streaming takes
+        // its deterministic slice count per frame). Splitting a recorded frame
+        // over several passes runs each of those again and replays a different
+        // world: that is how DEMO7 desynced. Never split it here; a frame that
+        // took many ticks on the machine that recorded it is a held picture for
+        // as long as it took, and that is the honest replay.
         let mut play_clock_on = false;
         let mut play_start_vbl = 0u32;
         let mut play_ticks = 0u32;
-        // Ticks the recorded frame being played still owes, and that frame.
-        let mut play_pend: Option<(demo::FrameState, u32)> = None;
-        // Index of the recorded frame being played (the demo's jukebox table
-        // names frames, and spreading a frame must not age the table).
-        let mut play_rec_frame = u32::MAX;
         let mut cast_t: u16 = 0; // fishing: frames until a bite while the rod is cast
         let mut swing: u32 = 0; // held-item swing countdown in sim ticks (mine/place/attack)
         let mut dig_t: u32 = 0; // sim ticks since the last dig sound
@@ -3327,46 +3327,29 @@ pub fn main() {
             // tick clock keeps their wall duration at one sim tick per VBlank so
             // a PC-recorded 60 Hz demo plays correctly on slower PS1 frames.
             let mut play_hold = false;
+            let mut play_skip_render = false;
             let play_frame = if demo_run::playing() {
                 if !play_clock_on {
                     play_clock_on = true;
                     play_start_vbl = interrupts::vblank_count();
                     play_ticks = 0;
-                    play_pend = None;
-                    play_rec_frame = u32::MAX;
                 }
-                if let Some((st, left)) = play_pend {
-                    // The rest of a hitch frame: run its next ticks and keep
-                    // the input state for the ticks that remain.
-                    let n = left.min(PLAY_TICKS_MAX);
-                    play_pend = if left > n { Some((st, left - n)) } else { None };
-                    play_ticks = play_ticks.wrapping_add(n);
-                    let mut st = st;
-                    st.sim_n = n as u8;
-                    Some(st)
+                let elapsed = interrupts::vblank_count().wrapping_sub(play_start_vbl);
+                if elapsed < play_ticks {
+                    play_hold = true;
+                    None
                 } else {
-                    let elapsed = interrupts::vblank_count().wrapping_sub(play_start_vbl);
-                    if elapsed < play_ticks {
-                        play_hold = true;
-                        None
-                    } else if let Some(st) = demo_run::next_playback_frame() {
-                        play_rec_frame = play_rec_frame.wrapping_add(1);
-                        let owed = st.sim_n as u32;
-                        let n = owed.min(PLAY_TICKS_MAX);
-                        if owed > n {
-                            play_pend = Some((st, owed - n));
+                    let f = demo_run::next_playback_frame();
+                    if let Some(st) = f {
+                        if elapsed > play_ticks {
+                            play_skip_render = true;
                         }
-                        play_ticks = play_ticks.wrapping_add(n);
-                        let mut st = st;
-                        st.sim_n = n as u8;
-                        Some(st)
-                    } else {
-                        None
+                        play_ticks = play_ticks.wrapping_add(st.sim_n as u32);
                     }
+                    f
                 }
             } else {
                 play_clock_on = false;
-                play_pend = None;
                 None
             };
             if play_hold {
@@ -3468,7 +3451,7 @@ pub fn main() {
                     };
                     lstick = lv;
                     rstick = rv;
-                    demo_run::apply_audio_at(play_rec_frame);
+                    demo_run::apply_audio_at(frame);
                     if frame == 0 {
                         // The first recorded frame is the baseline: a confirm
                         // button still held as playback starts is not a fresh
@@ -5042,6 +5025,22 @@ pub fn main() {
                 }
                 player.yaw = 0; // face +Z toward the field
                 player.pitch = -240; // slight look-down: see the sprites standing up
+            }
+            if play_skip_render {
+                // This recorded frame is behind the playback clock: advance its
+                // deterministic streaming budget and state, then run the next
+                // recorded frame without spending a present/render on it.
+                world::set_view(cam.x, cam.z, cam.sy, cam.cy);
+                advance_streaming(!demo_run::input_semantic());
+                telemetry::stage_end(50);
+                previous = pad;
+                frame = frame.wrapping_add(1);
+                if !mode::time_locked()
+                    && !(menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS)
+                {
+                    day = day.wrapping_add(sim_n);
+                }
+                continue;
             }
             // No fb.clear: draw_sky's two gouraud triangles cover every pixel of
             // the frame, so the clear was 76.8K pixels of pure GPU overdraw --

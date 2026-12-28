@@ -11,7 +11,6 @@ use crate::*;
 
 const CURSOR: (u8, u8, u8) = (0xFF, 0xE0, 0x40);
 const LABEL: (u8, u8, u8) = (0xE0, 0xE0, 0xE0);
-const GREY: (u8, u8, u8) = (0xA8, 0xA8, 0xA8);
 const SLOT: i16 = 18;
 const COLS: usize = 9;
 const GRID_X: i16 = HOTBAR_X0;
@@ -135,33 +134,37 @@ fn draw_hand_at(x: i16, y: i16) {
     draw_stack(x + 1, y + 1, st, crate::mode::creative());
 }
 
-/// The one-line prompt at the bottom of a slot screen.
-#[inline(never)]
-#[optimize(size)]
-fn prompt_line(font: &FontAtlas, text: &str) {
-    ui_text(font, 16, 194, text, GREY);
-}
-
+/// The one-line prompt at the bottom of a slot screen. Each key gets the same
+/// tinted badge the crafting page uses, so a button reads the same everywhere.
 #[inline(never)]
 #[optimize(size)]
 fn slot_prompt(font: &FontAtlas) {
-    let text = if unsafe { CARRY.is_empty() } {
-        "X TAKE  [] HALF  /\\ QUICK  O BACK"
+    let empty = unsafe { CARRY.is_empty() };
+    let (take, half) = if empty {
+        ("TAKE", "HALF")
     } else {
-        "X PLACE [] ONE   /\\ QUICK  O DROP"
+        ("PLACE", "ONE")
     };
-    prompt_line(font, text);
+    let x = hint_item(font, 16, 194, "X", PS_CROSS, take);
+    let x = hint_item(font, x, 194, "[]", PS_SQUARE, half);
+    let x = hint_item(font, x, 194, "/\\", PS_TRIANGLE, "QUICK");
+    let _ = hint_item(
+        font,
+        x,
+        194,
+        "O",
+        PS_CIRCLE,
+        if empty { "BACK" } else { "DROP" },
+    );
 }
 
 #[inline(never)]
 #[optimize(size)]
 fn catalogue_prompt(font: &FontAtlas) {
-    let text = if unsafe { CARRY.is_empty() } {
-        "X TAKE  /\\ ADD  O BACK"
-    } else {
-        "X TAKE  /\\ ADD  O DROP"
-    };
-    prompt_line(font, text);
+    let empty = unsafe { CARRY.is_empty() };
+    let x = hint_item(font, 16, 194, "X", PS_CROSS, "TAKE");
+    let x = hint_item(font, x, 194, "/\\", PS_TRIANGLE, "ADD");
+    let _ = hint_item(font, x, 194, "O", PS_CIRCLE, if empty { "BACK" } else { "DROP" });
 }
 
 // -- carry helpers ------------------------------------------------------------------

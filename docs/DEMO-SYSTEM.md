@@ -242,6 +242,18 @@ identical to a full render-every-frame playback while the take keeps its
 recorded duration on both PC and PS1; the presenter is capped to 60 Hz during
 demo playback so a fast frame does not race.
 
+One recorded frame is **one pass of the game loop**, and all per-frame work
+runs exactly once in that pass: `frame += 1` and the rolls seeded from it, the
+fixed demo `slack` budget (`DEMO_UNITS`), the deterministic streaming slice
+count, `day += sim_n` and the frame's edge actions. A recorded frame must never
+be split over several display frames to smooth a hitch: each extra pass would
+run that per-frame work again and replay a different world. (1.3 shipped such a
+split for a day and DEMO7 desynced from its first frame that owed more than two
+ticks, identically in the emulator and on the console; see `AUDIT.md`.) A
+recorded frame that owed many ticks therefore holds or skips its picture for as
+long as it took. If a take must not hitch, record it on a tree where the work
+is cheap, or fix the frame cost, rather than splitting it at playback.
+
 ## Input stream
 
 ### Per-frame state
