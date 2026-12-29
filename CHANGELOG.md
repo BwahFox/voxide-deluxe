@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- **Much bigger builds.** A world's edits are kept compressed: about 50,000 fit
+  one memory card, where 20,000 was the limit. Worlds from 1.4 load as they are;
+  a world saved by this version (save format 31) does not load in 1.4.
+- **Faster**, most of all in towns, forests and caves, with less texture warping
+  up close.
+- **LIMIT TO 30 FPS** in VIDEO SETTINGS, for an even frame rate. On for new
+  players on the console; saved settings keep their own value.
+- **Rename worlds**: START on a saved world in WORLDS.
+- **A world can be saved to any card.** The same world there is replaced;
+  another world under the same number is left alone and yours takes a free one.
+- **Text at the default 88% UI size** has letters drawn for it.
+- **Wheat inside a fence no longer disappears**: plants and fences do not share
+  one limit any more.
+- Blasts, and shapes joined by an edit, no longer change blocks they should not.
+
+Before this is released:
+
+- [ ] Play it on a real console: Castle Town, a long save, renaming, swapping
+      cards between saves, and pulling the card in the middle of a save (it must
+      say CARD REMOVED, keep the world, and save when tried again).
+- [ ] Load a 1.4 world, save it, load it again.
+- [ ] Push `main` and `pc-port`; GitHub's demo audit must pass with DEMO8's new
+      tape.
+
 ## 1.4.0 | 2026-12-28
 
 - **A tutorial world.** TUTORIAL WORLD, the second row of WORLDS on the title,
