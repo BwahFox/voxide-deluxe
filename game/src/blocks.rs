@@ -601,7 +601,8 @@ pub fn use_repeater(x: i32, y: i32, z: i32) {
 // ---- Pressure plates.
 
 /// Is something on the plate at a cell? Stone feels the player and the
-/// creatures; wood also what lies on it: drops, arrows, boats and carts.
+/// creatures; wood also a drop, a boat or a cart on it (and an arrow, as it
+/// lands: mob.rs).
 #[inline(never)]
 #[optimize(size)]
 pub fn stood_on(x: i32, y: i32, z: i32, wood: bool) -> bool {
