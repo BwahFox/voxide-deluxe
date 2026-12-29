@@ -8624,7 +8624,7 @@ fn one_dimension() -> bool {
 fn may_travel(to: u8) -> bool {
     if one_dimension() && to != world::dimension() {
         unsafe {
-            EQUIP_MSG = "OLD WORLD: TRAVEL IN ONE PLAYER";
+            EQUIP_MSG = regions::OLD_WORLD;
             EQUIP_T = 100;
         }
         sfx::blip();
