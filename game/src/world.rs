@@ -1273,7 +1273,7 @@ fn corner_of(old: i32, b: i32) -> i32 {
     }
 }
 
-fn stand(seat: usize, bx: i32, bz: i32) {
+pub fn stand(seat: usize, bx: i32, bz: i32) {
     unsafe {
         let c = CORNER[seat];
         CORNER[seat] = (corner_of(c.0, bx), corner_of(c.1, bz));

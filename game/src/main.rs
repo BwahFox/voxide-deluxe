@@ -103,6 +103,9 @@ mod sleep;
 mod duo;
 #[cfg(feature = "duo")]
 mod avatar;
+mod guests;
+#[cfg(feature = "duo")]
+mod profiles;
 mod telemetry;
 mod tex;
 mod texdata;
@@ -3579,10 +3582,20 @@ pub fn main() {
         }
         #[cfg(feature = "duo")]
         let mut other = {
+            // Player 1 first, whose statics go to the other seat's store: the
+            // first pass exchanges them.
+            let names = profiles::names();
+            guests::open(&names, &player);
+            let mut first = player;
+            guests::enter(0, &names[0], &mut first);
+            profiles::apply(0);
             seat_statics(true);
+            guests::enter(1, &names[1], &mut player);
+            profiles::apply(1);
+            duo_gather(&first, &player, &mut fb, &font);
             duo::begin();
             Seat {
-                player,
+                player: first,
                 previous,
                 menu_held,
                 menu: 0,
@@ -3613,6 +3626,7 @@ pub fn main() {
                     world::gather(world_to_block_x(p.x), world_to_block_z(p.z));
                 }
                 duo::note_position(duo::seat(), (player.x, player.y, player.z), menu != MENU_DEAD);
+                guests::note(&player);
                 let full = |m: u8| matches!(m, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS);
                 let on_top = if full(menu) {
                     Some(duo::seat())
@@ -6113,6 +6127,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         // the valid recorded demos on the memory card (checked at choice time).
         let title_ended = music::take_title_ended();
         if title_ended
+            && !duo::ON
             && !controls
             && credits == 0
             && !settings
@@ -6124,6 +6139,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                 sfx::confirm();
                 return;
             }
+        }
+        #[cfg(feature = "duo")]
+        if go && sel == 0 && !profiles::choose(font, fb) {
+            prev = poll_pad().buttons;
+            continue;
         }
         if go && sel == 0 {
             unsafe {
@@ -6264,6 +6284,28 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
 /// mashed at frame zero) it is the old boot bar.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 #[inline(never)] // once, at boot: kept out of main() so the size attribute holds
+/// The players may stand far apart: load what each needs before they fall.
+#[cfg(feature = "duo")]
+fn duo_gather(a: &Player, b: &Player, fb: &mut screen::Screen, font: &FontAtlas) {
+    let at = |p: &Player| (world_to_block_x(p.x), world_to_block_z(p.z));
+    world::stand(0, at(a).0, at(a).1);
+    world::stand(1, at(b).0, at(b).1);
+    world::recenter(at(a).0, at(a).1);
+    let (mut most, mut tries) = (1, 0);
+    loop {
+        advance_streaming(false);
+        let (n, f) = world::stream_backlog();
+        let left = (n + f) as usize;
+        most = most.max(left);
+        tries += 1;
+        if left == 0 || tries > 4000 {
+            break;
+        }
+        draw_loading(fb, font, most - left, most);
+    }
+    finish_loading(fb, font);
+}
+
 fn finish_world_gen(fb: &mut screen::Screen, font: &FontAtlas) {
     loading::set_kind(loading::Kind::Generate);
     let total = menu_world_pump() as usize;
@@ -6446,7 +6488,7 @@ fn ui_brightness() {
 
 #[optimize(size)]
 fn load_shared_settings() {
-    if let Ok(loaded) = psx_settings::load(&mut save::card(), SETTINGS_FILE) {
+    if let Some(loaded) = settings_menu::load_from_card(&mut save::card(), SETTINGS_FILE) {
         unsafe { SETTINGS_PROFILE = loaded };
     } else {
         // Fresh card / no settings record: tutorial off, 88% UI safe area, and
@@ -6460,6 +6502,8 @@ fn load_shared_settings() {
         }
     }
     unsafe {
+        #[cfg(feature = "duo")]
+        duo::set_side_by_side(SETTINGS_PROFILE.game_bytes[2] & 1 != 0);
         SET_MOVE_DZ = SETTINGS_PROFILE.move_deadzone as i16;
         SET_LOOK_DZ = SETTINGS_PROFILE.look_deadzone as i16;
         SET_LOOK_PCT = SETTINGS_PROFILE.look_speed_percent as i32;
@@ -6484,11 +6528,29 @@ fn load_shared_settings() {
     }
 }
 
+/// The settings that are a player's own, from a profile (profiles.rs).
+#[cfg(feature = "duo")]
+fn apply_player_settings(p: &Profile<5, 0>) {
+    unsafe {
+        SET_MOVE_DZ = p.move_deadzone as i16;
+        SET_LOOK_DZ = p.look_deadzone as i16;
+        SET_LOOK_PCT = p.look_speed_percent as i32;
+        SET_LOOK_PCT_Y = if p.game_bytes[1] == 0 { 100 } else { p.game_bytes[1] as i32 };
+        SET_INVERT_Y = p.invert_y();
+        SET_BOBBING = p.game_flags() & BOBBING_ON != 0;
+        SET_COORDS = p.game_flags() & COORDS_ON != 0;
+        SET_SPRINT_TOGGLE = p.game_flags() & SPRINT_TOGGLE_ON != 0;
+        SET_SNEAK_TOGGLE = p.game_flags() & SNEAK_TOGGLE_ON != 0;
+    }
+}
+
 fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
     if demo_run::playing() {
         return;
     }
     unsafe {
+        #[cfg(feature = "duo")]
+        let shared = SETTINGS_PROFILE;
         SETTINGS_PROFILE.move_deadzone = SET_MOVE_DZ as u8;
         SETTINGS_PROFILE.look_deadzone = SET_LOOK_DZ as u8;
         SETTINGS_PROFILE.look_speed_percent = SET_LOOK_PCT as u8;
@@ -6502,6 +6564,17 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         SETTINGS_PROFILE.set_game_flag(SNEAK_TOGGLE_ON, SET_SNEAK_TOGGLE);
         SETTINGS_PROFILE.sfx_volume = sfx::volume_pct() as u8;
         SETTINGS_PROFILE.music_volume = music::volume_pct() as u8;
+        // What was just gathered is the player's profile; the file's own record
+        // keeps its sticks, and takes the picture and the sound.
+        #[cfg(feature = "duo")]
+        let mine = {
+            let all = SETTINGS_PROFILE;
+            SETTINGS_PROFILE = shared;
+            (SETTINGS_PROFILE.sfx_volume, SETTINGS_PROFILE.music_volume) = (all.sfx_volume, all.music_volume);
+            SETTINGS_PROFILE.set_game_flag(FPS30_ON, SET_FPS30);
+            SETTINGS_PROFILE.game_bytes[2] = duo::side_by_side() as u8;
+            profiles::changed(&all)
+        };
         let mut card = save::card();
         // Formatting writes 64 card frames in this one call and holds the
         // screen for seconds, so say so first, as the world save does. Saving
@@ -6510,11 +6583,21 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         if SETTINGS_FORMAT_OK && !card.is_formatted().unwrap_or(true) {
             present_formatting(fb, font);
         }
+        #[cfg(not(feature = "duo"))]
         let outcome = settings_menu::save_to_card(
             &mut card,
             SETTINGS_FILE,
             SETTINGS_TITLE,
             &SETTINGS_PROFILE,
+            SETTINGS_FORMAT_OK,
+        );
+        #[cfg(feature = "duo")]
+        let outcome = settings_menu::save_with(
+            &mut card,
+            SETTINGS_FILE,
+            SETTINGS_TITLE,
+            &SETTINGS_PROFILE,
+            if mine.0 == [b' '; 8] { None } else { Some((&mine.0, Some(&mine.1))) },
             SETTINGS_FORMAT_OK,
         );
         SETTINGS_FORMAT_OK = outcome == settings_menu::CardSave::BlankCard;
@@ -6575,6 +6658,7 @@ fn setting_adjust(row: usize, dir: i32) {
             S_BOBBING => SET_BOBBING = !SET_BOBBING,
             S_COORDS => SET_COORDS = !SET_COORDS,
             S_FPS30 => SET_FPS30 = !SET_FPS30,
+            S_SPLIT => duo::set_side_by_side(!duo::side_by_side()),
             S_SPRINT_TOGGLE => SET_SPRINT_TOGGLE = !SET_SPRINT_TOGGLE,
             S_SNEAK_TOGGLE => SET_SNEAK_TOGGLE = !SET_SNEAK_TOGGLE,
             S_SFX => sfx::set_volume_pct(sfx::volume_pct() + dir * 25),
@@ -6626,6 +6710,11 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_UI_SAFE => {
                 let labels = [b"100%".as_slice(), b"88%".as_slice(), b"75%".as_slice(), b"63%".as_slice()];
                 let l = labels[(SETTINGS_PROFILE.game_bytes[0] as usize).min(3)];
+                buf[..l.len()].copy_from_slice(l);
+                return l.len();
+            }
+            S_SPLIT => {
+                let l: &[u8] = if duo::side_by_side() { b"LEFT/RIGHT" } else { b"TOP/BOTTOM" };
                 buf[..l.len()].copy_from_slice(l);
                 return l.len();
             }
@@ -6856,13 +6945,10 @@ fn menu_button_now(font: &FontAtlas, y: i16, label: &str, sel: bool, enabled: bo
 /// mobs + arrows. World-side state is world::prepare_new_world's job.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 #[inline(never)] // once, at boot: kept out of main() so the size attribute holds
-fn reset_game_state() {
-    tut_reset();
-    weather::reset();
-    sleep::cancel();
-    bow::reset();
+/// Empty the pack, and put in what a new player starts with.
+#[inline(always)]
+fn starter_kit() {
     unsafe {
-        crate::vehicle::reset();
         STOCK.clear();
         STOCK.set_selected(0);
         let starter = [
@@ -6877,6 +6963,18 @@ fn reset_game_state() {
             STOCK.add_stack(inventory::ItemStack::new(starter[i].0, starter[i].1));
             i += 1;
         }
+    }
+}
+
+fn reset_game_state() {
+    tut_reset();
+    weather::reset();
+    sleep::cancel();
+    bow::reset();
+    unsafe {
+        crate::vehicle::reset();
+        starter_kit();
+        guests::clear();
         #[cfg(feature = "ui-fixture")]
         fixture::seed();
         #[cfg(feature = "block-lab")]

@@ -78,6 +78,11 @@ pub fn next_pass(on_top: Option<usize>) -> bool {
     }
 }
 
+/// Outside the game loop: poll `seat`'s pad.
+pub fn sit(seat: usize) {
+    unsafe { SEAT = seat };
+}
+
 pub fn set_side_by_side(on: bool) {
     unsafe { SIDE_BY_SIDE = on };
 }

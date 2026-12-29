@@ -9,7 +9,7 @@ use crate::bstate;
 const MAX_VEH: usize = 6;
 pub const KIND_BOAT: u8 = 0;
 pub const KIND_CART: u8 = 1;
-const REC_BYTES: usize = 16;
+pub const REC_BYTES: usize = 16;
 
 static mut USED: [bool; MAX_VEH] = [false; MAX_VEH];
 static mut KIND: [u8; MAX_VEH] = [0; MAX_VEH];

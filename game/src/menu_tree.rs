@@ -98,6 +98,21 @@ pub const S_SNEAK_TOGGLE: usize = 15;
 /// LIMIT TO 30 FPS: an even frame rate instead of the fastest one.
 pub const S_FPS30: usize = 16;
 
+/// SPLIT SCREEN (the duo build): the views side by side or one above the other.
+pub const S_SPLIT: usize = 17;
+
+/// Two players at once have no take to record, and change worlds at the title.
+#[cfg(feature = "duo")]
+const PAUSE: [Row; 7] = [
+    row("BACK TO GAME", Kind::Resume),
+    row("OPTIONS...", Kind::Go(Page::Options)),
+    row("DIFFICULTY", Kind::Difficulty),
+    row("CONTROLS", Kind::Controls),
+    row("SPLIT", Kind::Set(S_SPLIT)),
+    row("SAVE WORLD", Kind::SaveWorld),
+    apart("SAVE AND QUIT TO TITLE", Kind::SaveQuit),
+];
+#[cfg(not(feature = "duo"))]
 const PAUSE: [Row; 8] = [
     row("BACK TO GAME", Kind::Resume),
     row("OPTIONS...", Kind::Go(Page::Options)),

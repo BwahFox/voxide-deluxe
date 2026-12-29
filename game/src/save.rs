@@ -977,7 +977,8 @@ const MAX_PAYLOAD: usize =
         + MAX_CHESTS * (CUR.pos + CHEST_SLOTS_BYTES)
         + MAX_FURNACES * furn_rec(CUR)
         + crate::edits::pages::LIMIT
-        + crate::sign::SAVE_MAX;
+        + crate::sign::SAVE_MAX
+        + crate::guests::MAX;
 
 /// The largest demo file the recorder can hold: every card data block but the
 /// settings file's. A take lives in `BUF` until the stop screen writes it, and
@@ -1302,6 +1303,7 @@ fn serialize_into_with(
     }
     off += crate::sign::save(&mut buf[off..]);
     off += crate::vehicle::save(&mut buf[off..]);
+    off += crate::guests::save(&mut buf[off..]);
 
     off
 }
@@ -1311,6 +1313,9 @@ fn serialize_into_with(
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn serialize(p: &Player, day: u32, tick: &mut dyn FnMut(usize)) -> usize {
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+    #[cfg(feature = "duo")]
+    return crate::guests::as_owner(p, |p| serialize_into_with(buf, p, day, tick));
+    #[cfg(not(feature = "duo"))]
     serialize_into_with(buf, p, day, tick)
 }
 
@@ -2442,7 +2447,10 @@ fn read_contents(buf: &[u8], l: Layout) -> bool {
         };
         if let Some(n) = got {
             let sign_len = crate::sign::load(&buf[off + n..]);
-            crate::vehicle::load(&buf[off + n + sign_len..]);
+            let rest = &buf[off + n + sign_len..];
+            crate::vehicle::load(rest);
+            let riders = 1 + rest.first().map_or(0, |&c| c as usize) * crate::vehicle::REC_BYTES;
+            crate::guests::load(rest.get(riders..).unwrap_or(&[]));
         } else {
             // Never go on with an empty list: the next save would write it over
             // the world.
