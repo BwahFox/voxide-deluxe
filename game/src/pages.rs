@@ -44,6 +44,8 @@ const MARK: u16 = 0xFFFD;
 const ALL: u8 = 0xFF;
 /// Chunks the window reaches past the player's own.
 const WIN: i32 = 3;
+/// Frames a page in the window may wait for one with time for it.
+const PATIENCE: u8 = 12;
 
 // ---- The coder: adaptive binary range coding with trained starting odds. ----
 
@@ -515,6 +517,7 @@ pub struct Store {
     win: Area,
     /// The chunk `tick` is making the window for, plus one; whether it is done.
     at: (i32, i32, u8),
+    waited: u8,
     settled: bool,
     /// Sorts blocks into the kinds `for_kinds` can ask for. None is all of them.
     pub tag: Option<fn(u8) -> u8>,
@@ -536,6 +539,7 @@ impl Store {
             win_on: false,
             win: Area { dim: 0, x0: 0, x1: 0, z0: 0, z1: 0 },
             at: (0, 0, 0),
+            waited: 0,
             settled: false,
             tag: None,
             odds: [0; ODDS],
@@ -922,25 +926,39 @@ impl Store {
     // ---- Following the player ----
 
     /// Keep the pages around the player unpacked, a page a call: called once a
-    /// frame, `work` when the frame has time for it. True while there is more
-    /// to do.
+    /// frame, `work` the records the frame has time for. True while there is
+    /// more to do.
     #[inline(never)]
     #[optimize(size)]
-    pub fn tick(&mut self, dim: u8, x: i32, z: i32, work: bool) -> bool {
+    pub fn tick(&mut self, dim: u8, x: i32, z: i32, work: usize) -> bool {
         let at = (x >> 4, z >> 4, dim + 1);
         if at != self.at {
             self.at = at;
             self.settled = false;
         }
-        if self.settled || !work {
-            return !self.settled;
+        if self.settled {
+            return false;
+        }
+        // The window is two chunks ahead of what is needed. A page too big for
+        // any frame's spare time goes in alone well before that, not together
+        // with others when all of them are asked for.
+        self.waited = self.waited.saturating_add(1);
+        let work = if self.waited > PATIENCE { usize::MAX } else { work };
+        if work == 0 {
+            return true;
         }
         let r = WIN * 16;
         let (x, z) = (at.0 * 16, at.1 * 16);
         let a = Area { dim, x0: x - r, x1: x + 15 + r, z0: z - r, z1: z + 15 + r };
         let (mut i, end) = self.columns(&a);
+        let mut late = false;
         while i < end {
             if self.key[i] & LOADED == 0 && self.touches(i, &a) {
+                if self.cnt[i] as usize > work {
+                    late = true;
+                    i += 1;
+                    continue;
+                }
                 if self.hot.n + self.cnt[i] as usize > self.cap() {
                     self.win_on = false;
                     let n = self.cnt[i] as usize;
@@ -950,9 +968,13 @@ impl Store {
                     return !self.settled;
                 }
                 self.load(i);
+                self.waited = 0;
                 return true;
             }
             i += 1;
+        }
+        if late {
+            return true;
         }
         self.win = a;
         self.win_on = true;
@@ -1298,6 +1320,12 @@ impl Store {
             }
             i += 1;
         }
+    }
+
+    /// Records in each page.
+    #[cfg(not(target_arch = "mips"))]
+    pub fn counts(&self) -> &[u16] {
+        &self.cnt[..self.np]
     }
 
     /// Pages the world is cut into.
@@ -1752,7 +1780,7 @@ mod tests {
             for _ in 0..rng.up(6) {
                 // Every third world is never packed away: the records alone.
                 if seed % 3 != 0 {
-                    s.tick(dim, px, pz, true);
+                    s.tick(dim, px, pz, usize::MAX);
                 }
             }
             // Mostly beside the player; now and then something far off.
@@ -1918,8 +1946,8 @@ mod tests {
         let mut t = copy(&mut s);
         assert!(t.is_protected(0, 3, 0) && t.is_protected(1, -19, 2) && !t.is_protected(0, 2, 0));
         assert_eq!(t.get(0, 99, 5, 7), Some(3));
-        t.tick(0, 5_000, 5_000, true);
-        while t.tick(0, 5_000, 5_000, true) {}
+        t.tick(0, 5_000, 5_000, usize::MAX);
+        while t.tick(0, 5_000, 5_000, usize::MAX) {}
         assert_eq!(t.hot.len(), 0);
         assert!(t.is_protected(0, 3, 0));
         t.clear_chunk(0, 3, 0);
@@ -2033,7 +2061,7 @@ mod tests {
         while wide < 4_000 {
             wide += 1;
             let (cx, cz) = (wide % 30 * 16, wide / 30 * 64);
-            s.tick(0, cx, cz, true);
+            s.tick(0, cx, cz, usize::MAX);
             for _ in 0..400 {
                 let (x, y, z, b) = (cx + rng.up(16), rng.up(128), cz + rng.up(64), rng.up(200) as u8);
                 if !s.has_room_for(0, x, y, z) {

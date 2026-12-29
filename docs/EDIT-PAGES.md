@@ -1,0 +1,51 @@
+# Edit pages (experiment, branch `exp/edits`)
+
+1.4.0 keeps every edit of a world in RAM, 20,000 at most. Here only the ones near
+the player are kept that way. The rest stay compressed, and that compressed form is
+also what goes on the card, so what limits a world is the card and not a count.
+
+| | 1.4.0 | pages |
+|---|---|---|
+| edits in a world | 20,000 | what fits 106,000 bytes |
+| VoXide Kingdoms (19,260 edits), edit section | 90,749 B | 39,017 B |
+| VoXide Kingdoms on a card | 9 blocks | 5 blocks |
+| a card filled with real worlds | - | 50,194 edits, 13 blocks |
+| worst case, random single blocks | 20,000 | 34,373 |
+
+The largest world and the settings file fit one 15 block card together: the world
+takes 14 at the very most (`MAX_PAYLOAD <= MAX_DEMO_LEN` is checked at build time).
+
+## How it works (`game/src/pages.rs`)
+
+- A page is one chunk wide and four long. Each is compressed on its own by an
+  adaptive binary range coder that predicts a record from the ones before it. Its
+  starting odds (`pageodds.rs`) come from real worlds: `train_odds`.
+- `hot` is the 1.4.0 store with 11,000 slots, and it holds the unpacked pages.
+  `Store::tick` runs once a frame and keeps three chunks each way around the player
+  unpacked, one page at a time and only when the frame has time for that many edits.
+- A page is packed again two chunks further out, and only if it was changed.
+- Where a place is too dense to unpack whole, blocks are read from the packed copy.
+  Only a *new* edit is refused there, with the usual toast. Nothing already built is
+  dropped.
+- A page has one byte of tags (torches, crops, circuits), so a load can find those
+  without unpacking the whole world.
+
+## Saves
+
+Format 31. Everything 1.4.0 reads still loads, whatever its size: an old world is
+packed as it is read. 1.4.0 cannot read a format 31 world, so keep a copy of a card
+before saving on this branch. If the edits of a world cannot be read the load is
+refused; it never goes on with an empty list.
+
+## Checks
+
+- `cargo test --lib edits::pages` in `tools/voxide-tools`: twelve random worlds
+  built, dug and blasted while walking about, against a plain map.
+- `pages_check <cards>`: real worlds through load, save and load, cell by cell.
+- `big_world OUT.mcd <cards>`: fills a card with real worlds side by side.
+- `VOXIDE_AUDIT_BLOCKS=1` with `demo-audit` adds the blocks around the player to
+  the fingerprints, in no particular order.
+
+DEMO8's tape differs from tick 2640 on, and is left as it is. 1.4.0 logged cells of
+its craters twice (fixed on `exp/perf`), which changes the fingerprint of the edit
+list. The blocks around the player are the same at all 70 of the take's checks.

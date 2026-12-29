@@ -1729,7 +1729,11 @@ fn advance_streaming(budgeted: bool) {
     // The edits around the player are kept unpacked a page a frame, ahead of the
     // chunks that need them; one that is late is unpacked when it is asked for.
     let (bx, bz) = world::centre();
-    let spare = !budgeted || slack::used() + EDIT_PAGE_EST < STREAM_END;
+    let spare = if budgeted {
+        (FRAME_TICKS - STREAM_TAIL).saturating_sub(slack::used()) / EDIT_TICKS
+    } else {
+        u32::MAX
+    } as usize;
     unsafe {
         EDITS.tick(world::dimension(), bx, bz, spare);
         // Meshing looks for torches in the loaded chunks, and cannot unpack.
@@ -1820,8 +1824,8 @@ fn advance_streaming(budgeted: bool) {
 /// recorded walk's frames over; 24K leaves 15.
 const FRAME_TICKS: u32 = 141_000;
 const STREAM_END: u32 = FRAME_TICKS - 24_000;
-/// Ticks a page of edits is reckoned to take: 100 records at 1.6K cycles each.
-const EDIT_PAGE_EST: u32 = 20_000;
+/// Ticks an edit takes to unpack, 1.6K cycles.
+const EDIT_TICKS: u32 = 200;
 /// The same for the one-vblank frame: a frame still able to make 60 fps streams
 /// only what fits in it. One that has already missed fills its second vblank.
 const STREAM_END_60: u32 = FRAME_TICKS / 2 - 10_000;
