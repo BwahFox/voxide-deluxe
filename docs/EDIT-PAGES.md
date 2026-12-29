@@ -23,6 +23,8 @@ takes 14 at the very most (`MAX_PAYLOAD <= MAX_DEMO_LEN` is checked at build tim
 - `hot` is the 1.4.0 store with 11,000 slots, and it holds the unpacked pages.
   `Store::tick` runs once a frame and keeps three chunks each way around the player
   unpacked, one page at a time and only when the frame has time for that many edits.
+- `VOXIDE_EDIT_SLOTS` sets the slots, nine bytes of RAM each. `make pgo-collect`
+  needs 8000: its twin of the game is larger and runs out of RAM at 11,000.
 - A page is packed again two chunks further out, and only if it was changed.
 - Where a place is too dense to unpack whole, blocks are read from the packed copy.
   Only a *new* edit is refused there, with the usual toast. Nothing already built is

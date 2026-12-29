@@ -26,6 +26,7 @@ little extra because the old bench also ran the demo audit's hash.
 | `VOXIDE_SEAL=0` | 1 | -6 to -32K | hairline gaps between blocks |
 | `VOXIDE_AO_QUADS=0` | 32 | -9 to -16K | flatter corners up close |
 | `VOXIDE_PLANTS=0` | 1 | 0 to -33K | no plants or shaped blocks at all |
+| `VOXIDE_EDIT_SLOTS=8000` | 11000 | none | none; frees 27 KB (see `docs/EDIT-PAGES.md`) |
 | `VOXIDE_COLOUR_LIGHT=1` | 0 | nothing measurable | torch light is amber |
 
 No warp level removes the bending; each only makes it smaller.

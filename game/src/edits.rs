@@ -44,7 +44,22 @@ pub const CAP: usize = if !cfg!(target_arch = "mips") {
     // The fingerprints take room of their own.
     6_000
 } else {
-    11_000
+    SLOTS
+};
+/// Lever: VOXIDE_EDIT_SLOTS, nine bytes of RAM each. Fewer make a dense town more
+/// likely to need its packed copy; the world holds as much either way. The PGO
+/// twin is larger than the game and has to be profiled with 8000.
+const SLOTS: usize = match option_env!("VOXIDE_EDIT_SLOTS") {
+    Some(v) => {
+        let (v, mut n, mut i) = (v.as_bytes(), 0, 0);
+        while i < v.len() {
+            n = n * 10 + (v[i] - b'0') as usize;
+            i += 1;
+        }
+        assert!(n >= 3_000 && n <= 20_000, "VOXIDE_EDIT_SLOTS: 3000 to 20000");
+        n
+    }
+    None => 11_000,
 };
 /// Home chunks / protected chunks the store can name at once.
 pub const CHUNKS: usize = 2_560;

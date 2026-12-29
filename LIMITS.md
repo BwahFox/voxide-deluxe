@@ -107,6 +107,8 @@ small helper over the existing 24-drop pool; no new save fields or buffers.
 
 ## World edits
 
+**On `exp/edits` this section is out of date: see `docs/EDIT-PAGES.md`.**
+
 Edits are kept (edits.rs) as disjoint axis-aligned boxes of one block each in world
 coordinates: 20,000 records across at most 2,560 home chunks, 8 B per record (x/z 15-bit offset, 7-bit extents, block u8; dimension implicit
 in sorted runs) plus a 7-bit kind stream that also carries the y0/y1 high bit for the
