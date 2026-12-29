@@ -1100,41 +1100,7 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
                 let (mx, mz, kind) = unsafe { (MOBS[i].x, MOBS[i].z, MOBS[i].kind) };
                 let d = ((mx - px).abs() + (mz - pz).abs()) / 64;
                 if d < VOICE_RANGE {
-                    let voiced = match kind {
-                        PIG => {
-                            crate::sfx::pig(d);
-                            true
-                        }
-                        COW => {
-                            crate::sfx::cow(d);
-                            true
-                        }
-                        SHEEP => {
-                            crate::sfx::sheep(d);
-                            true
-                        }
-                        CHICKEN => {
-                            crate::sfx::chicken(d);
-                            true
-                        }
-                        ZOMBIE => {
-                            crate::sfx::zombie(d);
-                            true
-                        }
-                        SKELETON => {
-                            crate::sfx::skeleton(d);
-                            true
-                        }
-                        WOLF => {
-                            crate::sfx::wolf(d);
-                            true
-                        }
-                        SPIDER => {
-                            crate::sfx::spider(d);
-                            true
-                        }
-                        _ => false,
-                    };
+                    let voiced = voice(kind, d);
                     if voiced {
                         unsafe {
                             VOICE_HOLD = VOICE_GAP;
@@ -1378,6 +1344,7 @@ fn sun_burn(i: usize) {
         16,
     );
     m.health -= 1;
+    cry(&m);
     if m.health <= 0 {
         unsafe {
             MOBS[i] = DEAD;
@@ -1644,6 +1611,7 @@ fn arrow_hit_mob(ax: i32, ay: i32, az: i32, dmg: i16) -> bool {
                 // Java: ceil(2 x speed in blocks a game tick) (minecraft.wiki/w/
                 // Arrow), 6 leaving the bow, less as drag slows it.
                 m.health -= dmg;
+                cry(&m);
                 m.hurt_cd = HURT_TICKS;
                 if m.health <= 0 {
                     record_death(&m);
@@ -1713,6 +1681,7 @@ pub fn blast_mobs(cx: i32, cy: i32, cz: i32, power: i32) {
                 true,
             ) {
                 m.health -= hit.dmg as i16;
+                cry(&m);
                 m.hurt_cd = HURT_TICKS;
                 // Q8 blocks a Java tick to Q8 units a sim tick, x 64 / 3.
                 unsafe {
@@ -1764,6 +1733,7 @@ fn fire_contact(i: usize) {
     m.fire = m.fire.max(java_ticks(160) as u16);
     if (unsafe { BURN_TICK } as usize).wrapping_add(i * 11) % java_ticks(10) as usize == 0 {
         m.health -= 1;
+        cry(&m);
         if m.health <= 0 {
             record_death(&m);
             m = DEAD;
@@ -2009,6 +1979,7 @@ pub fn thunder_hit(x: i32, y: i32, z: i32, burn: u16) {
         {
             if m.hurt_cd == 0 {
                 m.health -= 5;
+                cry(&m);
                 m.hurt_cd = HURT_TICKS;
             }
             m.fire = m.fire.max(burn);
@@ -2047,6 +2018,7 @@ fn mob_fire(i: usize) {
     } else {
         if m.fire % SUN_BURN_PERIOD == 0 {
             m.health -= 1;
+            cry(&m);
             crate::spawn_particles(m.x, m.y + BLOCK, m.z, (240, 140, 40), 4, i as u32, 16);
         }
         m.fire -= 1;
@@ -2821,6 +2793,52 @@ static mut ARROW_SEAT: [u8; ARROW_CAP] = [0; ARROW_CAP];
 #[cfg(feature = "duo")]
 static mut XP_2: u16 = 0;
 
+/// `kind`'s own call, `d` blocks off. False if it has none.
+#[optimize(size)]
+fn voice(kind: u8, d: i32) -> bool {
+    match kind {
+        PIG => crate::sfx::pig(d),
+        COW => crate::sfx::cow(d),
+        SHEEP => crate::sfx::sheep(d),
+        CHICKEN => crate::sfx::chicken(d),
+        ZOMBIE => crate::sfx::zombie(d),
+        SKELETON => crate::sfx::skeleton(d),
+        WOLF => crate::sfx::wolf(d),
+        SPIDER => crate::sfx::spider(d),
+        _ => return false,
+    }
+    true
+}
+
+/// How far off a hurt mob is heard, in blocks (Java's 16).
+const CRY_RANGE: i32 = 16;
+/// The tick of the last cry: a blast that hurts many is one cry, not all the
+/// sound voices at once.
+static mut LAST_CRY: u32 = u32::MAX;
+
+/// Mob `m` was hurt, by whatever it was: it calls out, as in Java.
+#[inline(never)]
+#[optimize(size)]
+fn cry(m: &Mob) {
+    let d = if crate::duo::ON {
+        let p = crate::duo::position(crate::duo::nearest(m.x, m.z));
+        ((m.x - p.0).abs() + (m.z - p.2).abs()) / BLOCK
+    } else {
+        let (bx, bz) = world::centre();
+        (world_to_block_x(m.x) - bx).abs() + (world_to_block_z(m.z) - bz).abs()
+    };
+    let now = unsafe { BURN_TICK } as u32;
+    if d > CRY_RANGE || unsafe { LAST_CRY } == now {
+        return;
+    }
+    unsafe { LAST_CRY = now };
+    if m.kind == CHARRED_SK {
+        crate::sfx::skeleton(d);
+    } else if !voice(m.kind, d) {
+        crate::sfx::mob_hurt(d);
+    }
+}
+
 /// Player melee on mob `best` (the crosshair target from ray_pick): damage
 /// and knockback away from the player at (px, pz). True on a hit; false while
 /// the mob is still invulnerable from the last one. Survivors of a passive
@@ -2834,6 +2852,7 @@ pub fn strike(best: usize, px: i32, pz: i32, damage: i16) -> bool {
         return false; // still invulnerable from the last hit
     }
     m.health -= damage;
+    cry(&m);
     m.hurt_cd = HURT_TICKS;
     if m.kind == WRAITH {
         m.state = ST_CHASE; // neutral no longer: you started it
@@ -2895,6 +2914,7 @@ fn bite(t: usize, wx: i32, wz: i32) {
         return;
     }
     m.health -= WOLF_BITE;
+    cry(&m);
     m.hurt_cd = HURT_TICKS;
     let (hw, h) = dims(m.kind);
     let (kx, kz) = toward(m.x - wx, m.z - wz, KNOCKBACK);

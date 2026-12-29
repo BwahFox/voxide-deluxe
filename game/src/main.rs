@@ -6445,6 +6445,10 @@ fn duo_gather(a: &Player, b: &Player, fb: &mut screen::Screen, font: &FontAtlas)
 fn duo_fill(fb: &mut screen::Screen, font: &FontAtlas) {
     let (mut most, mut tries) = (1, 0);
     loop {
+        // Starts the next missing chunk once the last is made. Without it only
+        // one was, or none, and a traveller arrived where there was no ground.
+        let (bx, bz) = world::centre();
+        world::recenter(bx, bz);
         advance_streaming(false);
         let (n, f) = world::stream_backlog();
         let left = (n + f) as usize;
@@ -8243,7 +8247,9 @@ fn restore_world_state(
     world::recenter(bx, bz);
     if dim == world::DIM_VOID {
         let x = world::off(dim);
-        build_return_portal(x, world::surface_y(x, 0), 0);
+        if find_portal(x, 0).is_none() {
+            build_return_portal(x, world::surface_y(x, 0), 0);
+        }
     } else if dim == world::DIM_INFERNO {
         let by = world_to_block_y(player.y);
         if !portal_near(bx, by, bz) {
@@ -8708,8 +8714,13 @@ fn travel_to(player: &mut Player, to: u8, day: u32, fb: &mut screen::Screen, fon
     save::apply_edits();
     // Land on solid ground, and carve out a return portal so you are never
     // stranded: Java builds one for you too.
-    let sy = world::surface_y(nx, nz);
-    build_return_portal(nx, sy, nz);
+    // One that stands there already is used, as Java does: a trip must not
+    // leave a new portal beside, or on top of, the last one's.
+    let (nx, sy, nz) = find_portal(nx, nz).unwrap_or_else(|| {
+        let sy = world::surface_y(nx, nz);
+        build_return_portal(nx, sy, nz);
+        (nx, sy, nz)
+    });
     player.x = block_to_world_x(nx) + BLOCK / 2;
     player.z = block_to_world_z(nz) + BLOCK / 2;
     player.y = sy * BLOCK;
@@ -8776,6 +8787,35 @@ fn build_return_portal(bx: i32, by: i32, bz: i32) {
     let _ = unsafe {
         EDITS.set_protected(world::dim_of(bx), world::true_x(bx).1 >> 4, bz >> 4, true)
     };
+}
+
+/// The nearest Inferno portal to arrive in near (bx, bz): the lowest cell of
+/// its sheet. The reach is Java's in the Nether; what is loaded allows no more.
+#[inline(never)]
+#[optimize(size)] // load-time only
+fn find_portal(bx: i32, bz: i32) -> Option<(i32, i32, i32)> {
+    const R: i32 = 16;
+    let mut best = None;
+    let mut best_d = i32::MAX;
+    let mut i = 0;
+    while i < (2 * R + 1) * (2 * R + 1) {
+        let (dx, dz) = (i % (2 * R + 1) - R, i / (2 * R + 1) - R);
+        i += 1;
+        let d = dx * dx + dz * dz;
+        if d >= best_d {
+            continue;
+        }
+        let mut y = 1;
+        while y < world::CH {
+            if get_block_i32(bx + dx, y, bz + dz) == PORTAL {
+                best = Some((bx + dx, y, bz + dz));
+                best_d = d;
+                break;
+            }
+            y += 1;
+        }
+    }
+    best
 }
 
 /// True when portal sheet stands within a few blocks of (bx, by, bz).

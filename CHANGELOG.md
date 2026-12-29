@@ -26,6 +26,11 @@
   up close.
 - **LIMIT TO 30 FPS** in VIDEO SETTINGS, for an even frame rate. On for new
   players on the console; saved settings keep their own value.
+- **One portal, not one per trip.** Every journey built a new portal at the
+  other end, on top of or beside the last. A portal within 16 blocks is now
+  used again, as in Minecraft. Extra ones already in a world stay until broken.
+- **Mobs call out when they are hurt**, whatever hurt them. Those without a
+  voice of their own grunt.
 - **Rename worlds**: START on a saved world in WORLDS.
 - **A world can be saved to any card.** The same world there is replaced;
   another world under the same number is left alone and yours takes a free one.
