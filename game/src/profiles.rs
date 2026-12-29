@@ -57,6 +57,7 @@ pub fn apply(seat: usize) {
         .and_then(|e| Profile::<5, 0>::decode(&e[1 + NAME..]).ok())
     {
         apply_player_settings(&p);
+        duo::set_ui_size(seat, p.game_bytes[2] >> 1);
     }
 }
 

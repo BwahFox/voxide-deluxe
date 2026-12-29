@@ -597,7 +597,7 @@ pub fn draw(ink: &dyn Ink, font: &FontAtlas) {
     ink.text(
         font,
         (SCREEN_W as i16 - line.len() as i16 * 8) / 2,
-        168,
+        if crate::duo::ON && page == Page::Video { 172 } else { 168 },
         line,
         MC_INK,
     );

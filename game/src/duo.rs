@@ -90,6 +90,25 @@ pub fn side_by_side() -> bool {
     unsafe { SIDE_BY_SIDE }
 }
 
+/// Each seat's SPLIT UI SIZE: a step of `SIZES`.
+static mut UI_SIZE: [u8; 2] = [0; 2];
+const SIZES: [u16; 5] = [256, 224, 192, 160, 128];
+
+pub fn ui_size() -> u8 {
+    unsafe { UI_SIZE[seat()] }
+}
+
+pub fn set_ui_size(seat: usize, step: u8) {
+    unsafe { UI_SIZE[seat & 1] = step.min(4) };
+}
+
+/// The UI's scale in a half: the seat's own, if that is less than the screen's.
+/// Nine slots fit a narrow view at 88% and not at 100%.
+fn half_scale(narrow: bool) {
+    let own = SIZES[ui_size().min(4) as usize];
+    crate::ui_scale_cap(if narrow { own.min(224) } else { own });
+}
+
 /// Draw into this seat's half of the frame.
 pub fn half_view() {
     unsafe {
@@ -97,8 +116,7 @@ pub fn half_view() {
         VIEW = if SIDE_BY_SIDE { (s * 160, 0, 160, 240) } else { (0, s * 120, 320, 120) };
         PAN = (0, 0);
     }
-    // Nine slots fit a narrow view at 88% and not at 100%.
-    crate::ui_scale_cap(if side_by_side() { 224 } else { 256 });
+    half_scale(side_by_side());
 }
 
 /// Draw over the whole frame (the title, the pause menu).
@@ -123,7 +141,11 @@ pub fn whole() -> (i16, i16, i16, i16) {
 pub fn put_back(view: (i16, i16, i16, i16)) {
     if ON {
         unsafe { VIEW = view };
-        crate::ui_scale_cap(if view.2 < 320 { 224 } else { 256 });
+        if view.2 < 320 || view.3 < 240 {
+            half_scale(view.2 < 320);
+        } else {
+            crate::ui_scale_cap(256);
+        }
     }
 }
 
@@ -154,26 +176,30 @@ pub fn env(y0: i16) -> [u32; 3] {
     ]
 }
 
-/// What the UI size setting leaves free at the top and bottom of a whole screen,
-/// but for a few lines: 12 at 88%, nothing at 100%.
-fn inner_margin() -> i16 {
-    let scale = unsafe { crate::UI_SCALE_Q8 } as i32;
-    (120 - (120 * scale >> 8) - 3).max(0) as i16
+/// What the UI's scale leaves free above and below it, and so how far to slide
+/// it to a view's edge. At the edge of the screen the UI SAFE AREA stays free;
+/// at one in the middle, which every television shows, only a few lines.
+fn margin(inner: bool) -> i16 {
+    let free = |scale: u16| 120 - (120 * scale as i32 >> 8);
+    #[cfg(feature = "duo")]
+    let safe = free(unsafe { crate::UI_SCALE_SET });
+    #[cfg(not(feature = "duo"))]
+    let safe = 0;
+    let keep = if inner { 3 } else { safe };
+    (free(unsafe { crate::UI_SCALE_Q8 }) - keep).max(0) as i16
 }
 
 /// The UI is laid out on 320x240 and centred on the view. Slide it so that its
 /// bottom edge (the hotbar) or its top edge meets the view's.
 pub fn pan_to_bottom() {
-    // The upper view ends in the middle of the screen, which every television
-    // shows: no margin needed there.
     let (_, y, _, h) = unsafe { VIEW };
-    let margin = if y == 0 && h < 240 { inner_margin() } else { 0 };
+    let margin = margin(y == 0 && h < 240);
     unsafe { PAN = (0, (h - 240) / 2 + margin) };
 }
 
 pub fn pan_to_top() {
     let (_, y, _, h) = unsafe { VIEW };
-    let margin = if y != 0 { inner_margin() } else { 0 };
+    let margin = margin(y != 0);
     unsafe { PAN = (0, (240 - h) / 2 - margin) };
 }
 

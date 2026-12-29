@@ -189,6 +189,33 @@ fn draw_text(font: &FontAtlas, x: i16, y: i16, bytes: &[u8], color: (u8, u8, u8)
     text_now(font, x, y, s, color);
 }
 
+/// Splitscreen: the sign each seat is reading.
+static mut READING: [u8; 2] = [0; 2];
+
+pub fn hold(slot: u8) {
+    unsafe { READING[crate::duo::seat() & 1] = slot };
+}
+
+/// The sign being read, as a board in the reader's half.
+#[inline(never)]
+#[optimize(size)]
+pub fn draw_panel(font: &FontAtlas) {
+    let slot = unsafe { READING[crate::duo::seat() & 1] };
+    let ink = (0x24, 0x18, 0x0C);
+    rect(86, 80, 148, 80, 64, 44, 24);
+    rect(88, 82, 144, 76, 168, 134, 84);
+    if line(slot, 0).is_empty() {
+        ui_text(font, 120, 104, "EMPTY SIGN", ink);
+    }
+    let mut i = 0;
+    while i < LINES {
+        ui_text(font, 96, 88 + i as i16 * 12, line(slot, i), ink);
+        i += 1;
+    }
+    let x = ui_badge(font, 136, 143, "O", PS_CIRCLE) + 3;
+    ui_text(font, x, 143, "BACK", ink);
+}
+
 /// The keyboard editor for a freshly placed sign. CIRCLE leaves it blank.
 #[inline(never)]
 #[optimize(size)]

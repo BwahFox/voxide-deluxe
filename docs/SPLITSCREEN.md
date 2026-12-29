@@ -32,14 +32,22 @@ reaches 8 blocks and no more. Ways on: 12 or more chunk slots (each needs room i
 `ARENA_F`/`ARENA_S` and `LIGHT_MAPS`), with a third pair of chunks on the side a player looks at; or all
 nine chunks and a longer view while the two are close together.
 
+## The UI in a half
+
+SPLIT UI SIZE (`duo::UI_SIZE`, a player's own, in his profile's `game_bytes[2]` above the split's bit) shrinks
+the HUD and slot screens of one half to 50%; UI SAFE AREA still caps it and alone sets the margin at the
+television's edge. Below 88% text uses the small alphabets in font.rs. The name over a player's head
+(`avatar::draw_tag`) ignores both. Two HUDs and a full page of settings share `UI_WORDS`: when it runs out
+the last things drawn go missing, so look at the longest menu after adding to either.
+
 ## Known gaps
 
 - Lightning only hurts player 1, and storms (strikes, the sound of rain) are where player 1 is.
 - Potion effects of the second player are not saved.
-- Names are only shown on the PLAYERS screen.
+- Writing a sign, like the pause menu and a portal's loading, still takes the whole screen from both.
 - In a wide view the crafting screen has no room for the CLOSE hint (O closes it, as everywhere).
 - Not on the PC port.
 - Not tested: sleeping with two players, and old region worlds.
 - Never run on a console.
 
-Free RAM (`psoxide-pgo ram MAP`): 78 KB here, 86 KB in the one-player game (2026-12-29).
+Free RAM (`psoxide-pgo ram MAP`): 67 KB here, 87 KB in the one-player game (2026-12-29).

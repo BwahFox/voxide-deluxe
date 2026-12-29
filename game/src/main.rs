@@ -4127,6 +4127,14 @@ pub fn main() {
                             0
                         };
                     }
+                } else if duo::ON && menu == MENU_SIGN {
+                    if pad.pressed_since(previous, button::CIRCLE)
+                        || pad.pressed_since(previous, button::CROSS)
+                        || pad.pressed_since(previous, button::L2)
+                    {
+                        sfx::blip();
+                        menu = 0;
+                    }
                 } else if pad.pressed_since(previous, button::CIRCLE) && !inv::circle_held(menu, &player) {
                     if menu == MENU_CHEAT {
                         // Back on GAMEPLAY, where CHEATS was opened.
@@ -4814,14 +4822,19 @@ pub fn main() {
                                 unsafe { OPT_MSG = "GAME DISC REMOVED" };
                             }
                         }
+                    } else if duo::ON && bstate::is_sign(tb) {
+                        // The other player plays on.
+                        used = true;
+                        sign::hold(bstate::sign_slot(tb));
+                        sfx::blip();
+                        menu = MENU_SIGN;
+                        menu_sel = 0;
                     } else if bstate::is_sign(tb) {
                         used = true;
                         // Sign UI is part of the recorded modal input stream;
                         // it edits RAM only and never writes the memory card.
                         // A real pad press during playback exits the demo.
-                        let view = duo::whole();
                         let on = sign::read(&font, &mut fb, bstate::sign_slot(tb), pad);
-                        duo::put_back(view);
                         if !on {
                             break;
                         }
@@ -6689,6 +6702,10 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         SETTINGS_PROFILE.set_game_flag(FPS30_ON, SET_FPS30);
         SETTINGS_PROFILE.set_game_flag(SPRINT_TOGGLE_ON, SET_SPRINT_TOGGLE);
         SETTINGS_PROFILE.set_game_flag(SNEAK_TOGGLE_ON, SET_SNEAK_TOGGLE);
+        #[cfg(feature = "duo")]
+        {
+            SETTINGS_PROFILE.game_bytes[2] = duo::side_by_side() as u8 | duo::ui_size() << 1;
+        }
         SETTINGS_PROFILE.sfx_volume = sfx::volume_pct() as u8;
         SETTINGS_PROFILE.music_volume = music::volume_pct() as u8;
         // What was just gathered is the player's profile; the file's own record
@@ -6786,6 +6803,7 @@ fn setting_adjust(row: usize, dir: i32) {
             S_COORDS => SET_COORDS = !SET_COORDS,
             S_FPS30 => SET_FPS30 = !SET_FPS30,
             S_SPLIT => duo::set_side_by_side(!duo::side_by_side()),
+            S_SPLIT_UI => duo::set_ui_size(duo::seat(), (duo::ui_size() as i32 + dir).clamp(0, 4) as u8),
             S_SPRINT_TOGGLE => SET_SPRINT_TOGGLE = !SET_SPRINT_TOGGLE,
             S_SNEAK_TOGGLE => SET_SNEAK_TOGGLE = !SET_SNEAK_TOGGLE,
             S_SFX => sfx::set_volume_pct(sfx::volume_pct() + dir * 25),
@@ -6837,6 +6855,12 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_UI_SAFE => {
                 let labels = [b"100%".as_slice(), b"88%".as_slice(), b"75%".as_slice(), b"63%".as_slice()];
                 let l = labels[(SETTINGS_PROFILE.game_bytes[0] as usize).min(3)];
+                buf[..l.len()].copy_from_slice(l);
+                return l.len();
+            }
+            S_SPLIT_UI => {
+                let labels: [&[u8]; 5] = [b"100%", b"88%", b"75%", b"63%", b"50%"];
+                let l = labels[duo::ui_size().min(4) as usize];
                 buf[..l.len()].copy_from_slice(l);
                 return l.len();
             }
@@ -16625,6 +16649,8 @@ fn draw_menu(font: &FontAtlas, menu: u8, sel: usize, chest_idx: usize, player: P
         cheat::draw(font, sel, &player);
     } else if menu == MENU_CONTROLS {
         controls::draw(&controls::Listed, font);
+    } else if duo::ON && menu == MENU_SIGN {
+        sign::draw_panel(font);
     }
 }
 
@@ -16697,7 +16723,8 @@ fn menu_scroll_hint(font: &FontAtlas, n: usize, vis: usize, start: usize, x: i16
 // 7168, was 8192: the tail of each arena was headroom, and the RAM ceiling
 // wanted it back when the settings card landed. The mega-edits branch takes
 // it to 3072; ui_alloc drops a primitive, not the frame, if this ever binds.
-const UI_WORDS: usize = 3072;
+// Splitscreen: two HUDs under a full-screen menu; a page of nine settings ran out.
+const UI_WORDS: usize = 3072 + if duo::ON { 1024 } else { 0 };
 const UI_MAX_PACKETS: usize = 1536;
 static mut UI_POOL: [[u32; UI_WORDS]; RENDER_ARENAS] = [[0; UI_WORDS]; RENDER_ARENAS];
 static mut UI_POOL_N: usize = 0;
@@ -17027,7 +17054,7 @@ fn apply_ui_safe(level: u8) {
 }
 
 #[cfg(feature = "duo")]
-static mut UI_SCALE_SET: u16 = 224;
+pub(crate) static mut UI_SCALE_SET: u16 = 224;
 
 /// The UI size of the settings, but no larger than `most` (duo.rs).
 pub(crate) fn ui_scale_cap(most: u16) {
@@ -17092,8 +17119,8 @@ pub(crate) fn rect_now(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
 /// The UI SAFE AREA step (88%) whose letters have an alphabet of their own.
 const UI_NARROW: u16 = 224;
 
-/// Text at 88%, a packet at a time: the narrow alphabet (see `font`), pixel for
-/// pixel. `x` and `y` are unscaled.
+/// Text at less than 100%, a packet at a time: the alphabet of that size (see
+/// `font`), pixel for pixel. `x` and `y` are unscaled.
 #[inline(never)]
 #[optimize(size)]
 fn text_narrow(
@@ -17110,7 +17137,21 @@ fn text_narrow(
             return emit(w);
         }
         // The packet's x is eight pixels a letter from 0, spaces included.
-        let at = left + (w[1] as u16 / 8 * font::NARROW_W) as i16;
+        let nth = w[1] as u16 / 8;
+        let s = unsafe { UI_SCALE_Q8 };
+        if s != UI_NARROW {
+            // Its place in the atlas is its code; the small ones have capitals only.
+            let code = (w[2] >> 3 & 31) | (w[2] >> 11 & 7) << 5;
+            let code = if code >= 0x60 { code - 0x20 } else { code };
+            let v = if s < 160 { font::TINY_V } else { font::SMALL_V };
+            return emit(&[
+                w[0],
+                xy(left + (nth * (s >> 5)) as i16, y - (s == 160) as i16),
+                (w[2] & 0xFFFF_0000) | (v as u32) << 8 | code.saturating_sub(32) << 2,
+                (w[3] & 0xFFFF_0000) | font::SMALL_CELL as u32,
+            ]);
+        }
+        let at = left + (nth * font::NARROW_W) as i16;
         emit(&[
             w[0],
             xy(at, y),
@@ -17125,13 +17166,11 @@ pub(crate) fn text_now(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, 
     let s = unsafe { UI_SCALE_Q8 };
     if s == 256 {
         font.draw_text(x.wrapping_add(ui_offset_x()), y, text, tint);
-    } else if s == UI_NARROW {
+    } else {
         text_narrow(font, x, y, text, tint, |w| {
             psx_io::gpu::write_commands_when_ready(w);
             true
         });
-    } else {
-        font.draw_text_scaled_q8(ui_map_x(x), ui_map_y(y), text, s, s, tint);
     }
 }
 
@@ -17220,7 +17259,7 @@ fn text_run(
     tint: (u8, u8, u8),
     board: Option<&[Proj; 4]>,
 ) {
-    if board.is_none() && unsafe { UI_SCALE_Q8 } == UI_NARROW {
+    if board.is_none() && unsafe { UI_SCALE_Q8 } < 256 {
         return text_narrow(font, x, y, text, tint, ui_packet);
     }
     let plain = ui_plain();
@@ -17486,6 +17525,8 @@ const MENU_INV: u8 = 5;
 const MENU_CHEAT: u8 = 7;
 /// The controls card (controls.rs), reached from the pause menu.
 const MENU_CONTROLS: u8 = 8;
+/// Splitscreen: a sign being read, in the reader's half.
+const MENU_SIGN: u8 = 9;
 
 /// Result of the last card operation, shown under the list.
 static mut OPT_MSG: &str = "";
