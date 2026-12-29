@@ -151,19 +151,26 @@ pub fn env(y0: i16) -> [u32; 3] {
     ]
 }
 
+/// What the UI size setting leaves free at the top and bottom of a whole screen,
+/// but for a few lines: 12 at 88%, nothing at 100%.
+fn inner_margin() -> i16 {
+    let scale = unsafe { crate::UI_SCALE_Q8 } as i32;
+    (120 - (120 * scale >> 8) - 3).max(0) as i16
+}
+
 /// The UI is laid out on 320x240 and centred on the view. Slide it so that its
 /// bottom edge (the hotbar) or its top edge meets the view's.
 pub fn pan_to_bottom() {
     // The upper view ends in the middle of the screen, which every television
     // shows: no margin needed there.
     let (_, y, _, h) = unsafe { VIEW };
-    let margin = if y == 0 && h < 240 { 12 } else { 0 };
+    let margin = if y == 0 && h < 240 { inner_margin() } else { 0 };
     unsafe { PAN = (0, (h - 240) / 2 + margin) };
 }
 
 pub fn pan_to_top() {
     let (_, y, _, h) = unsafe { VIEW };
-    let margin = if y != 0 { 12 } else { 0 };
+    let margin = if y != 0 { inner_margin() } else { 0 };
     unsafe { PAN = (0, (240 - h) / 2 - margin) };
 }
 
