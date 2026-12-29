@@ -102,3 +102,72 @@ impl Default for Snapshot {
         Self::new()
     }
 }
+
+/// The blocks around the player: a square `VIEW_R` out from the player's own
+/// cell on x and z, from `VIEW_DOWN` below the feet up.
+pub const VIEW_R: usize = 8;
+pub const VIEW_W: usize = VIEW_R * 2 + 1;
+pub const VIEW_DOWN: usize = 4;
+pub const VIEW_H: usize = 11;
+pub const MAX_ENTITIES: usize = 128;
+
+/// `Entity::class`.
+pub mod entity {
+    pub const MOB: u8 = 0;
+    pub const DROP: u8 = 1;
+    pub const ARROW: u8 = 2;
+    pub const VEHICLE: u8 = 3;
+}
+
+#[derive(Clone, Copy)]
+pub struct Entity {
+    pub class: u8,
+    /// The creature or vehicle kind, or the item of a drop.
+    pub kind: u8,
+    pub count: u16,
+    /// World units, 64 to a block.
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+/// What an agent sees instead of a picture (`{"op":"look"}`).
+#[derive(Clone)]
+pub struct View {
+    /// The block under the crosshair, and the free cell a block would go in.
+    pub hit: bool,
+    pub dist: i32,
+    pub at: [i32; 3],
+    pub place: [i32; 3],
+    pub cell: u8,
+    /// Index into `entities` of the creature under the crosshair, or -1.
+    pub target_mob: i32,
+    pub entities: [Entity; MAX_ENTITIES],
+    pub entity_count: usize,
+    /// Block coordinates of the first cell; x runs fastest, then z, then y.
+    pub origin: [i32; 3],
+    pub cells: [u8; VIEW_W * VIEW_W * VIEW_H],
+}
+
+impl View {
+    pub const fn new() -> Self {
+        Self {
+            hit: false,
+            dist: 0,
+            at: [0; 3],
+            place: [0; 3],
+            cell: 0,
+            target_mob: -1,
+            entities: [Entity { class: 0, kind: 0, count: 0, x: 0, y: 0, z: 0 }; MAX_ENTITIES],
+            entity_count: 0,
+            origin: [0; 3],
+            cells: [0; VIEW_W * VIEW_W * VIEW_H],
+        }
+    }
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self::new()
+    }
+}

@@ -4,7 +4,8 @@
 //! Protocol: one flat JSON object per line. `{"op":"state"}` replies with the
 //! current snapshot JSON; `{"op":"step","frames":N,"buttons":B,"lx":..,"ly":..,
 //! "rx":..,"ry":..}` advances N vblank frames with that pad input and then
-//! sends the resulting state; `{"op":"mouse",...}` drives the PC UI cursor;
+//! sends the resulting state; `{"op":"look"}` replies with what is around the
+//! player (`view_json`); `{"op":"mouse",...}` drives the PC UI cursor;
 //! `{"op":"quit"}` exits cleanly.
 
 use std::collections::HashMap;
@@ -16,6 +17,8 @@ use voxide_agent::Snapshot;
 #[derive(Debug)]
 pub enum AgentCommand {
     State,
+    /// The blocks and creatures around the player, and the crosshair target.
+    Look,
     Step {
         frames: u32,
         buttons: u16,
@@ -220,6 +223,7 @@ fn parse_command(line: &str) -> Option<AgentCommand> {
     };
     match op {
         "state" => Some(AgentCommand::State),
+        "look" => Some(AgentCommand::Look),
         "step" => Some(AgentCommand::Step {
             frames: num("frames", 1).clamp(1, 100_000) as u32,
             buttons: num("buttons", 0).clamp(0, 0xffff) as u16,
@@ -362,5 +366,65 @@ pub fn state_json(
         snap.opt_page,
         snap.opt_cursor,
         mouse
+    )
+}
+
+const MOBS: [&str; 15] = [
+    "PIG", "COW", "SHEEP", "CHICKEN", "ZOMBIE", "SKELETON", "SAPPER", "SPIDER", "DRAGON", "WRAITH",
+    "WOLF", "VILLAGER", "EMBER", "WAILER", "CHARRED SKELETON",
+];
+
+/// `{"type":"look"}`: the crosshair target (null, a block or a creature), the
+/// entities, and the blocks as cell values with the names of those present.
+pub fn view_json(v: &voxide_agent::View, items: &[String], cells: &[String]) -> String {
+    use voxide_agent::entity;
+    let ent = |e: &voxide_agent::Entity| {
+        let (class, name) = match e.class {
+            entity::MOB => ("mob", MOBS.get(e.kind as usize).copied().unwrap_or("?")),
+            entity::DROP => ("drop", items[e.kind as usize].as_str()),
+            entity::ARROW => ("arrow", "ARROW"),
+            _ => ("vehicle", if e.kind == 0 { "BOAT" } else { "CART" }),
+        };
+        format!(
+            "{{\"class\":\"{class}\",\"name\":\"{}\",\"count\":{},\"x\":{},\"y\":{},\"z\":{}}}",
+            escape_json(name),
+            e.count,
+            e.x,
+            e.y,
+            e.z
+        )
+    };
+    let entities = &v.entities[..v.entity_count];
+    let target = if let Some(e) = usize::try_from(v.target_mob).ok().and_then(|i| entities.get(i)) {
+        ent(e)
+    } else if v.hit {
+        format!(
+            "{{\"class\":\"block\",\"name\":\"{}\",\"cell\":{},\"dist\":{},\"at\":{:?},\"place\":{:?}}}",
+            escape_json(&cells[v.cell as usize]),
+            v.cell,
+            v.dist,
+            v.at,
+            v.place
+        )
+    } else {
+        "null".to_string()
+    };
+    let mut seen = [false; 256];
+    for &c in &v.cells {
+        seen[c as usize] = true;
+    }
+    let names: Vec<String> = (0..256)
+        .filter(|&c| seen[c])
+        .map(|c| format!("\"{c}\":\"{}\"", escape_json(if c == 0 { "AIR" } else { &cells[c] })))
+        .collect();
+    format!(
+        "{{\"type\":\"look\",\"target\":{target},\"entities\":[{}],\"origin\":{:?},\"size\":[{},{},{}],\"names\":{{{}}},\"cells\":{:?}}}",
+        entities.iter().map(ent).collect::<Vec<_>>().join(","),
+        v.origin,
+        voxide_agent::VIEW_W,
+        voxide_agent::VIEW_H,
+        voxide_agent::VIEW_W,
+        names.join(","),
+        v.cells
     )
 }

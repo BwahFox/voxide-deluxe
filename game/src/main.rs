@@ -16,6 +16,8 @@ extern crate psx_rt;
 // The scene core's program side (`__core_boot`, the header's entry): linked though no code names it.
 extern crate psx_core;
 
+#[cfg(not(target_arch = "mips"))]
+mod agent_view;
 mod blast;
 #[cfg(feature = "block-lab")]
 mod blocklab;
@@ -3402,11 +3404,7 @@ pub fn main() {
         let mut menu_held = menu_tree::latch_buttons(previous);
         #[cfg(not(target_arch = "mips"))]
         {
-            let mut id = 0u16;
-            while id < 128 {
-                psx_io::agent::set_item_name(id as u8, block_name(id as u8));
-                id += 1;
-            }
+            agent_view::names();
             psx_io::agent::set_ready();
         }
         loop {
@@ -5275,6 +5273,7 @@ pub fn main() {
             #[cfg(not(target_arch = "mips"))]
             if !render_only {
                 agent_publish_frame(&player, frame, day, menu, menu_sel);
+                agent_view::publish(&player, &pick, target);
             }
             frame_present(&mut fb);
             if !render_only {

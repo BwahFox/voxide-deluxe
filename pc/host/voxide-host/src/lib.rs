@@ -772,6 +772,8 @@ struct Host {
     agent_snapshot: voxide_agent::Snapshot,
     agent_snapshot_seq: u32,
     agent_names: Vec<String>,
+    agent_view: Box<voxide_agent::View>,
+    agent_cells: Vec<String>,
     agent_mouse_pos: Option<(i16, i16)>,
     agent_mouse_buttons: u8,
     agent_mouse_clicks_left: u32,
@@ -1038,7 +1040,9 @@ pub fn init(mut cfg: Config) {
         agent_pad_frames: 0,
         agent_snapshot: voxide_agent::Snapshot::new(),
         agent_snapshot_seq: 0,
-        agent_names: vec!["?".to_string(); 128],
+        agent_names: vec!["?".to_string(); 256],
+        agent_view: Box::default(),
+        agent_cells: vec!["?".to_string(); 256],
         agent_mouse_pos: None,
         agent_mouse_buttons: 0,
         agent_mouse_clicks_left: 0,
@@ -1583,10 +1587,12 @@ fn agent_pump_io() {
         (cmds, nc)
     };
     let mut force_send = false;
+    let mut send_view = false;
     let send_now = new_client && h.agent_ready;
     for cmd in cmds {
         match cmd {
             agent::AgentCommand::State => force_send = true,
+            agent::AgentCommand::Look => send_view = true,
             agent::AgentCommand::Quit => cleanup_and_exit(0),
             agent::AgentCommand::Step {
                 frames,
@@ -1641,6 +1647,12 @@ fn agent_pump_io() {
             }
         }
     }
+    if send_view {
+        let json = agent::view_json(&h.agent_view, &h.agent_names, &h.agent_cells);
+        if let Some(srv) = h.agent.as_mut() {
+            srv.send(&json);
+        }
+    }
     if send_now || force_send {
         let json = {
             let names = &h.agent_names;
@@ -1672,6 +1684,28 @@ pub fn agent_publish(snap: &voxide_agent::Snapshot) {
     let h = host();
     h.agent_snapshot = *snap;
     h.agent_snapshot_seq = h.agent_snapshot_seq.wrapping_add(1);
+}
+
+pub fn agent_active() -> bool {
+    host().agent.is_some()
+}
+
+pub fn agent_publish_view(view: &voxide_agent::View) {
+    *host().agent_view = view.clone();
+}
+
+/// A sign's cell reads as its words.
+pub fn agent_set_sign(cell: u8, lines: &[&str]) {
+    let words: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    host().agent_cells[cell as usize] = format!("SIGN: {}", words.join(" / "));
+}
+
+/// A cell's name is its block's, with its state after a colon if it has one.
+pub fn agent_set_cell_name(cell: u8, name: &str, state: u8) {
+    host().agent_cells[cell as usize] = match state {
+        0 => name.to_string(),
+        s => format!("{name}:{s}"),
+    };
 }
 
 pub fn agent_set_item_name(id: u8, name: &str) {

@@ -160,6 +160,16 @@ pub fn at_cell(dim: u8, bx: i32, by: i32, bz: i32) -> Option<usize> {
     None
 }
 
+/// Slot `i` for the agent's view (PC only): none past the last slot, an empty
+/// one if the slot is free or in another dimension.
+#[cfg(not(target_arch = "mips"))]
+pub fn agent_get(i: usize) -> Option<Option<(u8, i32, i32, i32)>> {
+    if i >= MAX_VEH {
+        return None;
+    }
+    unsafe { Some((USED[i] && DIM[i] == world::dimension()).then(|| (KIND[i], X[i], Y[i], Z[i]))) }
+}
+
 /// Approximate ray pick against the vehicle boxes (Q12 direction, world units).
 pub fn ray_pick(
     px: i32,
