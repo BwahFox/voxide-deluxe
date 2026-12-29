@@ -294,6 +294,67 @@ fn hold(m: &Model, j: &Joint, item: u8) {
     }
 }
 
+/// Where on this view the name over the other player's head goes (the middle of
+/// its foot), if it is to be seen.
+static mut TAG: Option<(i16, i16)> = None;
+/// How far off a name is read. Farther than the view reaches, and through walls:
+/// it is how two players find each other.
+const TAG_REACH: i32 = 64 * BLOCK;
+/// Over the feet: the model's height and a little.
+const TAG_UP: i32 = 138;
+
+/// Work out `TAG`. Not `project_world`, which ends at the far plane.
+#[inline(never)]
+fn find_tag(cam: &Camera, l: &Look) {
+    if l.sneaking || world::dim_of(world_to_block_x(l.at.0)) != world::dimension() {
+        return;
+    }
+    let (dx, dy, dz) = (l.at.0 - cam.x, l.at.1 + TAG_UP - cam.y, l.at.2 - cam.z);
+    if dx.abs() > TAG_REACH || dz.abs() > TAG_REACH || dx * dx + dz * dz > TAG_REACH * TAG_REACH {
+        return;
+    }
+    let x = (dx * cam.cy - dz * cam.sy) >> 12;
+    let z1 = (dx * cam.sy + dz * cam.cy) >> 12;
+    let y = (dy * cam.cp - z1 * cam.sp) >> 12;
+    let z = (dy * cam.sp + z1 * cam.cp) >> 12;
+    if z < 2 * NEAR_Z {
+        return;
+    }
+    let a = (cam.roll & 0x0FFF) as u16;
+    let (s, c) = (sincos::sin_q12(a), sincos::cos_q12(a));
+    let (x, y) = ((c * x + s * y) >> 12, (c * y - s * x) >> 12);
+    let px = proj_cx() as i32 + x * PROJ_H / z;
+    let py = mid_y() as i32 - y * PROJ_H / z;
+    // A name is at most 68 pixels by 12.
+    if px > -34 && px < screen_w() as i32 + 34 && py > 0 && py < screen_h() as i32 + 12 {
+        unsafe { TAG = Some((px as i16, py as i16)) };
+    }
+}
+
+/// The other player's name over his head: always whole letters, whatever the
+/// distance and the UI's scale, on a dark glass box.
+#[inline(never)]
+pub fn draw_tag(font: &FontAtlas) {
+    let Some((x, y)) = (unsafe { TAG }) else { return };
+    let name = profiles::name(duo::seat() ^ 1);
+    if name.is_empty() {
+        return;
+    }
+    let w = name.len() as i16 * 8;
+    let (l, t) = (x - w / 2, y - 10);
+    let mat = TextureMaterial::blended(0, 0, (0, 0, 0), BlendMode::Average);
+    ui_packet(&[
+        mat.draw_mode_word(),
+        mat.texture_window_word(),
+        packet::FLAT_QUAD | packet::SEMI_TRANSPARENT,
+        xy(l - 2, t - 1),
+        xy(l + w + 2, t - 1),
+        xy(l - 2, t + 9),
+        xy(l + w + 2, t + 9),
+    ]);
+    let _ = font.emit_text_packets(l, t, name, (128, 128, 128), ui_packet);
+}
+
 /// Draw the other seat's player.
 #[inline(never)]
 
@@ -301,12 +362,14 @@ pub fn render(cam: &Camera) {
     unsafe {
         FLAT_N = 0;
         TEX_N = 0;
+        TAG = None;
     }
     let who = duo::seat() ^ 1;
     if !duo::alive(who) {
         return;
     }
     let l = unsafe { LOOKS[who] };
+    find_tag(cam, &l);
     let (dx, dy, dz) = (l.at.0 - cam.x, l.at.1 - cam.y, l.at.2 - cam.z);
     let reach = FAR_Z + BLOCK;
     if dx.abs() > reach || dz.abs() > reach || dy.abs() > reach * 2 {

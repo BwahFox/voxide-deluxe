@@ -17727,6 +17727,8 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
     if cheat::hud_hidden() {
         return;
     }
+    #[cfg(feature = "duo")]
+    avatar::draw_tag(font);
     if menu == 0 {
         // Vanilla drops the crosshair whenever a GUI is up; ours used to sit in
         // the middle of every menu.
