@@ -23,6 +23,13 @@ pub mod inventory {
 pub mod layoutfile {
     include!(concat!(env!("OUT_DIR"), "/layoutfile.rs"));
 }
+/// The game's layout.rs reads the layout off its disc. No demo plays in this
+/// library, so nothing here is ever older than the build.
+pub mod layout {
+    pub fn older_than(_id: u8) -> bool {
+        false
+    }
+}
 /// Purring Cat Studios boot intro logo texture data shared with PS1.
 pub mod introdata {
     include!(concat!(env!("OUT_DIR"), "/introdata.rs"));

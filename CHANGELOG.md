@@ -13,6 +13,16 @@
   door was taller than the 511 lines the GPU takes in one primitive, so it was
   dropped and you saw through it. Large faces of shaped blocks are now sent in
   quarters when the camera is within 40 units of them.
+- **Circuits you walk up to work.** A chunk's dust, torches, repeaters, buttons
+  and plates were registered some frames before the chunk counted as loaded, and
+  a redstone tick in between struck them off as gone. They stayed dead until
+  something beside them changed. They are now registered as the chunk appears.
+- **Creatures no longer fall out of the world.** The ground is loaded for as
+  little as 16 blocks around you, but creatures live out to 30, and one past the
+  edge had nothing to stand on: farm animals were lost, a dog told to sit fell
+  while you walked off and was saved down there, and each held a creature slot on
+  its way. They now wait for their ground, and a pet lost earlier comes back up
+  when you return to where it sat. Takes recorded before 1.4 replay as they were.
 - **Redstone repeaters.** They carry power one way at full strength after a
   delay of 1 to 4 redstone ticks, which L2 cycles. A pulse shorter than the
   delay comes out as long as the delay. They face the way you look when you set
