@@ -2750,10 +2750,13 @@ pub fn dimension() -> u8 {
 // the edit store, the save, and what the player reads. An i16 holds a placed
 // column. In the one-player build the two are the same.
 const STRIP: i32 = 24_576;
-/// Half the room of the Inferno and the Void, less the view's reach; and of the
-/// Overworld, which ends where the edit store does.
+/// Half the room of the Inferno and the Void there, less the view's reach; and
+/// of the Overworld, whose neighbours are theirs.
 const STRIP_HALF: i32 = 8_192 - 32;
 const MAIN_HALF: i32 = 16_384 - 32;
+/// The world's border in every dimension: the columns -EDGE..EDGE, which are the
+/// ones the edit store can hold.
+const EDGE: i32 = 16_384;
 
 /// What to add to a true block column x of dimension `dim` to place it.
 #[inline(always)]
@@ -2808,10 +2811,37 @@ pub fn sit(bx: i32) {
     }
 }
 
-/// The nearest placed column to (x, z) in dimension `dim`'s room.
-pub fn keep_in(dim: u8, x: i32, z: i32) -> (i32, i32) {
-    let h = if dim == DIM_OVERWORLD { MAIN_HALF } else { STRIP_HALF };
-    (x.clamp(off(dim) - h, off(dim) + h), z.clamp(-h, h))
+/// The first and last placed column x of dimension `dim` a player may stand in.
+/// Splitscreen's dimensions lie side by side, so there the room is less.
+#[inline]
+pub fn room_x(dim: u8) -> (i32, i32) {
+    let h = if !crate::duo::ON {
+        EDGE
+    } else if dim == DIM_OVERWORLD {
+        MAIN_HALF
+    } else {
+        STRIP_HALF
+    };
+    (off(dim) - h, off(dim) + h - 1)
+}
+
+/// The same for z, which no other dimension shares.
+pub const ROOM_Z: (i32, i32) = (-EDGE, EDGE - 1);
+
+/// The nearest placed column to (x, z) in dimension `dim`'s room with `margin`
+/// columns to spare.
+pub fn keep_in(dim: u8, x: i32, z: i32, margin: i32) -> (i32, i32) {
+    let (x0, x1) = room_x(dim);
+    (
+        x.clamp(x0 + margin, x1 - margin),
+        z.clamp(ROOM_Z.0 + margin, ROOM_Z.1 - margin),
+    )
+}
+
+/// Is placed column (x, z) past the world's border?
+pub fn past_edge(x: i32, z: i32) -> bool {
+    let x = true_x(x).1;
+    x < -EDGE || x >= EDGE || z < -EDGE || z >= EDGE
 }
 
 /// Switch dimensions and rebuild the ring around `(bx, bz)`. The caller moves

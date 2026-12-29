@@ -242,6 +242,19 @@ pub fn mount(i: usize, player: &mut Player) {
     }
 }
 
+/// The rider met the world's border at (x, z): the vehicle stops there with him.
+pub fn halt(x: i32, z: i32) {
+    unsafe {
+        if RIDING >= 0 {
+            let i = RIDING as usize;
+            X[i] = x;
+            Z[i] = z;
+            VX[i] = 0;
+            VZ[i] = 0;
+        }
+    }
+}
+
 pub fn dismount(player: &mut Player) {
     unsafe {
         let i = RIDING;

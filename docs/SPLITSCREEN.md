@@ -18,8 +18,10 @@ Void as far west (`STRIP` in world.rs), so blocks, mobs, fluids and drops keep a
 "placed" coordinates fit an i16. The edit store, the save and what a player reads are true ones: convert
 with `world::true_x`, `true_cx` and `off`; ask `world::dim_of(x)` for a place's dimension, and
 `world::dimension()` only for the pass's player. All of it folds away in the one-player build.
-`keep_in` stops a player 32 blocks before the end of a dimension's room: 16,384 blocks from the middle of
-the Overworld, 8,192 in the others. In an old world split into region files only one dimension fits in
+The world's border is 16,384 blocks from the middle in every dimension, the most the edit store can hold
+(`world::EDGE`; one-player too). Side by side there is less room east and west: `room_x` ends 32 blocks
+before the next dimension, at 16,352 in the Overworld and 8,160 in the others.
+In an old world split into region files only one dimension fits in
 RAM, so nobody travels there in splitscreen.
 
 ## Raising the draw distance

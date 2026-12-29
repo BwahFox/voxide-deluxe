@@ -2333,11 +2333,17 @@ pub fn edit_log_clear() {
     torch_forget();
 }
 
+/// Did `edit_blocked` last refuse a cell for lying past the world's border?
+static mut EDGE_REFUSED: bool = false;
+const EDGE_MSG: &str = "EDGE OF THE WORLD";
+
 /// Would an edit of the cell at (x, y, z) be lost for want of room? A cell
 /// already edited always fits.
 pub fn edit_blocked(x: i32, y: i32, z: i32) -> bool {
     let (dim, tx) = world::true_x(x);
-    !regions::inside(x, z)
+    let edge = world::past_edge(x, z);
+    unsafe { EDGE_REFUSED = edge };
+    edge || !regions::inside(x, z)
         || unsafe { !EDITS.has_room_for(dim, tx, y, z) }
 }
 
@@ -2357,7 +2363,11 @@ fn edit_ok(x: i32, y: i32, z: i32) -> bool {
 /// The toast a full store puts up when it refuses an edit.
 pub(crate) fn edit_full_toast() {
     unsafe {
-        EQUIP_MSG = regions::refusal().unwrap_or("WORLD EDIT LIMIT - OPTIONS > GAMEPLAY");
+        EQUIP_MSG = if EDGE_REFUSED {
+            EDGE_MSG
+        } else {
+            regions::refusal().unwrap_or("WORLD EDIT LIMIT - OPTIONS > GAMEPLAY")
+        };
         EQUIP_T = 100;
     }
     sfx::blip();
@@ -4443,8 +4453,8 @@ pub fn main() {
                     unsafe { FullStack::run(|| update_player(&mut player, spad, prev_i, sl, sr)) };
                     update_survival(&mut player);
                     mob::set_lure(player.selected); // animals follow their held food
+                    keep_in_dimension(&mut player);
                     if duo::ON {
-                        keep_in_dimension(&mut player);
                         duo::note_position(duo::seat(), (player.x, player.y, player.z), true);
                     }
                     if duo::first_pass() {
@@ -8166,6 +8176,7 @@ fn restore_world_state(
     player.eff_regen = 0;
     player.eff_fire = 0;
     player.x += world::off(dim) * BLOCK;
+    hold_inside(player); // saved past the border, or past splitscreen's
     let (bx, bz) = (world_to_block_x(player.x), world_to_block_z(player.z));
     mob::reset();
     clear_world_entities();
@@ -8581,16 +8592,30 @@ fn may_travel(to: u8) -> bool {
     true
 }
 
-/// Hold the player in the part of space his dimension has in splitscreen.
+/// Put the player back inside the world's border. True if he was past it.
+fn hold_inside(p: &mut Player) -> bool {
+    const HALF: i32 = 20; // his half width, and a little
+    let (x0, x1) = world::room_x(world::dim_of(world_to_block_x(p.x)));
+    let (z0, z1) = world::ROOM_Z;
+    let x = p.x.clamp(x0 * BLOCK + HALF, (x1 + 1) * BLOCK - HALF);
+    let z = p.z.clamp(z0 * BLOCK + HALF, (z1 + 1) * BLOCK - HALF);
+    let out = x != p.x || z != p.z;
+    p.x = x;
+    p.z = z;
+    out
+}
+
+/// The world's border, once a sim tick: a wall, and it says what it is.
 #[inline(never)]
 fn keep_in_dimension(p: &mut Player) {
-    let (bx, bz) = (world_to_block_x(p.x), world_to_block_z(p.z));
-    let (x, z) = world::keep_in(world::dimension(), bx, bz);
-    if x != bx {
-        p.x = block_to_world_x(x) + BLOCK / 2;
-    }
-    if z != bz {
-        p.z = block_to_world_z(z) + BLOCK / 2;
+    if hold_inside(p) {
+        vehicle::halt(p.x, p.z);
+        unsafe {
+            if EQUIP_T == 0 {
+                EQUIP_MSG = EDGE_MSG;
+                EQUIP_T = 100;
+            }
+        }
     }
 }
 
@@ -8623,7 +8648,9 @@ fn travel_to(player: &mut Player, to: u8, day: u32, fb: &mut screen::Screen, fon
     } else {
         (nx, nz)
     };
-    let (nx, nz) = if duo::ON { world::keep_in(to, nx + world::off(to), nz) } else { (nx, nz) };
+    // Eight blocks here may lie past the border there. As in Java the way out is
+    // then moved inside it, with room for the portal.
+    let (nx, nz) = world::keep_in(to, nx + world::off(to), nz, 16);
     if !regions::leave_for(player, to, false, day, fb, font) {
         return;
     }
