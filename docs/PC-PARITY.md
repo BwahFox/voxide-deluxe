@@ -212,6 +212,24 @@ steps it:
   advances `N` frames with that PS1 active-high button mask/sticks and returns
   the resulting state. `buttons` uses the same bit mask as `--script`.
 - `{"op":"state"}` requests the current snapshot immediately.
+- `{"op":"look"}` replies with a `{"type":"look",...}` line, what a player would
+  see: `target` (the block under the crosshair with its position and the free
+  cell in front of it, or the creature), `entities` (creatures, drops, arrows,
+  vehicles, in world units, 64 to a block), `recipe` (what the crafting cursor
+  makes and whether it can), `open` (the slots of an open chest or furnace) and
+  the 17x11x17 blocks around the player: `cells` runs x first, then z, then y,
+  from `origin`, and `names` says what each value is (`DOOR:1` is a door in
+  state 1, a sign reads as its words).
+- Every `step` gets one reply. `in_world` is false while the title or a loading
+  screen is up.
+- While an agent is connected the game runs under a demo's rules (rounded
+  sticks, whole-frame chunk streaming), so its play and a demo made of the same
+  pads are the same, frame for frame, here and on the PS1.
+
+`tools/agent-play.py` is a small Python client: it loads a save or a `.VXD`,
+prints text maps, aims, walks, and writes what it played as a demo. The view is
+`game/src/agent_view.rs`, `View` in `pc/host/voxide-agent` and `view_json` in
+`pc/host/voxide-host/src/agent.rs`; nothing on the PS1 knows of it.
 - `{"op":"mouse","x":127,"y":116,"click":"left"}` (or `buttons`, `wheel`)
   drives the PC UI cursor/clicks for inventory/menu control.
 - `{"op":"quit"}` saves the card and exits.

@@ -373,6 +373,17 @@ fn agent_socket_exposes_state_and_steps_with_mouse() {
     assert!(line.contains("\"menu_name\":\"world\""), "{line}");
     assert!(line.contains("\"name\":\"DIRT\""), "inventory names missing: {line}");
 
+    // What is around the player: the ground by name, and as many cells as said.
+    writer.write_all(b"{\"op\":\"look\"}\n").unwrap();
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with("{\"type\":\"look\""), "{line}");
+    assert!(line.contains("\"size\":[17,11,17]"), "{line}");
+    assert!(line.contains("\"0\":\"AIR\""), "{line}");
+    let cells = line.split("\"cells\":[").nth(1).expect("cells");
+    assert_eq!(cells.matches(',').count() + 1, 17 * 11 * 17);
+    assert!(cells.split(',').any(|c| c.trim() != "0"), "nothing but air");
+
     // Open the inventory with Triangle (bit 12) over two stepped frames.
     writer
         .write_all(b"{\"op\":\"step\",\"frames\":2,\"buttons\":4096}\n")
