@@ -22,8 +22,6 @@ static mut SIDE_BY_SIDE: bool = false;
 static mut VIEW: (i16, i16, i16, i16) = (0, 0, 320, 240);
 /// How far the UI is moved to show the part of it that matters.
 static mut PAN: (i16, i16) = (0, 0);
-/// Where the open menu's cursor was drawn last, in UI coordinates.
-static mut FOCUS: [(i16, i16); 2] = [(160, 120); 2];
 /// Feet positions, for whoever asks about a player who is not this pass's.
 static mut AT: [(i32, i32, i32); 2] = [(0, 0, 0); 2];
 /// Not dead: mobs leave a player on the death screen alone.
@@ -98,6 +96,8 @@ pub fn half_view() {
         VIEW = if SIDE_BY_SIDE { (s * 160, 0, 160, 240) } else { (0, s * 120, 320, 120) };
         PAN = (0, 0);
     }
+    // Nine slots fit a narrow view at 88% and not at 100%.
+    crate::ui_scale_cap(if side_by_side() { 224 } else { 256 });
 }
 
 /// Draw over the whole frame (the title, the pause menu).
@@ -106,6 +106,7 @@ pub fn full_view() {
         VIEW = (0, 0, 320, 240);
         PAN = (0, 0);
     }
+    crate::ui_scale_cap(256);
 }
 
 /// The whole screen for a loading bar in the middle of a pass; `put_back` with
@@ -121,6 +122,7 @@ pub fn whole() -> (i16, i16, i16, i16) {
 pub fn put_back(view: (i16, i16, i16, i16)) {
     if ON {
         unsafe { VIEW = view };
+        crate::ui_scale_cap(if view.2 < 320 { 224 } else { 256 });
     }
 }
 
@@ -185,24 +187,25 @@ pub fn pan_centre() {
     unsafe { PAN = (0, 0) };
 }
 
-/// A menu's cursor is drawn at (x, y): keep that part of the menu in view.
-pub fn focus(x: i16, y: i16) {
-    if ON {
-        unsafe { FOCUS[SEAT] = (x, y) };
-    }
+/// The slot screens in a wide view are this tall, in UI units about the middle
+/// (`wide`): slide them to the middle of the screen, off the television's edge.
+pub fn pan_to_middle() {
+    let (_, y, _, h) = unsafe { VIEW };
+    let tall = 116 * unsafe { crate::UI_SCALE_Q8 } as i32 >> 8;
+    let room = if h < 240 { (h - tall as i16).max(2) / 2 - 1 } else { 0 };
+    unsafe { PAN = (0, if y == 0 { room } else { -room }) };
 }
 
-pub fn pan_to_focus() {
-    let (_, _, w, h) = unsafe { VIEW };
-    let (fx, fy) = unsafe { FOCUS[SEAT] };
-    let reach_x = (296 - w).max(0) / 2;
-    let reach_y = (224 - h).max(0) / 2;
-    unsafe {
-        PAN = (
-            (160 - fx).clamp(-reach_x, reach_x),
-            (120 - fy).clamp(-reach_y, reach_y),
-        );
-    }
+/// One view above the other: menus lie on their side.
+#[inline(always)]
+pub fn wide() -> bool {
+    ON && height() < 240
+}
+
+/// Side by side: menus stand up, 178 UI units across.
+#[inline(always)]
+pub fn tall() -> bool {
+    ON && width() < 320
 }
 
 pub fn note_position(seat: usize, at: (i32, i32, i32), alive: bool) {

@@ -3181,20 +3181,33 @@ fn draw_tutorial(font: &FontAtlas) {
         key.len() as i16 * 8 + 10
     };
     let w = bw + text.len() as i16 * 8 + 12;
-    let x = SCREEN_W as i16 - 6 - w;
+    // A narrow view has no room beside its middle, nor for a long line: that
+    // one goes on two.
+    let cut = if duo::tall() && w > 170 { text.rfind(' ').unwrap_or(0) } else { 0 };
+    let cut = text.get(..cut).and_then(|s| s.rfind(' ')).unwrap_or(cut);
+    let (text, rest) = match (text.get(..cut), text.get(cut + 1..)) {
+        (Some(a), Some(b)) if cut > 0 => (a, b),
+        _ => (text, ""),
+    };
+    let w = if cut > 0 { w - (rest.len() as i16 + 1) * 8 } else { w };
+    let x = if duo::tall() { (SCREEN_W as i16 - w) / 2 } else { SCREEN_W as i16 - 6 - w };
+    let more = if rest.is_empty() { 0 } else { 10 };
     // Below the dragon's boss bar (text at 4, bar to 21) when there is one.
     let y = if mob::dragon_status().is_some() {
         26i16
     } else {
         6i16
     };
-    rect(x - 2, y - 2, w + 4, 18, 0, 0, 0);
-    rect(x, y, w, 14, 0xC6, 0xC6, 0xC6);
+    rect(x - 2, y - 2, w + 4, 18 + more, 0, 0, 0);
+    rect(x, y, w, 14 + more, 0xC6, 0xC6, 0xC6);
     let mut tx = x + 6;
     if !key.is_empty() {
         tx = ui_badge(font, tx, y + 3, key, badge_tint(key)) + 3;
     }
     ui_text(font, tx, y + 3, text, MC_INK);
+    if more > 0 {
+        ui_text(font, x + 6, y + 13, rest, MC_INK);
+    }
 }
 
 // Sleep prompt: set each frame from the pick, drawn with the HUD.
@@ -4150,7 +4163,10 @@ pub fn main() {
                             menu_sel = menus::cheat_cursor();
                         }
                         menus::Out::ResetChunk => {
-                            if reset_chunk_select(&mut player, &font, &mut fb) {
+                            let view = duo::whole();
+                            let done = reset_chunk_select(&mut player, &font, &mut fb);
+                            duo::put_back(view);
+                            if done {
                                 menu = 0;
                                 if demo_run::recording() {
                                     previous = demo_run::prev_buttons();
@@ -4784,7 +4800,10 @@ pub fn main() {
                         // Sign UI is part of the recorded modal input stream;
                         // it edits RAM only and never writes the memory card.
                         // A real pad press during playback exits the demo.
-                        if !sign::read(&font, &mut fb, bstate::sign_slot(tb), pad) {
+                        let view = duo::whole();
+                        let on = sign::read(&font, &mut fb, bstate::sign_slot(tb), pad);
+                        duo::put_back(view);
+                        if !on {
                             break;
                         }
                         let now = poll_pad().buttons;
@@ -5224,7 +5243,10 @@ pub fn main() {
                                 // Editor frames are recorded/replayed like the
                                 // read popup; the in-RAM sign only, no card write.
                                 let b = get_block_i32(px, py, pz);
-                                if !sign::edit(&font, &mut fb, bstate::sign_slot(b), pad) {
+                                let view = duo::whole();
+                                let on = sign::edit(&font, &mut fb, bstate::sign_slot(b), pad);
+                                duo::put_back(view);
+                                if !on {
                                     break;
                                 }
                                 let now = poll_pad().buttons;
@@ -5582,7 +5604,7 @@ pub fn main() {
                     duo::full_view();
                     ui_packet(&duo::env(screen::draw_row()));
                 } else if (1..=3).contains(&menu) || menu == MENU_INV {
-                    duo::pan_to_focus();
+                    duo::pan_to_middle();
                 } else {
                     duo::pan_centre();
                 }
@@ -7260,6 +7282,8 @@ fn present_loading(fb: &mut screen::Screen, font: &FontAtlas, done: usize, total
     // Immediate-mode: this runs during world generation, with no ordering table
     // in flight, so it cannot use the UI display list (`rect`). loading.rs draws
     // the dirt backdrop, the turning block, the two status lines and the bar.
+    // It may come up in the middle of a splitscreen pass: it has the whole screen.
+    let view = duo::whole();
     loading::draw(
         font,
         unsafe { &BLOCK_TEX },
@@ -7273,6 +7297,7 @@ fn present_loading(fb: &mut screen::Screen, font: &FontAtlas, done: usize, total
     // Flip on a true vblank edge like every other screen (the presenter applies it there): a
     // swap mid-scanout shows a stable tear line on silicon, which emulators do not reproduce.
     fb.swap();
+    duo::put_back(view);
     unsafe {
         LOADING_FLIP_VBL = interrupts::vblank_count();
         LOADING_SKIPPED = None;
@@ -7298,6 +7323,7 @@ pub(crate) fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
     // the payload size (and with it the "large world" warning) is only known
     // from the next frame on: keep the flag in step with the job.
     loading::set_slow_save(save::slow_save());
+    let view = duo::whole();
     loading::draw(
         font,
         unsafe { &BLOCK_TEX },
@@ -7309,6 +7335,7 @@ pub(crate) fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
     draw_brightness_now();
     gpu::draw_sync();
     fb.swap();
+    duo::put_back(view);
 }
 
 /// Leave the memory-card screen after a world copy finishes.
@@ -16852,7 +16879,23 @@ impl UiMouse {
 fn apply_ui_safe(level: u8) {
     unsafe {
         UI_SCALE_Q8 = UI_SAFE_SCALES[(level as usize).min(UI_SAFE_SCALES.len() - 1)];
+        #[cfg(feature = "duo")]
+        {
+            UI_SCALE_SET = UI_SCALE_Q8;
+        }
     }
+}
+
+#[cfg(feature = "duo")]
+static mut UI_SCALE_SET: u16 = 224;
+
+/// The UI size of the settings, but no larger than `most` (duo.rs).
+pub(crate) fn ui_scale_cap(most: u16) {
+    #[cfg(feature = "duo")]
+    unsafe {
+        UI_SCALE_Q8 = UI_SCALE_SET.min(most);
+    }
+    let _ = most;
 }
 
 #[inline]
@@ -17176,6 +17219,23 @@ fn dim_screen() {
 }
 
 fn draw_centered(font: &FontAtlas, y: i16, s: &str, c: (u8, u8, u8)) {
+    if duo::tall() && s.len() > 22 {
+        // Two lines in a narrow view, broken at the space nearest the middle.
+        let (mid, mut cut, mut i) = (s.len() / 2, 0usize, 0usize);
+        while i < s.len() {
+            if s.as_bytes()[i] == b' ' && i.abs_diff(mid) < cut.abs_diff(mid) {
+                cut = i;
+            }
+            i += 1;
+        }
+        if cut > 0 {
+            let middle = |n: usize| (SCREEN_W as i16 - n as i16 * 8) / 2;
+            let line = s.get(..cut).unwrap_or("");
+            let rest = s.get(cut + 1..).unwrap_or("");
+            ui_text(font, middle(cut), y - 9, line, c);
+            return ui_text(font, middle(rest.len()), y, rest, c);
+        }
+    }
     ui_text(font, (SCREEN_W as i16 - s.len() as i16 * 8) / 2, y, s, c);
 }
 
@@ -17800,7 +17860,7 @@ fn draw_boss_bar(font: &FontAtlas) {
         Some(v) => v,
         None => return,
     };
-    let w = 200i16;
+    let w = if duo::tall() { 170 } else { 200i16 };
     let x = (SCREEN_W as i16 - w) / 2;
     draw_centered(font, 4, "VOID DRAGON", (0xE0, 0xC0, 0xF0));
     rect(x, 16, w, 5, 40, 20, 50);
@@ -17837,6 +17897,11 @@ fn draw_chunk_label(font: &FontAtlas, player: &Player) {
     ui_text(font, x, y, s, (0xF0, 0xE0, 0xA0));
 }
 
+/// In a wide splitscreen view that line is the crosshair's: go above it.
+fn hud_name_y() -> i16 {
+    if duo::wide() { HUD_NAME_Y - 14 } else { HUD_NAME_Y }
+}
+
 fn draw_hud(font: &FontAtlas, player: Player) {
     draw_boss_bar(font);
     // Vanilla has no permanent readout in the corner; it flashes the item's name
@@ -17852,32 +17917,28 @@ fn draw_hud(font: &FontAtlas, player: Player) {
                 let mut buf = [0u8; 40];
                 let n = death_line(&mut buf, b"LAST DEATH ");
                 let s = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
-                let x = (SCREEN_W as i16 - s.len() as i16 * 8) / 2;
                 let lit = if DEATH_TOAST_T >= 30 {
                     255
                 } else {
                     (DEATH_TOAST_T as u32 * 255 / 30) as u8
                 };
                 let g = |c: u8| ((c as u32 * lit as u32) >> 8) as u8;
-                ui_text(font, x, HUD_NAME_Y - 12, s, (g(0xFF), g(0xE0), g(0x60)));
+                draw_centered(font, hud_name_y() - 12, s, (g(0xFF), g(0xE0), g(0x60)));
             }
         }
         if EQUIP_T > 0 {
             if !render_only_frame() {
                 EQUIP_T -= 1;
             }
-            let w = EQUIP_MSG.len() as i16 * 8;
-            let x = (SCREEN_W as i16 - w) / 2;
             let lit = if EQUIP_T >= 30 {
                 255
             } else {
                 (EQUIP_T as u32 * 255 / 30) as u8
             };
             let g = |c: u8| ((c as u32 * lit as u32) >> 8) as u8;
-            ui_text(
+            draw_centered(
                 font,
-                x,
-                HUD_NAME_Y - 12,
+                hud_name_y() - 12,
                 EQUIP_MSG,
                 (g(0xFF), g(0xE0), g(0x60)),
             );
@@ -17895,6 +17956,7 @@ fn draw_hud(font: &FontAtlas, player: Player) {
                 HUD_NAME_T -= 1;
             }
             let name = block_name(player.selected);
+            let name_y = hud_name_y();
             // Fade out over the last stretch rather than blinking off.
             let lit = if HUD_NAME_T >= HUD_NAME_FADE {
                 255
@@ -17904,7 +17966,7 @@ fn draw_hud(font: &FontAtlas, player: Player) {
             let dim = |c: u8| ((c as u32 * lit as u32) >> 8) as u8;
             if crate::mode::creative() {
                 let x = (SCREEN_W as i16 - name.len() as i16 * 8) / 2;
-                ui_text(font, x, HUD_NAME_Y, name, (dim(0xF0), dim(0xF0), dim(0xF0)));
+                ui_text(font, x, name_y, name, (dim(0xF0), dim(0xF0), dim(0xF0)));
             } else {
                 let mut digits = [0u8; 3];
                 let cnt = u32_dec_padded(
@@ -17915,11 +17977,11 @@ fn draw_hud(font: &FontAtlas, player: Player) {
                 // Name and count centred as one unit, with a space between.
                 let w = (name.len() + 1 + cnt.len()) as i16 * 8;
                 let x = (SCREEN_W as i16 - w) / 2;
-                ui_text(font, x, HUD_NAME_Y, name, (dim(0xF0), dim(0xF0), dim(0xF0)));
+                ui_text(font, x, name_y, name, (dim(0xF0), dim(0xF0), dim(0xF0)));
                 ui_text(
                     font,
                     x + (name.len() as i16 + 1) * 8,
-                    HUD_NAME_Y,
+                    name_y,
                     &cnt,
                     (dim(0xC8), dim(0xC8), dim(0x88)),
                 );
