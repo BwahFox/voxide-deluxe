@@ -1758,7 +1758,12 @@ fn advance_streaming(budgeted: bool) {
         // spread over the next frames, nearest chunk first, it is in before the
         // player is within SEE_BLOCKS of it. The title's world pump is not held
         // back.
-        if budgeted && sk >= guaranteed && unsafe { slack::used() + STREAM_EST > STREAM_END } {
+        let end = if STREAM_60 && unsafe { !SET_FPS30 } && slack::used() < FRAME_TICKS / 2 {
+            STREAM_END_60
+        } else {
+            STREAM_END
+        };
+        if budgeted && sk >= guaranteed && unsafe { slack::used() + STREAM_EST > end } {
             if sk > 0 {
                 break;
             }
@@ -1806,6 +1811,22 @@ fn advance_streaming(budgeted: bool) {
 /// recorded walk's frames over; 24K leaves 15.
 const FRAME_TICKS: u32 = 141_000;
 const STREAM_END: u32 = FRAME_TICKS - 24_000;
+/// The same for the one-vblank frame: a frame still able to make 60 fps streams
+/// only what fits in it. One that has already missed fills its second vblank.
+const STREAM_END_60: u32 = FRAME_TICKS / 2 - 10_000;
+/// Lever: hold streaming inside the vblank the frame is in. VOXIDE_STREAM_60=0
+/// lets every frame stream up to the 30 fps quantum, as 1.4 did.
+const STREAM_60: bool = match option_env!("VOXIDE_STREAM_60") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+};
+/// Bench only: stream by the clock during playback, as live play does. A take
+/// can desync under it, so it is for timing walks and not for checking anything.
+const LIVE_STREAM: bool = cfg!(feature = "perf-bench")
+    && match option_env!("VOXIDE_LIVE_STREAM") {
+        Some(v) => v.as_bytes()[0] != b'0',
+        None => false,
+    };
 /// What a streaming slice is expected to cost, ticks; follows the measured
 /// dearest of the recent ones.
 static mut STREAM_EST: u32 = 18_000;
@@ -5253,7 +5274,7 @@ pub fn main() {
             // residency advances identically on both passes regardless of frame
             // pacing. Live gameplay keeps the clock-aware throttling.
             if !render_only && recording_frame {
-                advance_streaming(!demo_run::input_semantic());
+                advance_streaming(LIVE_STREAM || !demo_run::input_semantic());
             }
             telemetry::stage_end(ST_MESH);
             telemetry::stage_end(ST_RENDER);

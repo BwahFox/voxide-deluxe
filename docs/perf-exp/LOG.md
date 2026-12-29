@@ -14,3 +14,4 @@ Mean busy cycles per rendered frame (K); 60 fps needs 565 or less.
 | cave cull off again (now a lever) | 642 | 660 | 657 | 724 | 580 | 373 | 616 | yes |
 | + plants: shape pass stops early, view box first | 631 | 650 | 651 | 707 | 561 | 373 | 614 | yes |
 | edit store: reach table, one 27-cell scan, byte shapes | 631 | 650 | 650 | 707 | 561 | 372 | 534 | yes: DEMO1 worst frame 3.9M to 2.3M, same results |
+| live play: streaming kept inside the current vblank (VOXIDE_STREAM_60) | 626 | 614 | 645 | 703 | 544 | 366 | - | yes: 60 fps frames FOREST2 26 to 38%, CAVE3 57 to 67% (measured with live streaming) |
