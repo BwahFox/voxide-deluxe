@@ -7651,7 +7651,13 @@ pub fn stream_tick() {
                     && in_render_range(s)
                     && (CLAIM_ONLY == 0 || CLAIM_ONLY >> s & 1 != 0)
                 {
-                    let d = chunk_gap(CHUNKS[s].cx, CHUNKS[s].cz);
+                    let mut d = chunk_gap(CHUNKS[s].cx, CHUNKS[s].cz);
+                    // Two players: a hole goes before any mesh that is only out of
+                    // date. Lava flowing beside one player kept his chunk dirty and
+                    // nearest, and the land before the other was never meshed.
+                    if crate::duo::ON && CHUNKS[s].face_slot != NO_SLOT {
+                        d += 1 << 16;
+                    }
                     if d < best_d {
                         best_d = d;
                         best = s;
