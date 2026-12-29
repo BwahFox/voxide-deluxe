@@ -184,10 +184,19 @@ mod seats {
             let other = unsafe { AT[seat ^ 1] };
             let i = add(name, other);
             starter_kit();
-            let mut new = *p;
-            (new.health, new.food, new.saturation, new.exhaustion) = (MAX_HEALTH, MAX_FOOD, 500, 0);
-            (new.xp, new.efficiency, new.sharpness, new.protection) = (0, 0, 0, 0);
-            unsafe { (RESPAWN_BX, RESPAWN_BZ) = (WORLD_BX, WORLD_BZ) };
+            // At the world's spawn, as after a death without a bed. An old
+            // world's Overworld is not at hand while its owner is elsewhere:
+            // then `unpack` starts them beside the owner.
+            let (wx, wz) = unsafe { (WORLD_BX, WORLD_BZ) };
+            unsafe { (RESPAWN_BX, RESPAWN_BZ) = (wx, wz) };
+            let home = world::dim_of(world_to_block_x(near.0)) == world::DIM_OVERWORLD;
+            let new = if home || save::world_regions() < 2 {
+                world::stand(seat, wx, wz);
+                spawn_player()
+            } else {
+                Player { health: MAX_HEALTH, food: MAX_FOOD, saturation: SPAWN_SATURATION, exhaustion: 0, xp: 0,
+                    efficiency: 0, sharpness: 0, protection: 0, ..*p }
+            };
             pack(i, &new);
             i
         });

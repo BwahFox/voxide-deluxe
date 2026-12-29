@@ -25,6 +25,7 @@
   taken as centred, which slowed one side for the whole session.
 - **No more slow drift after being hit or blown up.** The last bit of a shove to
   the east or south never died away.
+- **A new player starts at the world's spawn**, not where the save's player stood.
 - **View bobbing works.** One sway took 192 blocks of walking, so all it did was
   tilt the view. It now has Minecraft's timing and movement, and the hand moves
   with it. Still off by default (VIDEO SETTINGS).
