@@ -37,14 +37,15 @@ nine chunks and a longer view while the two are close together.
 SPLIT UI SIZE (`duo::UI_SIZE`, a player's own, in his profile's `game_bytes[2]` above the split's bit) shrinks
 the HUD and slot screens of one half to 50%; UI SAFE AREA still caps it and alone sets the margin at the
 television's edge. Below 88% text uses the small alphabets in font.rs. The name over a player's head
-(`avatar::draw_tag`) ignores both. Two HUDs and a full page of settings share `UI_WORDS`: when it runs out
-the last things drawn go missing, so look at the longest menu after adding to either.
+(`avatar::draw_tag`) ignores both. Neither HUD is drawn while a
+pause menu is open: with both, a full page of settings ran out of `UI_WORDS` and lost its last rows. Two
+sign keyboards at once are the other heavy case, so look at both after adding to the UI.
 
 ## Known gaps
 
 - Lightning only hurts player 1, and storms (strikes, the sound of rain) are where player 1 is.
 - Potion effects of the second player are not saved.
-- Writing a sign, like the pause menu and a portal's loading, still takes the whole screen from both.
+- The pause menu and a portal's loading take the whole screen from both.
 - In a wide view the crafting screen has no room for the CLOSE hint (O closes it, as everywhere).
 - Not on the PC port.
 - Not tested: sleeping with two players, and old region worlds.

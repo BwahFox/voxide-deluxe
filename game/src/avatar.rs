@@ -297,9 +297,9 @@ fn hold(m: &Model, j: &Joint, item: u8) {
 /// Where on this view the name over the other player's head goes (the middle of
 /// its foot), if it is to be seen.
 static mut TAG: Option<(i16, i16)> = None;
-/// How far off a name is read. Farther than the view reaches, and through walls:
+/// How far off a name is read, along the ground. Past the view, and through walls:
 /// it is how two players find each other.
-const TAG_REACH: i32 = 64 * BLOCK;
+const TAG_REACH: i32 = 30 * BLOCK;
 /// Over the feet: the model's height and a little.
 const TAG_UP: i32 = 138;
 

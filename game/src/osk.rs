@@ -204,6 +204,75 @@ impl Keyboard {
         None
     }
 
+    #[optimize(size)]
+    fn label<'a>(&self, key: Key, buf: &'a mut [u8; 1]) -> &'a [u8] {
+        match key {
+            Key::Ch(ch) => {
+                buf[0] = self.cased(ch);
+                &buf[..]
+            }
+            Key::Shift => b"SH",
+            Key::Sym if self.sym => b"ABC",
+            Key::Sym => b"@#",
+            Key::Space => b"SPACE",
+            Key::Del => b"DEL",
+            Key::Ok => b"OK",
+        }
+    }
+
+    /// Splitscreen: the keys alone, into the display list, `uw` by `kh` each from
+    /// (x0, y0). A row is one strip with gaps cut into it, for two keyboards may
+    /// be up at once and the list is short.
+    #[cfg(feature = "duo")]
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn draw_keys(&self, font: &FontAtlas, x0: i16, y0: i16, uw: i16, kh: i16) {
+        let cell = |r: usize, c: usize| {
+            let (s, w) = self.span(r, c);
+            (x0 + s * uw, y0 + r as i16 * kh, w * uw)
+        };
+        let mut r = 0;
+        while r < ROWS {
+            crate::rect(x0 + 1, y0 + r as i16 * kh + 1, 10 * uw - 2, kh - 2, KEY.0, KEY.1, KEY.2);
+            r += 1;
+        }
+        let mut c = 1;
+        while c < 10 {
+            crate::rect(x0 + c * uw - 1, y0, 2, 4 * kh, PANEL.0, PANEL.1, PANEL.2);
+            c += 1;
+        }
+        let mut c = 1;
+        while c < FROW.len() {
+            let (x, y, _) = cell(4, c);
+            crate::rect(x - 1, y, 2, kh, PANEL.0, PANEL.1, PANEL.2);
+            c += 1;
+        }
+        let mut r = 0;
+        while r < ROWS {
+            let mut c = 0;
+            while c < self.row_len(r) {
+                let (x, y, w) = cell(r, c);
+                let key = self.key_at(r, c);
+                let sel = r == self.row && c == self.col;
+                let on = matches!(key, Key::Shift) && self.shift || matches!(key, Key::Sym) && self.sym;
+                if sel || on {
+                    let bg = if sel { ACCENT } else { HOT };
+                    crate::rect(x + 1, y + 1, w - 2, kh - 2, bg.0, bg.1, bg.2);
+                }
+                let mut buf = [0u8; 1];
+                let mut label = self.label(key, &mut buf);
+                if label.len() as i16 * 8 > w {
+                    label = b"<"; // DEL on a narrow key
+                }
+                let text = unsafe { core::str::from_utf8_unchecked(label) };
+                let tint = if sel { ACCENT_TEXT } else { TEXT };
+                crate::ui_text(font, x + w / 2 - label.len() as i16 * 4, y + (kh - 8) / 2, text, tint);
+                c += 1;
+            }
+            r += 1;
+        }
+    }
+
     /// Draw the panel, keys, and `hint` line, scaled for UI safe area.
     #[inline(never)]
     #[optimize(size)]
@@ -238,24 +307,8 @@ impl Keyboard {
                     KEY
                 };
                 crate::rect_now(x + 1, y + 1, kw - 2, KH - 2, bg.0, bg.1, bg.2);
-                let mut buf = [0u8; 6];
-                let label: &[u8] = match key {
-                    Key::Ch(ch) => {
-                        buf[0] = self.cased(ch);
-                        &buf[..1]
-                    }
-                    Key::Shift => b"SH",
-                    Key::Sym => {
-                        if self.sym {
-                            b"ABC"
-                        } else {
-                            b"@#"
-                        }
-                    }
-                    Key::Space => b"SPACE",
-                    Key::Del => b"DEL",
-                    Key::Ok => b"OK",
-                };
+                let mut buf = [0u8; 1];
+                let label = self.label(key, &mut buf);
                 let tint = if sel { ACCENT_TEXT } else { TEXT };
                 let tw = label.len() as i16 * 8;
                 let text = unsafe { core::str::from_utf8_unchecked(label) };

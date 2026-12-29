@@ -4000,6 +4000,7 @@ pub fn main() {
             let start_pad = if menu == 0 { world_pad } else { pad };
             let start_allowed = !demo_run::playing() || menu != 0;
             if menu != MENU_DEAD
+                && !(duo::ON && menu == MENU_WRITE) // START ends the words there
                 && start_allowed
                 && start_pad.pressed_since(previous, button::START)
             {
@@ -4126,6 +4127,11 @@ pub fn main() {
                         } else {
                             0
                         };
+                    }
+                } else if duo::ON && menu == MENU_WRITE {
+                    #[cfg(feature = "duo")]
+                    if sign::write_input(pad, previous) {
+                        menu = 0;
                     }
                 } else if duo::ON && menu == MENU_SIGN {
                     if pad.pressed_since(previous, button::CIRCLE)
@@ -5277,13 +5283,17 @@ pub fn main() {
                                 furn_register(px, py, pz);
                             } else if player.selected == CRAFT_TABLE {
                                 unsafe { TUT_TABLE_PLACED = true };
+                            } else if duo::ON && player.selected == SIGN {
+                                // The other player plays on.
+                                #[cfg(feature = "duo")]
+                                sign::write(bstate::sign_slot(get_block_i32(px, py, pz)));
+                                menu = MENU_WRITE;
+                                menu_sel = 0;
                             } else if player.selected == SIGN {
                                 // Editor frames are recorded/replayed like the
                                 // read popup; the in-RAM sign only, no card write.
                                 let b = get_block_i32(px, py, pz);
-                                let view = duo::whole();
                                 let on = sign::edit(&font, &mut fb, bstate::sign_slot(b), pad);
-                                duo::put_back(view);
                                 if !on {
                                     break;
                                 }
@@ -5607,7 +5617,7 @@ pub fn main() {
             // 320x240 and keeps your eye off the block.
             unsafe { FullStack::run(|| draw_break_overlay(&cam, pick, mine_progress, mine_den)) };
             swing = swing.saturating_sub(sim_n);
-            if menu == 0 && !cheat::hud_hidden() {
+            if menu == 0 && !(duo::ON && paused) && !cheat::hud_hidden() {
                 draw_held_item(
                     player.selected,
                     hud_tool(&player, aimed_block),
@@ -5628,7 +5638,11 @@ pub fn main() {
                 tut_tick(&player);
             }
             let hud_tool_now = hud_tool(&player, aimed_block);
-            unsafe { FullStack::run(|| draw_all_hud(&font, player, menu, hud_tool_now)) };
+            // Splitscreen: neither HUD shows round a pause menu. With both of them the
+            // UI's packets ran out before the longest page was drawn.
+            if !(duo::ON && paused) {
+                unsafe { FullStack::run(|| draw_all_hud(&font, player, menu, hud_tool_now)) };
+            }
             if SHOW_FPS && !cheat::hud_hidden() {
                 let mut digits = [0u8; 3];
                 let fps = u32_dec_padded(&mut digits, u32::from((fps as u16).min(999)), 3);
@@ -5642,7 +5656,7 @@ pub fn main() {
                 if covers {
                     duo::full_view();
                     ui_packet(&duo::env(screen::draw_row()));
-                } else if (1..=3).contains(&menu) || menu == MENU_INV {
+                } else if (1..=3).contains(&menu) || menu == MENU_INV || menu == MENU_WRITE {
                     duo::pan_to_middle();
                 } else {
                     duo::pan_centre();
@@ -16651,6 +16665,9 @@ fn draw_menu(font: &FontAtlas, menu: u8, sel: usize, chest_idx: usize, player: P
         controls::draw(&controls::Listed, font);
     } else if duo::ON && menu == MENU_SIGN {
         sign::draw_panel(font);
+    } else if menu == MENU_WRITE {
+        #[cfg(feature = "duo")]
+        sign::draw_writing(font);
     }
 }
 
@@ -16723,8 +16740,7 @@ fn menu_scroll_hint(font: &FontAtlas, n: usize, vis: usize, start: usize, x: i16
 // 7168, was 8192: the tail of each arena was headroom, and the RAM ceiling
 // wanted it back when the settings card landed. The mega-edits branch takes
 // it to 3072; ui_alloc drops a primitive, not the frame, if this ever binds.
-// Splitscreen: two HUDs under a full-screen menu; a page of nine settings ran out.
-const UI_WORDS: usize = 3072 + if duo::ON { 1024 } else { 0 };
+const UI_WORDS: usize = 3072;
 const UI_MAX_PACKETS: usize = 1536;
 static mut UI_POOL: [[u32; UI_WORDS]; RENDER_ARENAS] = [[0; UI_WORDS]; RENDER_ARENAS];
 static mut UI_POOL_N: usize = 0;
@@ -17527,6 +17543,8 @@ const MENU_CHEAT: u8 = 7;
 const MENU_CONTROLS: u8 = 8;
 /// Splitscreen: a sign being read, in the reader's half.
 const MENU_SIGN: u8 = 9;
+/// Splitscreen: a sign being written there.
+const MENU_WRITE: u8 = 10;
 
 /// Result of the last card operation, shown under the list.
 static mut OPT_MSG: &str = "";
@@ -17793,7 +17811,7 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
         bars_link(&player, tool);
     } else {
         // These menus draw the hotbar over their dimming.
-        bars_build(&player, tool, menu != MENU_INV && !(1..=3).contains(&menu));
+        bars_build(&player, tool, menu != MENU_INV && menu != MENU_WRITE && !(1..=3).contains(&menu));
     }
     draw_hud(font, player);
     // The chunk slot belongs to the coordinate readout: with SHOW COORDINATES

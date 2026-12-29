@@ -2800,6 +2800,9 @@ pub fn ray_pick(ox: i32, oy: i32, oz: i32, dx: i32, dy: i32, dz: i32, max_t: i32
             if slab(ox, dx, p.0 - PLAYER_HALF_W, p.0 + PLAYER_HALF_W, &mut t0, &mut t1)
                 && slab(oy, dy, p.1, p.1 + PLAYER_HEIGHT, &mut t0, &mut t1)
                 && slab(oz, dz, p.2 - PLAYER_HALF_W, p.2 + PLAYER_HALF_W, &mut t0, &mut t1)
+                // Not from inside him: two who stand in one place (they start so)
+                // could neither mine nor build.
+                && t0 > 0
                 && t0 < best_t
             {
                 best = Some(PARTNER);
