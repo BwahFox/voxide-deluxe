@@ -16880,13 +16880,22 @@ pub(crate) fn ui_map_y(y: i16) -> i16 {
     }
 }
 
+/// UI coordinates are screen coordinates as they stand.
+#[inline(always)]
+fn ui_plain() -> bool {
+    let whole = unsafe { UI_SCALE_Q8 } == 256;
+    whole
+        && ui_offset_x() == 0
+        && (!duo::ON || duo::height() == 240 && duo::pan() == (0, 0))
+}
+
 /// Immediate-mode rectangle with the UI safe-area transform (main-menu and
 /// word-list screens draw straight to the GPU, not through the display list).
 pub(crate) fn rect_now(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
     if w <= 0 || h <= 0 {
         return;
     }
-    if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
+    if ui_plain() {
         gpu::draw_rect_flat(x, y, w as u16, h as u16, r, g, b);
         return;
     }
@@ -16951,7 +16960,7 @@ pub(crate) fn ui_line_raw(x0: i16, y0: i16, x1: i16, y1: i16, r: u8, g: u8, b: u
 }
 
 fn ui_line(x0: i16, y0: i16, x1: i16, y1: i16, r: u8, g: u8, b: u8) {
-    if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
+    if ui_plain() {
         ui_line_raw(x0, y0, x1, y1, r, g, b);
         return;
     }
@@ -16972,7 +16981,7 @@ fn ui_line(x0: i16, y0: i16, x1: i16, y1: i16, r: u8, g: u8, b: u8) {
 /// from draw-mode state, so the packet leads with the material's E1 + E2 --
 /// exactly what `gpu::draw_sprite_material` writes immediately.
 fn ui_sprite(x: i16, y: i16, w: u16, h: u16, uv: (u8, u8), mat: TextureMaterial) {
-    let (x, y, w, h) = if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
+    let (x, y, w, h) = if ui_plain() {
         (x, y, w, h)
     } else {
         let x0 = ui_map_x(x);
@@ -17031,7 +17040,7 @@ fn text_run(
     if board.is_none() && unsafe { UI_SCALE_Q8 } == UI_NARROW {
         return text_narrow(font, x, y, text, tint, ui_packet);
     }
-    let plain = unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0;
+    let plain = ui_plain();
     let n = text.len() as i32;
     let mut mode = 0;
     let _ = font.emit_text_packets(x, y, text, tint, |w: &[u32]| {
@@ -17101,7 +17110,7 @@ fn rect(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
     if w <= 0 || h <= 0 {
         return;
     }
-    if unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0 {
+    if ui_plain() {
         ui_quad_flat([(x, y), (x + w, y), (x, y + h), (x + w, y + h)], r, g, b);
         return;
     }
