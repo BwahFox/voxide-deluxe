@@ -17,7 +17,7 @@ T=collections.defaultdict(lambda:[0,0,0])
 for j,(f,k) in enumerate(logs):
     for r in csv.DictReader(open(f'{d}/{k}.csv')):
         v=list(r.values()); pc=int(next(r[c] for c in r if 'pc' in c),0)&0x1fffffff
-        c=next((r[x] for x in ('stall_cycles','cycles','retired','instructions','count','hits') if x in r),v[-1]); T[name(pc)][j]+=int(float(c))
+        c=next((r[x] for x in r if 'cycles' in x or x=='instructions'),v[-1]); T[name(pc)][j]+=int(float(c))
 S=sum(map(sum,T.values())) or 1
 print(n,'total',S,'| issue/ram/icache %',[round(100*sum(t[j] for t in T.values())/S) for j in range(3)])
 for k,t in sorted(T.items(),key=lambda x:-sum(x[1]))[:TOP]: print(f'{100*sum(t)/S:5.1f}%  issue {100*t[0]/S:4.1f} ram {100*t[1]/S:4.1f} ic {100*t[2]/S:4.1f}  {k[:90]}')

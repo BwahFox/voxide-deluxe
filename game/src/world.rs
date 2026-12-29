@@ -7602,7 +7602,7 @@ macro_rules! fc {
     ($i:expr, $n:expr) => {
         #[cfg(feature = "face-count")]
         unsafe {
-            FC[$i] += $n as u32
+            if $i == 9 { FC[$i] += $n as u32 }
         }
     };
 }

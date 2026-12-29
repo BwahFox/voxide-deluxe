@@ -12801,8 +12801,12 @@ fn clip_quantized(p: &ClipVert) -> (i16, i16) {
     // divides per emitted vertex dominated the tessellated close-face path.
     // SAFETY: clipping keeps NEAR_Z <= z <= FAR_Z and RECIP_LEN = FAR_Z + 1.
     let r = unsafe { *(core::ptr::addr_of!(RECIP) as *const i32).add(p.z as usize) };
-    let x = (proj_cx() as i32 + ((p.x * r) >> 16)).clamp(0, screen_w() as i32) as i16;
-    let y = (CY as i32 + ((p.y * r) >> 16)).clamp(0, SCREEN_H as i32) as i16;
+    let (mut x, mut y) = (proj_cx() as i32 + ((p.x * r) >> 16), CY as i32 + ((p.y * r) >> 16));
+    if !GPU_CROP {
+        x = x.clamp(0, screen_w() as i32);
+        y = y.clamp(0, SCREEN_H as i32);
+    }
+    let (x, y) = (x as i16, y as i16);
     (x, y)
 }
 
@@ -12969,6 +12973,21 @@ fn set_clip_cell(tl: ClipVert, tr: ClipVert, bl: ClipVert, br: ClipVert) {
     }
 }
 
+/// Lever: leave a close cell that only crosses the edges of the screen to the
+/// GPU, which crops to the drawing area for nothing, and clip only what crosses
+/// the eye or would not fit a GPU vertex. The software clip cost thousands of
+/// cycles a cell. Its new corners on the screen's edge also straightened the
+/// texture a little there. VOXIDE_GPU_CROP=0 clips as 1.4 did.
+const GPU_CROP: bool = match option_env!("VOXIDE_GPU_CROP") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+};
+/// The nearest corner such a cell may have, and how far from the screen's centre
+/// one may land: a triangle over 1023 x 511 pixels is not drawn at all.
+const EDGE_Z: i32 = 3 * BLOCK / 4;
+const EDGE_X: i32 = 500;
+const EDGE_Y: i32 = 250;
+
 /// Clip one block-sized terrain cell against the near/far and display planes,
 /// then fan-triangulate the surviving convex polygon. The fan pivot is the
 /// vertex whose depth is closest to the rest, matching the diagonal choice
@@ -12999,6 +13018,26 @@ fn emit_clipped_cell(
             &mut *(clip_b() as *mut [ClipVert; CLIP_VERT_CAP]),
         )
     };
+    #[cfg(feature = "face-count")]
+    unsafe {
+        use world::FC;
+        FC[1] += 1;
+        let zmin = a[0].z.min(a[1].z).min(a[2].z).min(a[3].z);
+        let big = a[..4].iter().any(|p| {
+            let z = p.z.max(1);
+            (p.x * PROJ_H / z).abs() > 840 || (p.y * PROJ_H / z).abs() > 440
+        });
+        FC[if inside { 2 } else if zmin < NEAR_Z { 3 } else if big { 4 } else { 5 }] += 1;
+        if !inside && zmin >= 48 { FC[6] += 1; }
+    }
+    let inside = inside
+        || (GPU_CROP
+            && (0..4).all(|i| {
+                // SAFETY: the caller wrote four corners.
+                let p = unsafe { a.get_unchecked(i) };
+                let (x, y) = (PROJ_H * p.x.abs(), PROJ_H * p.y.abs());
+                p.z >= EDGE_Z && p.z <= FAR_Z && x <= EDGE_X * p.z && y <= EDGE_Y * p.z
+            }));
     let mut n = 4usize;
     // Most close block cells are wholly inside five of the six planes: scan
     // first and clip only a straddled plane, so an identity clip never copies
