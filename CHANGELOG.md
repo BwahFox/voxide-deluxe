@@ -14,7 +14,7 @@
   dropped and you saw through it. Large faces of shaped blocks are now sent in
   quarters when the camera is within 40 units of them.
 - **Development builds say which commit they are** on the title screen, such as
-  `DEV 51c76da`, instead of the last release's number.
+  `DEV 51C76DA`, instead of the last release's number.
 - **Circuits you walk up to work.** A chunk's dust, torches, repeaters, buttons
   and plates were registered some frames before the chunk counted as loaded, and
   a redstone tick in between struck them off as gone. They stayed dead until
