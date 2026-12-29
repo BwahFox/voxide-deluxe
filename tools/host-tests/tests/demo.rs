@@ -758,3 +758,27 @@ fn the_name_field_pads_truncates_and_keeps_inner_spaces() {
     let h = parse_file(&file).expect("renamed file");
     assert_eq!(h.world_name, *b"OLD MINE");
 }
+
+/// The header stores the event stream's length in 16 bits, and the largest
+/// take has room for more: the encoder must say full there, not wrap.
+#[test]
+fn a_long_take_fills_up_at_the_length_the_header_can_store() {
+    let room = input_cap(MAX_BLOCKS, 700).unwrap();
+    assert!(room > u16::MAX as usize);
+    let mut buf = vec![0u8; room];
+    let mut enc = Encoder::new();
+    let mut frames = 0u32;
+    loop {
+        let state = FrameState { buttons: (frames & 1) as u16, sticks: [frames as u8; 4], sim_n: 1 };
+        if !enc.push(&mut buf, state) {
+            break;
+        }
+        frames += 1;
+    }
+    assert!(enc.len <= u16::MAX as usize, "{} bytes", enc.len);
+    assert!(enc.len > u16::MAX as usize - 16, "gave up early, at {}", enc.len);
+    // Full means full: nothing was written for the refused frame.
+    let len = enc.len;
+    assert!(!enc.push(&mut buf, FrameState { buttons: 0xFFFF, sticks: [9; 4], sim_n: 1 }));
+    assert_eq!(enc.len, len);
+}
