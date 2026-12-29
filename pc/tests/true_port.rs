@@ -183,6 +183,9 @@ fn headless_load_slot_reads_a_ps1_card_world() {
 
 #[test]
 fn enhanced_resolution_and_geometry_correction_work() {
+    // The world fades in from black by the clock, so a busy machine is still in
+    // the dark after a few frames.
+    const WORLD_SHOWN: &str = "90";
     let dir = temp_dir("enhanced");
     let card = dir.join("card.mcd");
     let png_default = dir.join("default.ppm");
@@ -200,7 +203,7 @@ fn enhanced_resolution_and_geometry_correction_work() {
             "--shot",
             png_default.to_str().unwrap(),
             "--frames",
-            "24",
+            WORLD_SHOWN,
             "--speed",
             "4",
         ])
@@ -228,7 +231,7 @@ fn enhanced_resolution_and_geometry_correction_work() {
             "--shot",
             out_path.to_str().unwrap(),
             "--frames",
-            "24",
+            WORLD_SHOWN,
             "--speed",
             "4",
         ]);
@@ -260,7 +263,7 @@ fn enhanced_resolution_and_geometry_correction_work() {
             "--shot",
             png_filter.to_str().unwrap(),
             "--frames",
-            "16",
+            WORLD_SHOWN,
             "--speed",
             "4",
         ])
