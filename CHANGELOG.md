@@ -15,7 +15,7 @@
   quarters when the camera is within 40 units of them.
 - **Development builds say which commit they are** on the title screen, such as
   `DEV 51C76DA`, instead of the last release's number.
-- **A very long recording is no longer lost.** A take given ten blocks or more
+- **A very long recording is no longer lost.** A take given nine blocks or more
   could record more input than its file can count (65,535 bytes, 15 minutes or
   more of play) and came out broken. It now stops there with DEMO BUFFER FULL,
   and can be saved.
