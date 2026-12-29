@@ -115,6 +115,7 @@ demo-audit = ["emulator-telemetry"]
 # frames of the same play on every build, for per-frame cycle counts
 # (tools/bench.sh). Never ship.
 perf-bench = ["demo-audit"]
+face-count = []
 # Real-console hardware test disc (src/hwtest.rs): runs a small autonomous
 # card/disc/pad/demo-save suite and shows each result as QR text. Never ship.
 hwtest = ["dep:qrcodegen-no-heap"]

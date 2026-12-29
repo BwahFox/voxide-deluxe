@@ -37,7 +37,8 @@
 /// budget is sized so a full store of five-byte world boxes still saves (see
 /// `CARD_MAX`); a store of seven-byte extended records can need more and is
 /// then refused rather than truncated.
-pub const CAP: usize = 20_000;
+// The bench build gives up records for its own code; the boot code has to fit.
+pub const CAP: usize = if cfg!(feature = "perf-bench") { 18_800 } else { 20_000 };
 /// Home chunks / protected chunks the store can name at once.
 pub const CHUNKS: usize = 2_560;
 const _: () = assert!(CAP <= u16::MAX as usize);

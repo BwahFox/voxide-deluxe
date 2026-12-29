@@ -20,7 +20,7 @@ def one(n):
     time.sleep(.2); p.send_signal(2)
     try: p.wait(8)
     except subprocess.TimeoutExpired: p.kill()
-    os.remove(d+'/voxide.bin'); return n,None
+    return n,None
 def rep(n):
     f=f'{L}bn/{tag}/{n}/p.csv'; R=[r for r in csv.DictReader(open(f)) if r['cell_collect'] not in('','0')][20:CAP.get(n,99999)]
     c=lambda r,k: float(r.get(k) or 0)

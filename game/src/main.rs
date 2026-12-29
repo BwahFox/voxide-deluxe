@@ -100,6 +100,8 @@ mod tex;
 mod texdata;
 mod tnt;
 mod vehicle;
+mod viewrect;
+mod vis;
 #[cfg(feature = "tool-lab")]
 mod toollab;
 #[cfg(feature = "tune-lab")]
@@ -1193,6 +1195,7 @@ static mut SET_LOOK_PCT_Y: i32 = 100; // vertical look-speed scale, percent
 static mut SET_INVERT_Y: bool = false;
 static mut SET_BOBBING: bool = false; // walk camera sway/roll, off by default
 static mut SET_COORDS: bool = false; // always show the XYZ/FPS readout
+static mut SET_FPS30: bool = false; // never show a frame before its second vblank
 static mut SET_SPRINT_TOGGLE: bool = false; // L3 toggles sprint instead of auto-clearing
 static mut SET_SNEAK_TOGGLE: bool = false; // Circle toggles sneak instead of holding it
 /// Latched sneak state for the toggle option (session only).
@@ -1227,6 +1230,8 @@ const COORDS_ON: u8 = 1 << 4;
 const SPRINT_TOGGLE_ON: u8 = 1 << 5;
 /// Game flag: Circle toggles sneak.
 const SNEAK_TOGGLE_ON: u8 = 1 << 6;
+/// Game flag: the frame rate is held to 30.
+const FPS30_ON: u8 = 1 << 7;
 static mut SETTINGS_SAVE_STATUS: &str = "";
 /// The player has been told the card is blank and pressed SAVE SETTINGS again.
 static mut SETTINGS_FORMAT_OK: bool = false;
@@ -1616,7 +1621,10 @@ const AO_BAND: usize = 4;
 /// Separate packet pool for the AO faces: a Gouraud textured quad is 13 data
 /// words against the flat one's 9, so the two cannot share an array. Faces past
 /// this cap draw flat rather than not at all.
-const MAX_AO_QUADS: usize = 32; // 1024 -> ... -> 32: max edit-store branch; overflow draws flat
+const MAX_AO_QUADS: usize = match option_env!("VOXIDE_AO_QUADS") {
+    Some(s) => parse_const_i32(s) as usize,
+    None => 32,
+}; // 1024 -> ... -> 32: max edit-store branch; overflow draws flat
 static mut AO_QUADS: [[QuadTexturedGouraud; MAX_AO_QUADS]; RENDER_ARENAS] = [
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
@@ -3294,6 +3302,7 @@ pub fn main() {
         // seeds all skipped a few hundred frames on every night slept through. One
         // counter cannot be both monotonic and skippable.
         let mut day: u32 = 0;
+        let (mut fps, mut fps_frames, mut fps_vbls) = (60u32, 0u32, 0u32);
         let mut prev_vbl = interrupts::vblank_count();
         // Game time runs on the shared psx-tick clock: one sim tick per VBlank,
         // and a frame catches up every tick owed since the last one, up to
@@ -3436,7 +3445,15 @@ pub fn main() {
             let now_vbl = interrupts::vblank_count();
             let dt = now_vbl.wrapping_sub(prev_vbl).max(1);
             prev_vbl = now_vbl;
-            let fps = (60 / dt).min(99);
+            // The rate shown is a count: frames started over the last half second
+            // or more, so one late frame no longer reads as "30" or "20".
+            fps_frames += 1;
+            fps_vbls += dt;
+            if fps_vbls >= 30 {
+                fps = ((fps_frames * 60 + fps_vbls / 2) / fps_vbls).min(99);
+                fps_frames = 0;
+                fps_vbls = 0;
+            }
             // Demo playback: recorded frames drive simulation/input; a playback
             // tick clock keeps their wall duration at one sim tick per VBlank so
             // a PC-recorded 60 Hz demo plays correctly on slower PS1 frames.
@@ -3525,13 +3542,16 @@ pub fn main() {
             } else {
                 // Wait for a tick rather than invent one: a frame shorter than a
                 // VBlank must not advance game time.
+                // The 30 fps limit waits for a second one: an even rate instead of
+                // one that swings between 60 and 30 with the view.
+                let least = if unsafe { SET_FPS30 } { 2 } else { 1 };
                 let mut n = 0u32;
                 loop {
                     let now = interrupts::vblank_count();
                     while game_clock.due(now) {
                         n += 1;
                     }
-                    if n != 0 || frame_unlocked {
+                    if n >= least || frame_unlocked {
                         break;
                     }
                 }
@@ -6184,6 +6204,7 @@ fn load_shared_settings() {
         TUT_ENABLED = SETTINGS_PROFILE.game_flags() & TUTORIAL_OFF == 0;
         SET_BOBBING = SETTINGS_PROFILE.game_flags() & BOBBING_ON != 0;
         SET_COORDS = SETTINGS_PROFILE.game_flags() & COORDS_ON != 0;
+        SET_FPS30 = SETTINGS_PROFILE.game_flags() & FPS30_ON != 0;
         SET_SPRINT_TOGGLE = SETTINGS_PROFILE.game_flags() & SPRINT_TOGGLE_ON != 0;
         SET_SNEAK_TOGGLE = SETTINGS_PROFILE.game_flags() & SNEAK_TOGGLE_ON != 0;
         sfx::set_volume_pct(SETTINGS_PROFILE.sfx_volume as i32);
@@ -6208,6 +6229,7 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         SETTINGS_PROFILE.set_game_flag(TUTORIAL_OFF, !TUT_ENABLED);
         SETTINGS_PROFILE.set_game_flag(BOBBING_ON, SET_BOBBING);
         SETTINGS_PROFILE.set_game_flag(COORDS_ON, SET_COORDS);
+        SETTINGS_PROFILE.set_game_flag(FPS30_ON, SET_FPS30);
         SETTINGS_PROFILE.set_game_flag(SPRINT_TOGGLE_ON, SET_SPRINT_TOGGLE);
         SETTINGS_PROFILE.set_game_flag(SNEAK_TOGGLE_ON, SET_SNEAK_TOGGLE);
         SETTINGS_PROFILE.sfx_volume = sfx::volume_pct() as u8;
@@ -6284,6 +6306,7 @@ fn setting_adjust(row: usize, dir: i32) {
             S_INVERT_Y => SET_INVERT_Y = !SET_INVERT_Y,
             S_BOBBING => SET_BOBBING = !SET_BOBBING,
             S_COORDS => SET_COORDS = !SET_COORDS,
+            S_FPS30 => SET_FPS30 = !SET_FPS30,
             S_SPRINT_TOGGLE => SET_SPRINT_TOGGLE = !SET_SPRINT_TOGGLE,
             S_SNEAK_TOGGLE => SET_SNEAK_TOGGLE = !SET_SNEAK_TOGGLE,
             S_SFX => sfx::set_volume_pct(sfx::volume_pct() + dir * 25),
@@ -6342,11 +6365,12 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_LOOK_DEADZONE => (SET_LOOK_DZ as i32, false),
             S_LOOK_SPEED => (SET_LOOK_PCT, true),
             S_LOOK_SPEED_Y => (SET_LOOK_PCT_Y, true),
-            S_INVERT_Y | S_BOBBING | S_COORDS | S_SPRINT_TOGGLE | S_SNEAK_TOGGLE => {
+            S_INVERT_Y | S_BOBBING | S_COORDS | S_FPS30 | S_SPRINT_TOGGLE | S_SNEAK_TOGGLE => {
                 let on = match row {
                     S_INVERT_Y => SET_INVERT_Y,
                     S_BOBBING => SET_BOBBING,
                     S_COORDS => SET_COORDS,
+                    S_FPS30 => SET_FPS30,
                     S_SPRINT_TOGGLE => SET_SPRINT_TOGGLE,
                     _ => SET_SNEAK_TOGGLE,
                 };
@@ -9331,6 +9355,9 @@ fn render_world(cam: &Camera, held_torch: bool) -> (usize, usize) {
         NEAR_TRI_N = 0;
     }
     telemetry::stage_begin(ST_OTCLEAR); // TEMP: whole face-loop span
+    if world::VIEW_RECTS {
+        world::update_view_rects(cam, unsafe { CAM_ROWS });
+    }
     let face_work = world::for_visible_faces(cam, &mut count);
     // SAFETY: the face batch is dead once the face pass returns (see FullStack).
     unsafe { FullStack::run(|| render_near_block_shell(cam, held_torch)) };

@@ -247,6 +247,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
                             tree::S_INVERT_Y
                                 | tree::S_BOBBING
                                 | tree::S_COORDS
+                            | tree::S_FPS30
                                 | tree::S_SPRINT_TOGGLE
                                 | tree::S_SNEAK_TOGGLE
                         ),
@@ -288,6 +289,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
                         tree::S_INVERT_Y
                             | tree::S_BOBBING
                             | tree::S_COORDS
+                            | tree::S_FPS30
                             | tree::S_SPRINT_TOGGLE
                             | tree::S_SNEAK_TOGGLE
                     ))
@@ -311,6 +313,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
                         tree::S_INVERT_Y
                             | tree::S_BOBBING
                             | tree::S_COORDS
+                            | tree::S_FPS30
                             | tree::S_SPRINT_TOGGLE
                             | tree::S_SNEAK_TOGGLE
                     )) =>
