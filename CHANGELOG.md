@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A tutorial world.** TUTORIAL WORLD, the second row of WORLDS on the title,
+  opens a fenced path with a signed stop for each thing worth knowing: jumping,
+  digging, placing, wood and crafting, tools, chests and furnaces, food and
+  beds, then a button, a pressure plate, sticky pistons, repeaters and a
+  minecart. It is an ordinary flat, peaceful world, 2 KB inside the game, and
+  SAVE WORLD keeps your copy like any other. The hint chain in OPTIONS >
+  GAMEPLAY is unchanged.
+- **A shut door is drawn when you stand right against it.** Up close, half a
+  door was taller than the 511 lines the GPU takes in one primitive, so it was
+  dropped and you saw through it. Large faces of shaped blocks are now sent in
+  quarters when the camera is within 40 units of them.
 - **Redstone repeaters.** They carry power one way at full strength after a
   delay of 1 to 4 redstone ticks, which L2 cycles. A pulse shorter than the
   delay comes out as long as the delay. They face the way you look when you set

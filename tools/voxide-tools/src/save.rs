@@ -26,7 +26,7 @@ const REGION_HDR: usize = 12;
 /// re-encoded in place by `save-vacuum` and keeps its version.
 const MAX_VERSION: u16 = 30;
 const BLOCK_KINDS: usize = 128;
-const TAMED_CAP: usize = 4;
+pub(crate) const TAMED_CAP: usize = 4;
 const MAX_CHESTS: usize = 24;
 const MAX_FURNACES: usize = 8;
 const CHUNK_REC: usize = 7;

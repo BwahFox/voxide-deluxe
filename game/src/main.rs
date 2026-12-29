@@ -7671,6 +7671,18 @@ fn load_game(
     font: &FontAtlas,
     slot: u8,
 ) -> Result<(), save::LoadError> {
+    if slot == save::TUTORIAL {
+        // Not on the card: a new world as far as SAVE WORLD is concerned.
+        return demo_run::restore_snapshot(
+            player,
+            day,
+            fb,
+            font,
+            save::TUTORIAL_WORLD,
+            loading::Kind::Generate,
+        )
+        .map(|_| ());
+    }
     settle_gpu();
     music::jukebox_stop();
     loading::set_kind(loading::Kind::Load);
@@ -11600,7 +11612,53 @@ fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, w
     } else {
         face_tint(dir)
     };
-    push_world_quad(cam, &verts, uvs, tile, tint, bias);
+    // The GPU drops a primitive more than 511 lines tall, which is what half a
+    // door is with the player up against it: send such a face in quarters.
+    let away = match dir {
+        0 => cam.x - x1,
+        1 => x0 - cam.x,
+        2 => cam.y - y1,
+        3 => y0 - cam.y,
+        4 => cam.z - z1,
+        _ => z0 - cam.z,
+    };
+    if away < SPLIT_NEAR && (y1 - y0 > 32 || dir == 2 || dir == 3) {
+        push_quarters(cam, &verts, &uvs, tile, tint, bias);
+    } else {
+        push_world_quad(cam, &verts, uvs, tile, tint, bias);
+    }
+}
+
+/// Nearer than this a face a block tall is too much for one primitive.
+const SPLIT_NEAR: i32 = 40;
+
+/// The quad in four, each half as wide and half as tall.
+#[inline(never)]
+#[optimize(size)]
+fn push_quarters(
+    cam: &Camera,
+    v: &[(i32, i32, i32); 4],
+    uv: &[(u8, u8); 4],
+    tile: u8,
+    tint: (u8, u8, u8),
+    bias: i32,
+) {
+    // Corner i of quarter q is halfway from corner q to corner i.
+    let mut q = 0;
+    while q < 4 {
+        let (mut sv, mut su) = (*v, *uv);
+        let mut i = 0;
+        while i < 4 {
+            sv[i].0 = (v[q].0 + v[i].0) / 2;
+            sv[i].1 = (v[q].1 + v[i].1) / 2;
+            sv[i].2 = (v[q].2 + v[i].2) / 2;
+            su[i].0 = (uv[q].0 + uv[i].0) / 2;
+            su[i].1 = (uv[q].1 + uv[i].1) / 2;
+            i += 1;
+        }
+        push_world_quad(cam, &sv, su, tile, tint, bias);
+        q += 1;
+    }
 }
 
 /// One textured world quad into the plant pool and the OT, `bias` units nearer

@@ -28,6 +28,11 @@ use psx_mc::{
     FORMAT_FRAMES, FRAMES_PER_BLOCK, FRAME_SIZE,
 };
 
+/// The slot the world list gives for the tutorial, which is not on a card.
+pub const TUTORIAL: u8 = u8::MAX;
+/// The tutorial world, an ordinary payload (`make tutorial-world`).
+pub static TUTORIAL_WORLD: &[u8] = include_bytes!("../../assets/worlds/TUTORIAL.VXS");
+
 /// Payload magic. A new layout bumps VERSION and teaches `layout` where its
 /// sections moved. Since 1.1.0 (VOXS v26) the reader keeps the current format
 /// plus the previous two *released* ones, and refuses anything else at the

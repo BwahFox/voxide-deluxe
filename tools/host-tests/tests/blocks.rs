@@ -719,3 +719,83 @@ fn the_new_blocks_have_their_shapes_from_their_cells() {
     assert_eq!(shape::parts(bstate::piston(PISTON, 2, false), &mut ps), 2);
     assert_eq!(ps[1].tile[2], tex::T_PLANK);
 }
+
+/// The tutorial world's own cells, as the redstone sees them: whatever carries
+/// power in the game is stone here, on a floor.
+fn tutorial() -> Grid {
+    let save = include_bytes!("../../../assets/worlds/TUTORIAL.VXS");
+    // The header, a chest and a furnace (save.rs) come before the edits.
+    assert_eq!(save[493..495], [1, 1]);
+    let mut e = Box::new(edits::Edits::new());
+    e.read_packed(&save[497 + 116 + 18..], |b| b).expect("the edits read back");
+    let mut g = Grid::default();
+    for x in 0..9 {
+        for z in 0..93 {
+            g.set(x, 3, z, STONE);
+        }
+    }
+    const PLANK: u8 = 16;
+    const COBBLE: u8 = 40;
+    e.for_each(|_, x, y, z, b| {
+        g.set(x, y, z, if matches!(b, PLANK | COBBLE) { STONE } else { b });
+    });
+    g
+}
+
+/// What a switch at a cell does at once and over the next `ticks`.
+fn switched(n: &mut Net, g: &Grid, (x, y, z): (i32, i32, i32), ticks: usize) -> Vec<Effect> {
+    let mut fx = [Effect::Tnt(0, 0, 0); EFFECTS];
+    let k = n.react(g, x, y, z, &mut fx, 0);
+    let mut all = fx[..k].to_vec();
+    all.extend(run(n, g, ticks));
+    all
+}
+
+#[test]
+fn the_tutorial_button_and_plates_open_their_doors() {
+    let g = tutorial();
+    let mut n = net_of(&g);
+    let fx = settle(&mut n, &g);
+    assert!(
+        !fx.iter().any(|f| matches!(f, Effect::Door(_, _, _, true) | Effect::Piston(_, _, _, false))),
+        "nothing moves until the player does: {fx:?}"
+    );
+    assert!(n.press(5, 5, 57));
+    assert!(switched(&mut n, &g, (5, 5, 57), 1).contains(&Effect::Door(4, 5, 58, true)));
+    for z in [63, 65] {
+        let slot = (0..n.len()).find(|&i| n.plate_due(i) == Some((PLATE_S, 4, 4, z))).unwrap();
+        n.hold(slot);
+        assert!(switched(&mut n, &g, (4, 4, z), 1).contains(&Effect::Door(4, 4, 64, true)), "plate at {z}");
+        run(&mut n, &g, 30);
+    }
+}
+
+#[test]
+fn the_tutorial_lever_draws_both_stones_out_of_the_way() {
+    let mut g = tutorial();
+    let mut n = net_of(&g);
+    settle(&mut n, &g);
+    for y in [4, 5] {
+        assert_eq!(n.cell_effect(&g, 6, y, 70), Some(Effect::Piston(6, y, 70, true)), "y {y}");
+    }
+    let off = bstate::lever(3, false);
+    g.set(7, 5, 69, off);
+    n.changed(7, 5, 69, off);
+    let fx = switched(&mut n, &g, (7, 5, 69), 4);
+    for y in [4, 5] {
+        assert!(fx.contains(&Effect::Piston(6, y, 70, false)), "y {y}: {fx:?}");
+    }
+}
+
+#[test]
+fn the_tutorial_repeaters_open_the_last_door_late() {
+    let mut g = tutorial();
+    let mut n = net_of(&g);
+    settle(&mut n, &g);
+    let on = bstate::lever(0, true);
+    g.set(4, 4, 74, on);
+    n.changed(4, 4, 74, on);
+    let open = |fx: Vec<Effect>| fx.iter().any(|f| matches!(f, Effect::Door(4, _, 80, true)));
+    assert!(!open(run(&mut n, &g, 7)), "two repeaters of four ticks each");
+    assert!(open(run(&mut n, &g, 6)));
+}

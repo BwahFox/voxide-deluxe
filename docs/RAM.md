@@ -15,6 +15,12 @@ free = 0x801F5F00 - __bss_end      # STACK_INIT - 32 KiB stack reserve
 `psoxide-pgo ram <map>` prints exactly that, and it is the number in
 `LIMITS.md`. At 1.3.0 (after the work below) it is **43,560 B**.
 
+The 1.4 tree is at **29,784 B** (2026-12-28, `hot=500+order`). The 13.8 KB went
+on code and tables for repeaters, buttons, sticky pistons and pressure plates,
+their tiles, the cell/kind split, the tutorial world (2,008 B of data) and
+drawing large near faces in quarters. No single symbol dominates; the table
+below is still 1.3.0's.
+
 ## The largest residents
 
 Sizes from `llvm-size -A` on the shipping ELF (`1.3.0` working tree,
