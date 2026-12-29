@@ -92,7 +92,7 @@ pub fn changed(mine: &Profile<5, 0>) -> (Name, Profile<5, 0>) {
 }
 
 /// The title a profile's row shows for each seat.
-const SEAT_INK: [(u8, u8, u8); 2] = [(0x60, 0xE8, 0xF0), (0xFF, 0x90, 0x80)];
+const SEAT_INK: [(u8, u8, u8); 2] = [(0x60, 0xE8, 0xF0), (0xD0, 0x58, 0x48)];
 
 /// PLAYERS: each pad picks its own profile. False when they went back.
 #[inline(never)]
