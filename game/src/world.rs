@@ -6408,7 +6408,8 @@ pub const VIEW_RECTS: bool = match option_env!("VOXIDE_VIEW_RECTS") {
 static mut VIEW_TABLE: crate::viewrect::Table =
     [[crate::viewrect::EMPTY; crate::viewrect::LEN]; 3];
 
-static mut VIEW_SPANS: crate::viewrect::Spans = [(0, 0); 3];
+static mut VIEW_SPANS: crate::viewrect::Spans =
+    [(-crate::viewrect::N, crate::viewrect::N); 3];
 
 /// Work out this frame's view rectangles from the camera's matrix (q12 rows:
 /// right, up or down, forward).
@@ -6452,10 +6453,11 @@ pub fn update_view_rects(cam: &Camera, rows: [[i32; 3]; 3]) {
 }
 
 /// Lever: draw only the sections the camera can see into (vis.rs).
-/// VOXIDE_CAVE_CULL=0 draws them all, as 1.4 did.
+/// Off: with the view rectangles it wins 13-24K cycles over deep, separate caves
+/// (CAVE3, OPEN) and loses about 10K everywhere else. VOXIDE_CAVE_CULL=1.
 const CAVE_CULL: bool = match option_env!("VOXIDE_CAVE_CULL") {
     Some(v) => v.as_bytes()[0] != b'0',
-    None => true,
+    None => false,
 };
 
 /// Copy the finished scratch mesh into chunk `s`'s pool slot (allocating one).
@@ -8085,7 +8087,20 @@ pub(crate) static mut PLANT_SPRITE_FAR_LIMIT: i32 = 11 * BLOCK;
 /// are tiny on screen, so only chunks whose centre is within PLANT_FAR are
 /// considered; the caller (render_plants) builds the X-billboard and depth-sorts
 /// it into the OT. Reuses the per-chunk plant list recorded at mesh time.
-pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, mut emit: F) {
+///
+/// `shapes` stops at each chunk's first plant: built shapes are listed first.
+pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, shapes: bool, mut emit: F) {
+    // The box around the view, in cells (viewrect.rs): what is outside it goes
+    // before the caller's transforms.
+    let spans = unsafe { VIEW_SPANS };
+    let at = [
+        floor_div(cam.x, BLOCK),
+        floor_div(cam.y, BLOCK),
+        floor_div(cam.z, BLOCK),
+    ];
+    let seen = |v: i32, axis: usize| {
+        !VIEW_RECTS || (v - at[axis] >= spans[axis].0 - 1 && v - at[axis] <= spans[axis].1)
+    };
     let sprite_far = unsafe { PLANT_SPRITE_FAR_LIMIT };
     // Built shapes (slabs, fences) have to survive as far as the terrain does;
     // cross sprites do not, and main drops those per block past PLANT_SPRITE_FAR.
@@ -8127,7 +8142,14 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, m
                         let b = ((e >> 15) & 255) as u8;
                         let (wx, wz) = (ox + lx * BLOCK, oz + lz * BLOCK);
                         k += 1;
-                        if secs >> (ly >> 4) & 1 == 0 {
+                        if shapes && !is_small_block(b) {
+                            break;
+                        }
+                        if secs >> (ly >> 4) & 1 == 0
+                            || !seen(ly, 1)
+                            || !seen(cx * CW + lx, 0)
+                            || !seen(cz * CW + lz, 2)
+                        {
                             continue;
                         }
                         // A cross sprite farther than `sprite_far` on either axis is

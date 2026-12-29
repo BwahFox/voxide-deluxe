@@ -42,11 +42,12 @@ pub type Spans = [(i32, i32); 3];
 pub fn build(t: &mut Table, spans: &mut Spans, eye: [i32; 3], corners: &[[i32; 3]; 4]) {
     let mut axis = 0;
     while axis < 3 {
+        // Only last frame's planes hold anything (all of them at boot).
+        let (mut i, was) = spans[axis];
         let (mut first, mut end) = (i32::MAX, i32::MIN);
         let row = &mut t[axis];
-        let mut i = 0;
-        while i < LEN {
-            row[i] = EMPTY;
+        while i <= was {
+            row[(i + N) as usize] = EMPTY;
             i += 1;
         }
         let (a, b) = OTHER[axis];

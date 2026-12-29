@@ -9,3 +9,7 @@ Mean busy cycles per rendered frame (K); 60 fps needs 565 or less.
 | wall faces sorted by height, halving search | 716 | 734 | 740 | 812 | 629 | 413 | 686 | no: planes hold ~8 faces |
 | + near faces as one quad | 681 | 699 | 697 | 762 | 596 | 379 | 653 | yes |
 | + plane spans, shared near-grid corners | 653 | 672 | 663 | 733 | 567 | 349 | 619 | yes |
+| cave cull on 8x8x8 cells (tried/cave-cull-8x8x8.patch) | 672 | 687 | 664 | 730 | 585 | 361 | 622 | no: V2 caves are too connected |
+| tile coverage test for hidden faces (simulated, tools/overdraw.py) | | | | | | | | no: 40-80% of polygons are hidden, but tiles catch 0-31 a frame |
+| cave cull off again (now a lever) | 642 | 660 | 657 | 724 | 580 | 373 | 616 | yes |
+| + plants: shape pass stops early, view box first | 631 | 650 | 651 | 707 | 561 | 373 | 614 | yes |

@@ -11036,7 +11036,7 @@ fn render_plants(cam: &Camera, tick: u32) {
     // Pass 0: nearby shapes only. Pass 1: everything else.
     let mut pass = 0;
     while pass < 2 {
-    world::for_plants(cam, PLANT_SPRITE_FAR, |blk, wx, wy, wz| {
+    world::for_plants(cam, pass == 0, |blk, wx, wy, wz| {
         if pass == 0 && !(is_small_block(blk) && near_shape(cam, wx, wy, wz)) {
             return;
         }

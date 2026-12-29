@@ -16,6 +16,7 @@ fn nothing_in_view_is_outside_its_rectangle() {
 
 fn check(steps: core::ops::Range<i32>) {
     let mut t = [[EMPTY; LEN]; 3];
+    let mut spans = [(-N, N); 3];
     let (mut cells, mut seen) = (0u64, 0u64);
     let far = 17.0f64;
     for step in steps {
@@ -31,7 +32,6 @@ fn check(steps: core::ops::Range<i32>) {
             [0, 1, 2].map(|i| ((eye[i] + far * (fwd[i] + x * tx * right[i] + y * ty * up[i])) * 1024.0).round() as i32)
         };
         let c = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
-        let mut spans = [(0, 0); 3];
         build(&mut t, &mut spans, eye.map(|v| (v * 1024.0).round() as i32), &c);
         for axis in 0..3 {
             let (a, b) = [(1, 2), (0, 2), (0, 1)][axis];
