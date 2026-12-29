@@ -2049,6 +2049,34 @@ fn face_of(vx: i32, vz: i32, cur: u8) -> u8 {
     }
 }
 
+/// The ground is loaded for as little as 16 blocks around the player, less than
+/// DESPAWN_R. A mob past its edge waits there, as in a chunk Java has not
+/// loaded; before 1.4 it had nothing to stand on and fell for good. A pet lost
+/// that way (its save keeps where it was) comes back up when its ground loads.
+/// Takes recorded before 1.4 keep the fall: a mob's place decides what the
+/// player could hit and where a block would go.
+#[inline(never)]
+#[optimize(size)]
+fn off_the_map(i: usize, m: &Mob) -> bool {
+    let (bx, bz) = (world_to_block_x(m.x), world_to_block_z(m.z));
+    let loaded = world::column_loaded(bx, bz);
+    if loaded && m.y >= -BLOCK || m.kind == DRAGON || crate::layout::older_than(3) {
+        return false;
+    }
+    if !loaded {
+        return true;
+    }
+    unsafe {
+        if m.kind == WOLF && m.love == u16::MAX {
+            MOBS[i].y = world::surface_y(bx, bz) * BLOCK;
+            MOBS[i].vy = 0;
+        } else {
+            MOBS[i] = DEAD;
+        }
+    }
+    true
+}
+
 fn step_mob(i: usize, px: i32, py: i32, pz: i32, night: bool) {
     let mut m = unsafe { MOBS[i] };
     if m.hurt_cd > 0 {
@@ -2072,6 +2100,9 @@ fn step_mob(i: usize, px: i32, py: i32, pz: i32, night: bool) {
         unsafe {
             MOBS[i] = DEAD;
         }
+        return;
+    }
+    if off_the_map(i, &m) {
         return;
     }
     let (mhw, mh) = dims(m.kind);

@@ -91,6 +91,12 @@ pub struct Net {
     pub dropped: u32,
 }
 
+/// Is a block of this kind registered: dust, torch, lever, repeater, button or
+/// plate?
+pub fn emits(kind: u8) -> bool {
+    matches!(kind, WIRE | RSTORCH | LEVER | REPEATER) || timed(kind)
+}
+
 impl Net {
     pub const fn new() -> Self {
         Self {
@@ -168,7 +174,7 @@ impl Net {
     pub fn changed(&mut self, x: i32, y: i32, z: i32, b: u8) {
         self.dirty = true;
         let k = kind_of(b);
-        if !matches!(k, WIRE | RSTORCH | LEVER | REPEATER) && !timed(k) {
+        if !emits(k) {
             return;
         }
         if self.find(x, y, z).is_some() {

@@ -88,6 +88,14 @@ pub fn current_id() -> u8 {
     CURRENT_ID
 }
 
+/// Is a take from before layout revision `id` playing? A rule of the world that
+/// changed with that revision keeps its old form for it.
+#[inline(never)]
+#[cfg_attr(target_arch = "mips", optimize(size))]
+pub fn older_than(id: u8) -> bool {
+    layoutfile::id_of_valid(active()) < id
+}
+
 /// Return to the compiled-in current layout.
 #[inline]
 pub fn reset() {

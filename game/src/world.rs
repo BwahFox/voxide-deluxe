@@ -2959,9 +2959,25 @@ fn publish_chunk(s: usize, cx: i32, cz: i32) {
         CHUNKS[s].loaded = true;
         CHUNKS[s].dirty = true;
         CHUNK_SRC_N[s] = 0;
+        // Its circuits, now that a redstone tick finds them loaded. They used to
+        // be registered as the edits were replayed, some frames earlier, and a
+        // tick in between struck them off again: dust, buttons and repeaters you
+        // walked up to were dead until something beside them changed.
+        if GEN_CIRCUITS {
+            GEN_CIRCUITS = false;
+            crate::EDITS.for_chunk(DIM, cx, cz, |lx, ly, lz, b| {
+                let b = crate::bstate::migrate(b);
+                if crate::redstone::emits(crate::kind_of(b)) {
+                    crate::redstone::note(cx * CW + lx as i32, ly as i32, cz * CW + lz as i32, b);
+                }
+            });
+        }
     }
     torchlight::chunk_loaded(cx, cz);
 }
+
+/// The chunk being generated has circuits among its edits (`publish_chunk`).
+static mut GEN_CIRCUITS: bool = false;
 
 /// Stamp the player's block edits back onto a chunk that has just been
 /// generated from the seed.
@@ -2995,6 +3011,7 @@ fn replay_edits(cx: i32, cz: i32) {
     let (x0, z0) = (cx * CW, cz * CW);
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     unsafe {
+        GEN_CIRCUITS = false;
         // Compare saved edits with the freshly generated chunk before applying
         // them: drop any that already match the terrain, and remember the base
         // block for the rest so editing it back can free the slot.
@@ -3014,7 +3031,7 @@ fn replay_edits(cx: i32, cz: i32) {
         crate::EDITS.for_chunk(dim, cx, cz, |lx, ly, lz, b| {
             let b = crate::bstate::migrate(b);
             blk[lidx(lx, ly, lz)] = b;
-            crate::redstone::note(x0 + lx as i32, ly as i32, z0 + lz as i32, b);
+            GEN_CIRCUITS |= crate::redstone::emits(crate::kind_of(b));
             if crate::kind_of(b) == crate::TORCH {
                 crate::torch_note(x0 + lx as i32, ly as i32, z0 + lz as i32, dim);
             }
