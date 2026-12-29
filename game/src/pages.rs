@@ -40,6 +40,8 @@ const CHARGE: usize = 6;
 const ENTRY: usize = 9;
 /// First word of a saved section.
 const MARK: u16 = 0xFFFD;
+/// Every page, also those with no tag at all.
+const ALL: u8 = 0xFF;
 /// Chunks the window reaches past the player's own.
 const WIN: i32 = 3;
 
@@ -1267,7 +1269,7 @@ impl Store {
 
     /// Every edited cell, as `Edits::for_each`.
     pub fn for_each<F: FnMut(u8, i32, i32, i32, u8)>(&mut self, mut f: F) {
-        self.for_kinds(0xFF, &mut f)
+        self.for_kinds(ALL, &mut f)
     }
 
     /// Every edited cell in the pages that hold a block with one of these tags.
@@ -1283,7 +1285,7 @@ impl Store {
         while i < self.np {
             let (dim, _, _) = self.place(i);
             let mut one = |r: &Rec| cells(r, &mut |x, y, z| f(dim, x, y, z, r.blk));
-            if self.key[i] & LOADED == 0 && (self.tags[i] & tags != 0 || self.touches(i, a)) {
+            if self.key[i] & LOADED == 0 && (tags == ALL || self.tags[i] & tags != 0 || self.touches(i, a)) {
                 self.unpack(i, &mut one);
             }
             if self.key[i] & (LOADED | DIRTY) != 0 {
@@ -1679,6 +1681,13 @@ mod tests {
         }
     }
 
+    /// Tagged as the game does it: most blocks have none.
+    fn store() -> Box<Store> {
+        let mut s = Box::new(Store::new());
+        s.tag = Some(|b| (b == 7) as u8);
+        s
+    }
+
     fn all(s: &mut Store) -> Cells {
         let mut m = Cells::new();
         s.for_each(|d, x, y, z, b| {
@@ -1691,7 +1700,7 @@ mod tests {
         let mut out = vec![0; LIMIT + 32_768];
         let n = s.write(&mut out, &mut |_| {});
         assert!(n > 0);
-        let mut t = Box::new(Store::new());
+        let mut t = store();
         t.hot.held_back = s.hot.held_back;
         assert_eq!(t.read(&out[..n]), Some(n));
         t
@@ -1720,7 +1729,7 @@ mod tests {
     /// through it, against a plain map, with room for `hot` records unpacked.
     fn play(seed: u32, hot: usize, steps: usize) {
         let mut rng = Rng(seed);
-        let mut s = Box::new(Store::new());
+        let mut s = store();
         s.hot.held_back = CAP - hot;
         let mut m = Cells::new();
         let (mut px, mut pz, mut dim) = (-5, 3, 0u8);
@@ -1853,7 +1862,7 @@ mod tests {
     #[test]
     fn every_record_shape_survives_packing() {
         let mut rng = Rng(99);
-        let mut s = Box::new(Store::new());
+        let mut s = store();
         let mut want = Vec::new();
         for _ in 0..4_000 {
             let r = if rng.up(3) == 0 {
@@ -1892,7 +1901,7 @@ mod tests {
 
     #[test]
     fn protection_and_reach_survive_a_save_and_damage_is_refused() {
-        let mut s = Box::new(Store::new());
+        let mut s = store();
         for x in 0..100 {
             s.record(0, x, 5, 7, 3);
         }
@@ -1925,7 +1934,7 @@ mod tests {
 
     #[test]
     fn damaged_pages_never_leave_the_arrays() {
-        let mut s = Box::new(Store::new());
+        let mut s = store();
         let mut rng = Rng(5);
         for _ in 0..3_000 {
             s.record(0, rng.up(64), rng.up(128), rng.up(64), rng.up(200) as u8);
@@ -1951,7 +1960,7 @@ mod tests {
 
     #[test]
     fn pruning_keeps_the_pages_near_the_chunks_asked_for() {
-        let mut s = Box::new(Store::new());
+        let mut s = store();
         for i in 0..60 {
             for x in 0..40 {
                 s.record(0, i * 100 + x, 5 + i % 3, i * 37, 3);
@@ -1963,7 +1972,7 @@ mod tests {
         let keep = |d: u8, x: i32, z: i32| d == 0 && (x, z) == (1_015 >> 4, 370 >> 4) || (x, z) == (3_039 >> 4, 1_110 >> 4);
         let p = Store::prune(&mut out[..n], keep).unwrap();
         assert!(p.len < n / 4);
-        let mut t = Box::new(Store::new());
+        let mut t = store();
         assert_eq!(t.read(&out[..p.len]), Some(p.len));
         assert_eq!(t.len(), p.records);
         let left = all(&mut t);
@@ -1997,7 +2006,7 @@ mod tests {
         let n = old.write_packed(&mut out);
         assert_eq!(Edits::validate_packed(&out[..n]), Some(n));
         for room in [1_500, 4_000, CAP] {
-            let mut s = Box::new(Store::new());
+            let mut s = store();
             s.hot.held_back = CAP - room;
             assert_eq!(s.read_old(&out[..n], |b| b), Some(n), "room {room}");
             s.settle();
@@ -2010,7 +2019,7 @@ mod tests {
 
     #[test]
     fn a_full_world_says_so_and_still_saves() {
-        let mut s = Box::new(Store::new());
+        let mut s = store();
         let mut rng = Rng(77);
         let mut n = 0;
         let mut wide = 0;
