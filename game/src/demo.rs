@@ -833,7 +833,9 @@ impl Encoder {
         let Some(end) = self.len.checked_add(add) else {
             return false;
         };
-        if end > out.len() {
+        // `Header::input_len` is 16 bits. A take of ten blocks or more has room
+        // for a longer stream than that, which used to wrap and lose the take.
+        if end > out.len().min(u16::MAX as usize) {
             return false;
         }
         let mut at = self.len;
