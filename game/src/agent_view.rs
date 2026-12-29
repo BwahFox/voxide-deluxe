@@ -95,6 +95,16 @@ pub(crate) fn publish(player: &Player, pick: &Pick, target: Option<usize>) {
     psx_io::agent::publish_view(v);
 }
 
+/// While an agent plays, its sticks go through the demo codec exactly as
+/// `make-demo` will put them (tools/voxide-tools), so the play and the demo
+/// made of it are the same, frame for frame.
+pub(crate) fn take_sticks(l: (i16, i16), r: (i16, i16)) -> ((i16, i16), (i16, i16)) {
+    if !psx_io::agent::active() {
+        return (l, r);
+    }
+    demo::FrameState::from_raw_sticks(0, l.0, l.1, r.0, r.1, 18, 12, 1).stick_vectors()
+}
+
 /// Names for every item and every cell value, once, before the first frame.
 pub(crate) fn names() {
     let mut id = 0usize;

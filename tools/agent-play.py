@@ -35,22 +35,36 @@ TURN = 4096  # angle units in a circle
 
 
 class Game:
+    """A running game: a world save to play, or a demo (.VXD) to watch."""
+
     def __init__(self, save, exe=EXE):
         self.dir = tempfile.TemporaryDirectory(prefix='voxide-agent-')
         self.save = os.path.abspath(save)
         self.pads = []
+        env = dict(os.environ)
         card = self.dir.name + '/card.mcd'
         subprocess.run([exe, 'card', 'new', card], check=True, stdout=subprocess.DEVNULL)
-        subprocess.run([exe, 'save', 'import-card', card, '1', self.save], check=True,
-                       stdout=subprocess.DEVNULL)
+        if save.upper().endswith('.VXD'):
+            assets = self.dir.name + '/assets'
+            os.makedirs(assets + '/demos')
+            for name in os.listdir(ROOT + '/assets'):
+                if name != 'demos':
+                    os.symlink(f'{ROOT}/assets/{name}', f'{assets}/{name}')
+            os.symlink(self.save, assets + '/demos/DEMO1.VXD')
+            env['VOXIDE_ASSETS'] = assets
+            start = ['--demo', '1']
+        else:
+            subprocess.run([exe, 'save', 'import-card', card, '1', self.save], check=True,
+                           stdout=subprocess.DEVNULL)
+            start = ['--load-slot', '1']
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             port = s.getsockname()[1]
         self.log = open(self.dir.name + '/log', 'w+')
         self.proc = subprocess.Popen(
-            [exe, '--headless', '--skip-intro', '--card', card, '--load-slot', '1',
+            [exe, '--headless', '--skip-intro', '--card', card, *start,
              '--agent-listen', f'127.0.0.1:{port}'],
-            stdout=self.log, stderr=self.log, cwd=ROOT)
+            stdout=self.log, stderr=self.log, cwd=ROOT, env=env)
         for _ in range(400):
             try:
                 self.sock = socket.create_connection(('127.0.0.1', port), timeout=30)
@@ -113,9 +127,10 @@ class Game:
         push = min(127, 45 + abs(err) * 2.2)
         return int(C + math.copysign(push, err))
 
-    def look_at(self, x, y, z):
-        """Aim at the middle of a block. True if the crosshair is then on it."""
-        self.aim(*self.angles_to(x + 0.5, y + 0.5, z + 0.5))
+    def look_at(self, x, y, z, up=0.5):
+        """Aim at a block, `up` of the way from its foot (a sign's board is at
+        0.75, a plate at 0). True if the crosshair is then on it."""
+        self.aim(*self.angles_to(x + 0.5, y + up, z + 0.5))
         t = self.look()['target']
         return bool(t) and t.get('at') == [x, y, z]
 

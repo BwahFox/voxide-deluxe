@@ -767,6 +767,8 @@ struct Host {
     agent_ready: bool,
     agent_clock: u32,
     agent_run_frames: u32,
+    /// A step was asked for and its reply is still due.
+    agent_owed: bool,
     agent_pad: Option<PadInput>,
     agent_pad_frames: u32,
     agent_snapshot: voxide_agent::Snapshot,
@@ -1036,6 +1038,7 @@ pub fn init(mut cfg: Config) {
         agent_ready: false,
         agent_clock: 0,
         agent_run_frames: 0,
+        agent_owed: false,
         agent_pad: None,
         agent_pad_frames: 0,
         agent_snapshot: voxide_agent::Snapshot::new(),
@@ -1558,11 +1561,17 @@ fn agent_flush_state() {
     let need = h
         .agent
         .as_ref()
-        .map(|srv| srv.has_client() && srv.last_sent_seq != seq)
+        .map(|srv| srv.has_client() && (srv.last_sent_seq != seq || h.agent_owed))
         .unwrap_or(false);
     if !need {
         return;
     }
+    // Every step gets one answer. With no frame of the world since the last
+    // one the game is at the title or on a loading screen.
+    if h.agent_owed && h.agent.as_ref().is_some_and(|srv| srv.last_sent_seq == seq) {
+        h.agent_snapshot.in_world = false;
+    }
+    h.agent_owed = false;
     let json = {
         let names = &h.agent_names;
         let mouse = h.agent_mouse_pos.or_else(|| {
@@ -1611,6 +1620,7 @@ fn agent_pump_io() {
                 });
                 h.agent_pad_frames = frames;
                 h.agent_run_frames = frames;
+                h.agent_owed = true;
             }
             agent::AgentCommand::Mouse {
                 x,

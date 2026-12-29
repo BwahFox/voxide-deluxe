@@ -3597,6 +3597,10 @@ pub fn main() {
                 rec_state = Some(st);
             }
             #[cfg(not(target_arch = "mips"))]
+            if !demo_run::recording() && !demo_run::playing() {
+                (lstick, rstick) = agent_view::take_sticks(lstick, rstick);
+            }
+            #[cfg(not(target_arch = "mips"))]
             let mouse_look = {
                 let direct = !demo_run::recording() && !demo_run::playing();
                 psx_io::ui::set_mouse_look_direct(direct);

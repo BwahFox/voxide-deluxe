@@ -59,6 +59,12 @@ pub(crate) fn playing() -> bool {
 
 /// True while a recording or demo playback drives semantic stick input.
 pub(crate) fn input_semantic() -> bool {
+    // An agent's play is made into a demo afterwards (agent_view.rs), so it runs
+    // under a demo's rules from the start.
+    #[cfg(not(target_arch = "mips"))]
+    if psx_io::agent::active() {
+        return true;
+    }
     unsafe { STATE != IDLE }
 }
 
