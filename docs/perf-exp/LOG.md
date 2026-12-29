@@ -20,4 +20,6 @@ Mean busy cycles per rendered frame (K); 60 fps needs 565 or less.
 | lever: VOXIDE_AO_QUADS=0 (no smooth corner shading) | 614 | 633 | 633 | 689 | 546 | 363 | 521 | off flattens near corners |
 | (all three against) | 630 | 649 | 649 | 705 | 560 | 372 | 533 | |
 | block outline works each corner out once | 624 | 643 | 645 | 700 | 554 | 372 | 531 | yes |
-| profile taken again on this code | 616 | 635 | 642 | 696 | 549 | 366 | 522 | yes |
+| profile taken again on this code | 621 | 639 | 642 | 696 | 549 | 366 | 522 | yes |
+| lever: VOXIDE_WARP=2 through the software near path | 759 | 789 | 736 | 813 | 630 | 417 | 604 | off: +100-150K a frame |
+| near grid points prepared once, clipper out of line | 617 | 635 | 636 | 685 | 545 | 360 | 518 | yes, pictures identical |

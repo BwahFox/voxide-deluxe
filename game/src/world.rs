@@ -7938,9 +7938,6 @@ fn chunk_faces(
                 continue;
             }
             face_work += end - start;
-            if n + (end - start) > SURV_CAP {
-                return (face_work, n);
-            }
             // Light and AO come from the side-band word beside the
             // face. Bit 31 of the packed word used to hold light,
             // which capped it at ONE bit.
@@ -7952,6 +7949,11 @@ fn chunk_faces(
                 // survives, straight from the pool.
                 let mut k = start;
                 while k < end {
+                    // More than one chunk's faces ever were, and as many as
+                    // the quad pool holds: the rest would not be drawn anyway.
+                    if n == SURV_CAP {
+                        return (face_work, n);
+                    }
                     unsafe {
                         *surv_f.add(n) = *fp.add(k);
                         *surv_s.add(n) = *sp.add(k) | ((dir as u16) << SURV_DIR_SHIFT);
@@ -8069,6 +8071,9 @@ fn chunk_faces(
                 // SURVIVED the cull: it is a second uncached array,
                 // so paying it per iterated face would cost on the
                 // ones we throw away.
+                if n == SURV_CAP {
+                    return (face_work, n);
+                }
                 unsafe {
                     *surv_f.add(n) = f;
                     *surv_s.add(n) = *sp.add(k - 1) | ((dir as u16) << SURV_DIR_SHIFT);

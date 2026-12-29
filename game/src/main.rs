@@ -1580,7 +1580,7 @@ const EMPTY_GOURAUD_TRI: TriTexturedGouraud = TriTexturedGouraud {
 /// Four maximum-size visible faces can all take the slow path without dropping
 /// geometry; in normal play the high-water mark is far below this.
 /// The busiest recorded frame uses 174 (a cell drawn whole counts as two).
-const MAX_NEAR_TRIS: usize = 320;
+const MAX_NEAR_TRIS: usize = if WARP > 1 { 512 } else { 320 };
 static mut NEAR_TRIS: [[TriTexturedGouraud; MAX_NEAR_TRIS]; RENDER_ARENAS] = [
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
@@ -12883,7 +12883,41 @@ struct NearGrid {
     vc: i32,
     denom: i32,
     row: &'static [u32; FOG_BANDS],
+    win: u32,
+    cl_hi: u32,
+    tp_hi: u32,
+    blended: bool,
 }
+
+/// A grid point of a near face. `near_ready` fills the second half in the first
+/// time a cell that is drawn needs it, and the other cells at the point reuse it.
+#[derive(Copy, Clone)]
+struct NearPt {
+    // Sixteen bytes: two rows of them live on the 1 KB scratchpad stack. A near
+    // face reaches 16 blocks past the draw distance at most, well inside i16.
+    x: i16,
+    y: i16,
+    z: i16,
+    /// Its `clip_code`.
+    code: u8,
+    /// 0 not worked out; else bit 0, and bit 1 when a cell may leave this corner
+    /// to the GPU's crop (see GPU_CROP).
+    ready: u8,
+    sx: i16,
+    sy: i16,
+    rgb: u32,
+}
+const _: () = assert!(core::mem::size_of::<NearPt>() == 16);
+const EMPTY_NEAR_PT: NearPt = NearPt {
+    x: 0,
+    y: 0,
+    z: 0,
+    code: 0,
+    sx: 0,
+    sy: 0,
+    rgb: 0,
+    ready: 0,
+};
 
 /// Camera-space position of grid point (u, v) of a near face.
 #[inline(always)]
@@ -12938,10 +12972,183 @@ fn cell_verdict(all: u32, any: u32) -> u32 {
     }
 }
 
+/// Grid point (u, v) with its clip code, not shaded or projected yet.
+#[inline(always)]
+fn near_pt(g: &NearGrid, u: usize, v: usize) -> NearPt {
+    let (x, y, z) = near_pos(g, u, v);
+    NearPt {
+        x: x as i16,
+        y: y as i16,
+        z: z as i16,
+        code: clip_code(x, y, z) as u8,
+        ..EMPTY_NEAR_PT
+    }
+}
+
+/// The colour of grid point (u, v) at depth z: its fog band's tint under the
+/// face's bilinear corner shading.
+#[inline(always)]
+fn near_colour(g: &NearGrid, u: usize, v: usize, z: i32) -> (i32, i32, i32) {
+    let (ui, vi) = (u as i32, v as i32);
+    let rgb = g.row[fog_band(z)] & 0x00FF_FFFF;
+    let f = if g.ao_flat {
+        g.ao[0]
+    } else {
+        let u0 = g.uc - ui;
+        let v0 = g.vc - vi;
+        (g.ao[0] * u0 * v0 + g.ao[1] * ui * v0 + g.ao[2] * u0 * vi + g.ao[3] * ui * vi) / g.denom
+    };
+    if f == 256 {
+        (
+            (rgb & 0xFF) as i32,
+            ((rgb >> 8) & 0xFF) as i32,
+            ((rgb >> 16) & 0xFF) as i32,
+        )
+    } else {
+        tint_factor(rgb, f)
+    }
+}
+
+/// Shade and project a grid point for `near_quad`, once.
+#[inline(never)]
+fn near_ready(g: &NearGrid, p: &mut NearPt, u: usize, v: usize) {
+    p.ready = 1;
+    // Behind the eye or past the far plane: only the clipper can use it.
+    if p.code & 3 != 3 {
+        return;
+    }
+    let (x, y, z) = (p.x as i32, p.y as i32, p.z as i32);
+    // SAFETY: NEAR_Z..=FAR_Z is inside RECIP.
+    let r = unsafe { *(core::ptr::addr_of!(RECIP) as *const i32).add(z as usize) };
+    p.sx = (proj_cx() as i32 + ((x * r) >> 16)) as i16;
+    p.sy = (CY as i32 + ((y * r) >> 16)) as i16;
+    let (cr, cg, cb) = near_colour(g, u, v, z);
+    p.rgb = cr as u32 | (cg as u32) << 8 | (cb as u32) << 16;
+    if GPU_CROP
+        && z >= EDGE_Z
+        && PROJ_H * x.abs() <= EDGE_X * z
+        && PROJ_H * y.abs() <= EDGE_Y * z
+    {
+        p.ready = 3;
+    }
+}
+
+/// One shaded quad from four ready grid points: what emit_clipped_cell draws for
+/// a cell that needs no clipping. `uv` is the far corner's texel, u | v << 8.
+#[inline(never)]
+#[export_name = "voxide_near_quad"] // placed by game/hot-text.order
+fn near_quad(g: &NearGrid, tl: &NearPt, tr: &NearPt, bl: &NearPt, br: &NearPt, uv: u32) {
+    let tri_n = unsafe { NEAR_TRI_N };
+    if tri_n + 2 > MAX_NEAR_TRIS {
+        return;
+    }
+    let (z0, z1, z2, z3) = (tl.z as i32, tr.z as i32, br.z as i32, bl.z as i32);
+    let mid = min(min(z0, z1), min(z2, z3)) + max(max(z0, z1), max(z2, z3));
+    let off = |z: i32| (z + z - mid).abs();
+    let (u, v) = (uv & 0xFF, uv & 0xFF00);
+    // The GPU splits a quad between its second and third corners.
+    let (c, t) = if min(off(z0), off(z2)) <= min(off(z1), off(z3)) {
+        ([tr, br, tl, bl], [u, u | v, 0, v])
+    } else {
+        ([tl, tr, bl, br], [0, u, v, u | v])
+    };
+    let mut x = [c[0].sx as i32, c[1].sx as i32, c[2].sx as i32, c[3].sx as i32];
+    let mut y = [c[0].sy as i32, c[1].sy as i32, c[2].sy as i32, c[3].sy as i32];
+    let command = if g.blended {
+        0x3E00_0000
+    } else {
+        if SEAL {
+            (x, y) = seal::grow_quad(x, y);
+        }
+        0x3C00_0000
+    };
+    // SAFETY: as in emit_clipped_cell.
+    unsafe {
+        let q = &mut *((core::ptr::addr_of_mut!(NEAR_TRIS) as *mut TriTexturedGouraud)
+            .add(RENDER_ARENA * MAX_NEAR_TRIS + tri_n)
+            as *mut QuadTexturedGouraud);
+        q.tex_window = g.win;
+        q.color0_cmd = command | c[0].rgb;
+        q.v0 = screen_xy(x[0], y[0]);
+        q.uv0_clut = t[0] | g.cl_hi;
+        q.color1 = c[1].rgb;
+        q.v1 = screen_xy(x[1], y[1]);
+        q.uv1_tpage = t[1] | g.tp_hi;
+        q.color2 = c[2].rgb;
+        q.v2 = screen_xy(x[2], y[2]);
+        q.uv2 = t[2];
+        q.color3 = c[3].rgb;
+        q.v3 = screen_xy(x[3], y[3]);
+        q.uv3 = t[3];
+        let slot = depth_slot(((z0 + z1 + z2 + z3) >> 2).max(NEAR_Z));
+        OT[RENDER_ARENA].insert(
+            slot,
+            q as *mut QuadTexturedGouraud as *mut u32,
+            QuadTexturedGouraud::WORDS,
+        );
+        NEAR_TRI_N = tri_n + 2;
+    }
+}
+
+/// Draw the cells `from`..`to` of a near face as one quad, or through the clipper
+/// when the quad would cross the eye or not fit the GPU's vertices.
+#[inline(always)]
+fn near_patch(
+    g: &NearGrid,
+    p0: &mut NearPt,
+    p1: &mut NearPt,
+    p2: &mut NearPt,
+    p3: &mut NearPt,
+    (u, v): (usize, usize),
+    (u1, v1): (usize, usize),
+    verdict: u32,
+) {
+    let (su, sv) = (((u1 - u) * 16) as i32, ((v1 - v) * 16) as i32);
+    if NEAR_QUADS {
+        if p0.ready == 0 {
+            near_ready(g, p0, u, v);
+        }
+        if p1.ready == 0 {
+            near_ready(g, p1, u1, v);
+        }
+        if p2.ready == 0 {
+            near_ready(g, p2, u, v1);
+        }
+        if p3.ready == 0 {
+            near_ready(g, p3, u1, v1);
+        }
+        if verdict == CELL_INSIDE || p0.ready & p1.ready & p2.ready & p3.ready & 2 != 0 {
+            near_quad(g, p0, p1, p2, p3, (su | sv << 8) as u32);
+            return;
+        }
+    }
+    near_clip(g, [p0, p1, p2, p3], (u, v), (u1, v1), verdict);
+}
+
+/// near_patch's way through the clipper.
+#[inline(never)]
+fn near_clip(
+    g: &NearGrid,
+    p: [&NearPt; 4],
+    (u, v): (usize, usize),
+    (u1, v1): (usize, usize),
+    verdict: u32,
+) {
+    let (su, sv) = (((u1 - u) * 16) as i32, ((v1 - v) * 16) as i32);
+    near_vertex(g, u, v, p[0].x as i32, p[0].y as i32, p[0].z as i32, 0, 0, CELL_TL);
+    near_vertex(g, u1, v, p[1].x as i32, p[1].y as i32, p[1].z as i32, su, 0, CELL_TR);
+    near_vertex(g, u, v1, p[2].x as i32, p[2].y as i32, p[2].z as i32, 0, sv, CELL_BL);
+    near_vertex(g, u1, v1, p[3].x as i32, p[3].y as i32, p[3].z as i32, su, sv, CELL_BR);
+    if NEAR_QUADS {
+        // near_patch has already found that it needs the clip.
+        clip_near_cell(g.win, g.cl_hi, g.tp_hi, g.blended, 0, false);
+    } else {
+        emit_clipped_cell(g.win, g.cl_hi, g.tp_hi, g.blended, 0, verdict == CELL_INSIDE);
+    }
+}
+
 /// Shade grid point (u, v) of a near face, at camera-space (x, y, z), and
 /// write it to clipper slot `slot`.
-/// inline(never): inlined at its call sites it made emit_near_face 8 KB,
-/// twice the instruction cache, so the patch loop evicted itself.
 #[inline(never)]
 fn near_vertex(
     g: &NearGrid,
@@ -12954,27 +13161,7 @@ fn near_vertex(
     tv: i32,
     slot: usize,
 ) {
-    let (ui, vi) = (u as i32, v as i32);
-    let rgb = g.row[fog_band(z)] & 0x00FF_FFFF;
-    // Equal corners skip the bilinear divide and its eight multiplies (most
-    // near plates are unoccluded ground), and a fully lit level (256) leaves
-    // the tint unchanged, so it skips those three multiplies too.
-    let f = if g.ao_flat {
-        g.ao[0]
-    } else {
-        let u0 = g.uc - ui;
-        let v0 = g.vc - vi;
-        (g.ao[0] * u0 * v0 + g.ao[1] * ui * v0 + g.ao[2] * u0 * vi + g.ao[3] * ui * vi) / g.denom
-    };
-    let (r, gg, b) = if f == 256 {
-        (
-            (rgb & 0xFF) as i32,
-            ((rgb >> 8) & 0xFF) as i32,
-            ((rgb >> 16) & 0xFF) as i32,
-        )
-    } else {
-        tint_factor(rgb, f)
-    };
+    let (r, gg, b) = near_colour(g, u, v, z);
     // SAFETY: slot < 4 <= CLIP_VERT_CAP; see set_clip_cell.
     unsafe {
         (clip_a() as *mut ClipVert).add(slot).write(ClipVert {
@@ -13131,6 +13318,7 @@ fn emit_clipped_cell(
 /// then fan-triangulate the surviving convex polygon. The fan pivot is the
 /// vertex whose depth is closest to the rest, matching the diagonal choice
 /// that measured best on real PS1 affine texture interpolation.
+#[inline(never)] // the quad path stays small without it
 fn clip_near_cell(
     win: u32,
     cl_hi: u32,
@@ -13663,13 +13851,23 @@ fn emit_near_face(f: u32, side: u16, dir: usize) {
         vc: vc as i32,
         denom,
         row: ccmd_row,
+        win,
+        cl_hi,
+        tp_hi,
+        blended,
     };
 
     // Start from the old, inexpensive 4x4-cell fallback, then refine only the
     // local patches that actually enter the GTE divide-saturation band. This
     // avoids turning the far end of one 16x8 greedy plate into 128 cells merely
     // because its nearest corner crosses the eye.
-    const COARSE_PATCH: usize = 4;
+    const COARSE_PATCH: usize = if WARP > 1 { 2 } else { 4 };
+    const ROW: usize = COARSE_PATCH + 1;
+    // The patch's four corners, then, if it is refined, its grid points: a row
+    // above and a row below the cells in hand. One buffer, never cleared, because
+    // the scratchpad stack has no room for two.
+    let mut pts = core::mem::MaybeUninit::<[NearPt; 2 * ROW]>::uninit();
+    let pts = pts.as_mut_ptr() as *mut NearPt;
     let mut v = 0usize;
     while v < vc {
         let v1 = (v + COARSE_PATCH).min(vc);
@@ -13679,82 +13877,69 @@ fn emit_near_face(f: u32, side: u16, dir: usize) {
             // The patch corners' camera-space positions only: shading them
             // (fog, AO, tint) is wasted on a patch that is dropped or refined
             // into cells of its own, which is most of them.
-            let (px0, py0, pz0) = near_pos(&grid, u, v);
-            let (px1, py1, pz1) = near_pos(&grid, u1, v);
-            let (px2, py2, pz2) = near_pos(&grid, u, v1);
-            let (px3, py3, pz3) = near_pos(&grid, u1, v1);
-            let coarse_min_z = pz0.min(pz1).min(pz2).min(pz3);
-            let (k0, k1, k2, k3) = (
-                clip_code(px0, py0, pz0),
-                clip_code(px1, py1, pz1),
-                clip_code(px2, py2, pz2),
-                clip_code(px3, py3, pz3),
+            // SAFETY: four different elements of the buffer, written before use.
+            let (c0, c1, c2, c3) = unsafe {
+                pts.write(near_pt(&grid, u, v));
+                pts.add(1).write(near_pt(&grid, u1, v));
+                pts.add(2).write(near_pt(&grid, u, v1));
+                pts.add(3).write(near_pt(&grid, u1, v1));
+                (&mut *pts, &mut *pts.add(1), &mut *pts.add(2), &mut *pts.add(3))
+            };
+            let coarse_min_z = c0.z.min(c1.z).min(c2.z).min(c3.z) as i32;
+            let (all, any) = (
+                (c0.code & c1.code & c2.code & c3.code) as u32,
+                (c0.code | c1.code | c2.code | c3.code) as u32,
             );
             // Reject the coarse patch before refining it. Close walls and
             // floors often have most of their merged plate behind the eye or
             // beyond one display edge; expanding those invisible regions into
             // sixteen cells was pure CPU work. (Some plane has all four
             // corners outside.)
-            if (k0 | k1 | k2 | k3) & 63 != 63 {
+            if any & 63 != 63 {
                 u = u1;
                 continue;
             }
             if coarse_min_z < NEAR_BLOCK_Z {
                 // The patch's grid points, a row above and a row below the cells
                 // in hand, each worked out once for the four cells it joins.
-                type Row = [(i32, i32, i32, u32); COARSE_PATCH + 1];
-                let points = |row: &mut Row, v: usize| {
+                let points = |row: usize, v: usize| {
                     let mut i = 0;
                     while i <= u1 - u {
-                        let (x, y, z) = near_pos(&grid, u + i, v);
                         // SAFETY: a patch is at most COARSE_PATCH cells wide.
-                        unsafe { *row.get_unchecked_mut(i) = (x, y, z, clip_code(x, y, z)) };
+                        unsafe { pts.add(row * ROW + i).write(near_pt(&grid, u + i, v)) };
                         i += 1;
                     }
                 };
-                let mut rows: [Row; 2] = [[(0, 0, 0, 0); COARSE_PATCH + 1]; 2];
                 let mut top = 0usize;
-                points(&mut rows[0], v);
+                points(0, v);
                 let mut cv = v;
                 while cv < v1 {
-                    points(&mut rows[top ^ 1], cv + 1);
+                    points(top ^ 1, cv + 1);
                     let mut cu = u;
                     while cu < u1 {
                         let i = cu - u;
-                        // SAFETY: i + 1 <= COARSE_PATCH, top < 2.
-                        let ((cx0, cy0, cz0, j0), (cx1, cy1, cz1, j1), (cx2, cy2, cz2, j2), (cx3, cy3, cz3, j3)) = unsafe {
-                            let (t, b) = (rows.get_unchecked(top), rows.get_unchecked(top ^ 1));
-                            (
-                                *t.get_unchecked(i),
-                                *t.get_unchecked(i + 1),
-                                *b.get_unchecked(i),
-                                *b.get_unchecked(i + 1),
-                            )
+                        // SAFETY: i + 1 <= COARSE_PATCH, top < 2, and the four
+                        // points are different ones.
+                        let (p0, p1, p2, p3) = unsafe {
+                            let t = pts.add(top * ROW + i);
+                            let b = pts.add((top ^ 1) * ROW + i);
+                            (&mut *t, &mut *t.add(1), &mut *b, &mut *b.add(1))
                         };
-                        let verdict = cell_verdict(j0 & j1 & j2 & j3, j0 | j1 | j2 | j3);
+                        let all = p0.code & p1.code & p2.code & p3.code;
+                        let any = p0.code | p1.code | p2.code | p3.code;
+                        let verdict = cell_verdict(all as u32, any as u32);
                         if verdict == CELL_DROP {
                             cu += 1;
                             continue;
                         }
-                        let cell_min_z = cz0.min(cz1).min(cz2).min(cz3);
+                        let cell_min_z = p0.z.min(p1.z).min(p2.z).min(p3.z) as i32;
                         // The bounded near shell emits these opaque source
                         // cubes authoritatively as individual faces after the
                         // greedy pass. Reject them before constructing four
                         // fully shaded vertices. Transparent terrain is not
                         // part of that shell and must still be emitted here.
                         if !(!blended && cell_min_z < NEAR_BLOCK_Z && near_shell_owns(cu, cv)) {
-                            near_vertex(&grid, cu, cv, cx0, cy0, cz0, 0, 0, CELL_TL);
-                            near_vertex(&grid, cu + 1, cv, cx1, cy1, cz1, 16, 0, CELL_TR);
-                            near_vertex(&grid, cu, cv + 1, cx2, cy2, cz2, 0, 16, CELL_BL);
-                            near_vertex(&grid, cu + 1, cv + 1, cx3, cy3, cz3, 16, 16, CELL_BR);
-                            emit_clipped_cell(
-                                win,
-                                cl_hi,
-                                tp_hi,
-                                blended,
-                                0,
-                                verdict == CELL_INSIDE,
-                            );
+                            near_patch(&grid, p0, p1, p2, p3, (cu, cv), (cu + 1, cv + 1), verdict);
                         }
                         cu += 1;
                     }
@@ -13762,15 +13947,8 @@ fn emit_near_face(f: u32, side: u16, dir: usize) {
                     cv += 1;
                 }
             } else {
-                // The patch goes straight into the clipper's input buffer, in
-                // its perimeter order (see emit_clipped_cell).
-                let (su, sv) = (((u1 - u) * 16) as i32, ((v1 - v) * 16) as i32);
-                near_vertex(&grid, u, v, px0, py0, pz0, 0, 0, CELL_TL);
-                near_vertex(&grid, u1, v, px1, py1, pz1, su, 0, CELL_TR);
-                near_vertex(&grid, u, v1, px2, py2, pz2, 0, sv, CELL_BL);
-                near_vertex(&grid, u1, v1, px3, py3, pz3, su, sv, CELL_BR);
-                let verdict = cell_verdict(k0 & k1 & k2 & k3, k0 | k1 | k2 | k3);
-                emit_clipped_cell(win, cl_hi, tp_hi, blended, 0, verdict == CELL_INSIDE);
+                let verdict = cell_verdict(all, any);
+                near_patch(&grid, c0, c1, c2, c3, (u, v), (u1, v1), verdict);
             }
             u = u1;
         }
@@ -14322,18 +14500,22 @@ const NEAR_BLOCK_Z: i32 = 2 * BLOCK;
 /// 6 blocks +102,464 (+6.5%). Frame-diff at the same vista: 4 blocks covers
 /// ~75% of the pixels 6 blocks changes; the remainder is a thin far strip
 /// where plates are already small on screen. 4 blocks is the keep.
-const MID_SUBDIV_Z: i32 = 4 * BLOCK;
-/// Lever: split long plates near the camera against texture bend. VOXIDE_MID=0.
-const MID_SUBDIV: bool = match option_env!("VOXIDE_MID") {
-    Some(v) => v.as_bytes()[0] != b'0',
-    None => true,
+const MID_SUBDIV_Z: i32 = [4, 4, 6, 9][WARP as usize] * BLOCK;
+/// Lever: how hard texture bend is fought, VOXIDE_WARP=0..=3. 0 splits nothing past
+/// the near band, 1 is 1.4's split (plates of 4 blocks and up within 4 blocks, into
+/// 4x4 patches), 2 takes plates of 2 blocks and up within 6 blocks into 2x2 patches,
+/// 3 the same within 9 blocks.
+const WARP: u8 = match option_env!("VOXIDE_WARP") {
+    Some(v) => v.as_bytes()[0] - b'0',
+    None => 1,
 };
+const MID_SUBDIV: bool = WARP > 0;
 /// Lever: seal the hairlines between neighbouring faces (seal.rs). VOXIDE_SEAL=0.
 const SEAL: bool = match option_env!("VOXIDE_SEAL") {
     Some(v) => v.as_bytes()[0] != b'0',
     None => true,
 };
-const MID_SUBDIV_SPAN: usize = 4;
+const MID_SUBDIV_SPAN: usize = if WARP > 1 { 2 } else { 4 };
 /// Graceful degrade: leave headroom in the shared NEAR_TRIS pool so mid-band
 /// subdivision cannot exhaust the near band packet budget. Past
 /// this watermark a mid-band plate draws as the plain single quad again.
