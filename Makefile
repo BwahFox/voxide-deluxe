@@ -445,6 +445,8 @@ clean:
 
 # Stage the release payload for the GitHub Release workflow, versioned from
 # the VERSION file.
+# The title screen says the version; every other build says its commit.
+release: export VOXIDE_RELEASE = 1
 release: disc
 	@mkdir -p "$(ROOT)/release"
 	cp "$(DIST)/voxide.bin" "$(DIST)/voxide.cue" "$(ROOT)/release/"

@@ -270,12 +270,29 @@ const fn parse_const_i32(s: &str) -> i32 {
 
 const BLOCK: i32 = 64;
 
-/// Shown on the main menu; bump the patch digit with every released change.
-/// Drawn bottom-left on the title screen, and read by the demo disc for its
-/// carousel. Taken from Cargo rather than written out again: the manifest said
+/// Shown on the main menu, bottom-left, and read by the demo disc for its
+/// carousel. The build script writes it (`game/version.rs`): a release's number,
+/// or the commit a development build was made from. Always 12 characters, so that
+/// it moves nothing else in the EXE.
+/// The number is taken from Cargo rather than written out again: the manifest said
 /// 0.1.0 while this said V0.1.9 and the tag said v0.1.9, so the disc believed
 /// the one source nobody had been maintaining.
-const VERSION: &str = concat!("V", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = {
+    const PADDED: [u8; 12] = {
+        let from = env!("VOXIDE_VERSION").as_bytes();
+        let mut to = [b' '; 12];
+        let mut i = 0;
+        while i < from.len() {
+            to[i] = from[i];
+            i += 1;
+        }
+        to
+    };
+    match core::str::from_utf8(&PADDED) {
+        Ok(s) => s,
+        Err(_) => "",
+    }
+};
 
 const AIR: u8 = 0;
 const GRASS: u8 = 1;
