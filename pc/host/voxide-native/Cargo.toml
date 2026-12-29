@@ -20,3 +20,5 @@ voxide-game = { path = "../voxide-game" }
 
 [features]
 demo-audit = ["voxide-game/demo-audit"]
+# The splitscreen program (game/src/duo.rs).
+duo = ["voxide-game/duo"]

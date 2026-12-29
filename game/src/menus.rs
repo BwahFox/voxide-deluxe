@@ -248,6 +248,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
                                 | tree::S_BOBBING
                                 | tree::S_COORDS
                             | tree::S_FPS30
+                                | tree::S_SPLIT
                                 | tree::S_SPRINT_TOGGLE
                                 | tree::S_SNEAK_TOGGLE
                         ),
@@ -290,6 +291,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
                             | tree::S_BOBBING
                             | tree::S_COORDS
                             | tree::S_FPS30
+                            | tree::S_SPLIT
                             | tree::S_SPRINT_TOGGLE
                             | tree::S_SNEAK_TOGGLE
                     ))
@@ -298,7 +300,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
         _ => false,
     };
     if crate::demo_run::recording()
-        && (locked_change || kind == Kind::ResetChunk)
+        && (locked_change || kind == Kind::ResetChunk || (cross && kind == Kind::Calibrate))
     {
         unsafe { OPT_MSG = "LOCKED WHILE RECORDING" };
         sfx::blip();
@@ -314,6 +316,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
                             | tree::S_BOBBING
                             | tree::S_COORDS
                             | tree::S_FPS30
+                            | tree::S_SPLIT
                             | tree::S_SPRINT_TOGGLE
                             | tree::S_SNEAK_TOGGLE
                     )) =>
@@ -368,6 +371,17 @@ pub fn input(
             controls::open();
             clear_msg();
             Out::Controls
+        }
+        Kind::Calibrate => {
+            clear_msg();
+            if let Some(cal) = calibrate::run(fb, font) {
+                unsafe {
+                    STICK_CAL = cal;
+                    SETTINGS_DIRTY = true;
+                    SETTINGS_SAVE_STATUS = "";
+                }
+            }
+            Out::None
         }
         Kind::Cheats => {
             clear_msg();
@@ -594,7 +608,7 @@ pub fn draw(ink: &dyn Ink, font: &FontAtlas) {
     ink.text(
         font,
         (SCREEN_W as i16 - line.len() as i16 * 8) / 2,
-        168,
+        if crate::duo::ON && page == Page::Video { 172 } else { 168 },
         line,
         MC_INK,
     );

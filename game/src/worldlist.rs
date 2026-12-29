@@ -259,6 +259,13 @@ fn seed_value(bytes: &[u8], entropy: i32) -> Result<i32, ()> {
     }
 }
 
+/// Ask for a profile's name.
+#[cfg(feature = "duo")]
+pub fn ask_name(font: &FontAtlas, fb: &mut screen::Screen, label: &str) -> Option<[u8; NAME_BYTES]> {
+    let (b, len) = edit_field(font, fb, label, b"", NAME_BYTES, allowed_name)?;
+    Some(crate::demo::name_field(&b[..len]))
+}
+
 /// Edit one text field with the on-screen keyboard; returns None on cancel.
 #[optimize(size)]
 fn edit_field(
@@ -815,7 +822,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             sel = (sel + 1) % rows;
             notice = "";
             sfx::blip();
-        } else if pad.pressed_since(prev, button::TRIANGLE) || mouse_demos {
+        } else if !crate::duo::ON && (pad.pressed_since(prev, button::TRIANGLE) || mouse_demos) {
             notice = "";
             if let Some(slot) = demos_menu(font, fb) {
                 sfx::confirm();
@@ -974,7 +981,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             // The secondary actions: copying a world, the demo list, renaming.
             if list.count != 0 {
                 let x = hint(font, LIST_X + 18, LIST_FOOT_Y, "SEL", crate::PS_KEY, "COPY");
-                let x = hint(font, x, LIST_FOOT_Y, "/\\", crate::PS_TRIANGLE, "DEMOS");
+                let x = if crate::duo::ON { x } else { hint(font, x, LIST_FOOT_Y, "/\\", crate::PS_TRIANGLE, "DEMOS") };
                 let _ = hint(font, x, LIST_FOOT_Y, "START", crate::PS_KEY, "RENAME");
             }
         }

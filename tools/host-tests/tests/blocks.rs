@@ -30,6 +30,7 @@ pub const BUTTON: u8 = 47;
 pub const STICKY: u8 = 128;
 pub const PLATE_S: u8 = 129;
 pub const PLATE_W: u8 = 130;
+pub const LODESTONE: u8 = 132;
 pub const STONE: u8 = 3;
 pub const GLASS: u8 = 14;
 pub const DIRS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
@@ -724,20 +725,22 @@ fn the_new_blocks_have_their_shapes_from_their_cells() {
 /// power in the game is stone here, on a floor.
 fn tutorial() -> Grid {
     let save = include_bytes!("../../../assets/worlds/TUTORIAL.VXS");
-    // The header, a chest and a furnace (save.rs) come before the edits.
-    assert_eq!(save[493..495], [1, 1]);
+    // The header, the chests and the furnaces (save.rs) come before the edits.
+    let (chests, furnaces) = (save[493] as usize, save[494] as usize);
     let mut e = Box::new(edits::Edits::new());
-    e.read_packed(&save[497 + 116 + 18..], |b| b).expect("the edits read back");
+    e.read_packed(&save[497 + chests * 116 + furnaces * 18..], |b| b).expect("the edits read back");
     let mut g = Grid::default();
-    for x in 0..9 {
-        for z in 0..93 {
+    for x in -14..62 {
+        for z in 0..149 {
             g.set(x, 3, z, STONE);
         }
     }
     const PLANK: u8 = 16;
     const COBBLE: u8 = 40;
+    const OBSIDIAN: u8 = 71;
+    let wool = |b: u8| b == 32 || (107..=121).contains(&b);
     e.for_each(|_, x, y, z, b| {
-        g.set(x, y, z, if matches!(b, PLANK | COBBLE) { STONE } else { b });
+        g.set(x, y, z, if matches!(b, PLANK | COBBLE | OBSIDIAN) || wool(b) { STONE } else { b });
     });
     g
 }
@@ -760,12 +763,12 @@ fn the_tutorial_button_and_plates_open_their_doors() {
         !fx.iter().any(|f| matches!(f, Effect::Door(_, _, _, true) | Effect::Piston(_, _, _, false))),
         "nothing moves until the player does: {fx:?}"
     );
-    assert!(n.press(5, 5, 57));
-    assert!(switched(&mut n, &g, (5, 5, 57), 1).contains(&Effect::Door(4, 5, 58, true)));
-    for z in [63, 65] {
+    assert!(n.press(5, 5, 103));
+    assert!(switched(&mut n, &g, (5, 5, 103), 1).contains(&Effect::Door(4, 5, 104, true)));
+    for z in [109, 111] {
         let slot = (0..n.len()).find(|&i| n.plate_due(i) == Some((PLATE_S, 4, 4, z))).unwrap();
         n.hold(slot);
-        assert!(switched(&mut n, &g, (4, 4, z), 1).contains(&Effect::Door(4, 4, 64, true)), "plate at {z}");
+        assert!(switched(&mut n, &g, (4, 4, z), 1).contains(&Effect::Door(4, 4, 110, true)), "plate at {z}");
         run(&mut n, &g, 30);
     }
 }
@@ -776,14 +779,14 @@ fn the_tutorial_lever_draws_both_stones_out_of_the_way() {
     let mut n = net_of(&g);
     settle(&mut n, &g);
     for y in [4, 5] {
-        assert_eq!(n.cell_effect(&g, 6, y, 70), Some(Effect::Piston(6, y, 70, true)), "y {y}");
+        assert_eq!(n.cell_effect(&g, 6, y, 116), Some(Effect::Piston(6, y, 116, true)), "y {y}");
     }
     let off = bstate::lever(3, false);
-    g.set(7, 5, 69, off);
-    n.changed(7, 5, 69, off);
-    let fx = switched(&mut n, &g, (7, 5, 69), 4);
+    g.set(7, 5, 115, off);
+    n.changed(7, 5, 115, off);
+    let fx = switched(&mut n, &g, (7, 5, 115), 4);
     for y in [4, 5] {
-        assert!(fx.contains(&Effect::Piston(6, y, 70, false)), "y {y}: {fx:?}");
+        assert!(fx.contains(&Effect::Piston(6, y, 116, false)), "y {y}: {fx:?}");
     }
 }
 
@@ -793,9 +796,20 @@ fn the_tutorial_repeaters_open_the_last_door_late() {
     let mut n = net_of(&g);
     settle(&mut n, &g);
     let on = bstate::lever(0, true);
-    g.set(4, 4, 74, on);
-    n.changed(4, 4, 74, on);
-    let open = |fx: Vec<Effect>| fx.iter().any(|f| matches!(f, Effect::Door(4, _, 80, true)));
+    g.set(4, 4, 120, on);
+    n.changed(4, 4, 120, on);
+    let open = |fx: Vec<Effect>| fx.iter().any(|f| matches!(f, Effect::Door(4, _, 126, true)));
     assert!(!open(run(&mut n, &g, 7)), "two repeaters of four ticks each");
     assert!(open(run(&mut n, &g, 6)));
+}
+
+#[test]
+fn the_button_better_left_alone_reaches_the_tnt() {
+    let g = tutorial();
+    let mut n = net_of(&g);
+    let fx = settle(&mut n, &g);
+    assert!(!fx.iter().any(|f| matches!(f, Effect::Tnt(..))), "not by itself: {fx:?}");
+    assert!(n.press(52, 5, 111));
+    let fx = switched(&mut n, &g, (52, 5, 111), 2);
+    assert!(fx.iter().any(|f| matches!(f, Effect::Tnt(_, 13, _))), "{fx:?}");
 }

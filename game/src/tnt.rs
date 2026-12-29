@@ -359,9 +359,25 @@ pub fn explosion_effects(x: i32, y: i32, z: i32, power: i32, skip: usize) {
     );
     spawn_particles(x, y + BLOCK / 2, z, (96, 84, 72), 26, (x ^ z) as u32, 46);
     mob::blast_mobs(x, y, z, power);
+    // Both players, in the duo build; a push waits with the rest of its seat.
+    if crate::duo::ON {
+        let mut seat = 0;
+        while seat < 2 {
+            let p = crate::duo::position(seat);
+            if let Some(h) = hit_on(power, (x, y, z), p, PLAYER_HALF_W, PLAYER_HEIGHT, EYE_HEIGHT, true) {
+                mob::hazard_to(seat, h.dmg, false);
+                unsafe {
+                    let k = &mut (*core::ptr::addr_of_mut!(DUO_KICK))[seat];
+                    *k = (k.0 + h.kx, k.1 + h.ky, k.2 + h.kz);
+                }
+            }
+            seat += 1;
+        }
+    }
     // The player, through the hazard path the sappers use (armour, i-frames).
     let p = unsafe { PLAYER_POS };
-    if let Some(h) = hit_on(
+    if duo::ON {
+    } else if let Some(h) = hit_on(
         power,
         (x, y, z),
         (p.0, p.1, p.2),
@@ -402,9 +418,15 @@ pub static mut PLAYER_POS: (i32, i32, i32) = (0, 0, 0);
 /// Knockback the player has taken since it was last applied, Q8 blocks per
 /// Java tick (x, y, z).
 static mut KICK: (i32, i32, i32) = (0, 0, 0);
+/// `KICK` for each seat of the duo build.
+static mut DUO_KICK: [(i32, i32, i32); 2] = [(0, 0, 0); 2];
 
 /// Take the pending knockback on the player: (x, y, z), Q8 blocks per Java tick.
 pub fn take_kick() -> (i32, i32, i32) {
+    if crate::duo::ON {
+        let k = unsafe { &mut (*core::ptr::addr_of_mut!(DUO_KICK))[crate::duo::seat()] };
+        return core::mem::take(k);
+    }
     unsafe {
         let k = KICK;
         KICK = (0, 0, 0);

@@ -24,7 +24,7 @@
 //! tests include this file as it is.
 
 use crate::{
-    BED, BUTTON, DOOR_C, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, PLATE_S, PLATE_W, RAIL,
+    BED, BUTTON, DOOR_C, FENCE_GATE, LADDER, LEVER, LODESTONE, PISTON, PISTON_HEAD, PLATE_S, PLATE_W, RAIL,
     REPEATER, RSTORCH, SIGN, STICKY, TORCH,
 };
 
@@ -198,12 +198,12 @@ const NONE: u8 = 0xFF;
 /// kind id, but no cell holds it: 128 and up are other blocks' states in a cell.
 /// Their cells are the ids below, so a kind and an item share one id space, a
 /// cell has its own, and only `kind_of` and `make` cross between them.
-pub const KINDS: usize = 131;
+pub const KINDS: usize = 133;
 /// Low ids that are only ever items (sticks, food, buckets...), used as cells by
 /// the kinds past 128: the item is never in the world and the cell is never in
-/// a pack. Sticky piston states 0..=11, then the two pressure plates. More are
-/// free for later: 44, 45, 76, 78..=83, 86, 87, 89..=92, 94..=101 and 122..=124.
-const SHARED: [(u8, u8, u8); 14] = [
+/// a pack. Sticky piston states 0..=11, then the two pressure plates and the
+/// lodestone. More are free for later: 45, 76, 78..=83, 86, 87, 89..=92, 94..=101 and 122..=124.
+const SHARED: [(u8, u8, u8); 15] = [
     (17, STICKY, 0),
     (19, STICKY, 1),
     (27, STICKY, 2),
@@ -218,6 +218,7 @@ const SHARED: [(u8, u8, u8); 14] = [
     (38, STICKY, 11),
     (39, PLATE_S, 0),
     (43, PLATE_W, 0),
+    (44, LODESTONE, 0),
 ];
 /// Every item-only id below 128. A save from before v30 can only hold one as a
 /// mistake (1.3 put an empty bottle, 78, in the world), and it loads as AIR.

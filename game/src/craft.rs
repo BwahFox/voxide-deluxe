@@ -444,21 +444,21 @@ const TIER_WORD: [&str; 5] = ["NONE", "WOOD", "STONE", "IRON", "DIAMOND"];
 #[optimize(size)]
 pub fn draw_crafting(font: &FontAtlas, p: &Player) {
     let tab = unsafe { CRAFT_TAB };
-    dim_screen();
-    inv::panel(8, 3, 304, 207);
-    draw_centered(
+    let (wide, tall) = (crate::duo::wide(), crate::duo::tall());
+    // A wide view: the strip at the left, what it takes and makes at its right.
+    let (x0, strip_y, tabs_y) = if wide { (24, 106, 66) } else { (X0, STRIP_Y, 20) };
+    inv::window(
         font,
-        8,
         if unsafe { AT_BENCH } {
             "CRAFTING TABLE"
         } else {
             "CRAFTING"
         },
-        MC_INK,
     );
     let tiles = crate::layout::craft_tabs();
-    tabs(font, 20, &tiles, tab);
-    ui_text(font, X0, 43, crate::layout::craft_tab_name(tab), MC_INK);
+    tabs(font, tabs_y, &tiles, tab);
+    let name_at = if wide { (12, 73) } else { (X0, 43) };
+    ui_text(font, name_at.0, name_at.1, crate::layout::craft_tab_name(tab), MC_INK);
 
     let mut cols = [0u8; RECIPE_CAP];
     let n = columns(p, &mut cols);
@@ -467,15 +467,15 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
     // Nine columns on screen, scrolled to keep the cursor in view.
     let start = list_window(n, COLS, col);
     if start > 0 {
-        ui_text(font, X0 - 12, STRIP_Y + 5, "<", MC_INK);
+        ui_text(font, x0 - if tall { 8 } else { 12 }, strip_y + 5, "<", MC_INK);
     }
     if start + COLS < n {
-        ui_text(font, X0 + COLS as i16 * SLOT + 4, STRIP_Y + 5, ">", MC_INK);
+        ui_text(font, x0 + COLS as i16 * SLOT + if tall { 0 } else { 4 }, strip_y + 5, ">", MC_INK);
     }
     let mut q = 0;
     while q < COLS {
-        let x = X0 + q as i16 * SLOT;
-        slot(x, STRIP_Y);
+        let x = x0 + q as i16 * SLOT;
+        slot(x, strip_y);
         let c = start + q;
         if c < n {
             let mut t = [0u8; 4];
@@ -486,24 +486,26 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
                 default_tier(&t, nt, p)
             };
             let i = t[k.min(nt - 1)] as usize;
-            draw_output(x + 1, STRIP_Y + 1, i, if makeable(i, p) { 128 } else { 56 });
+            draw_output(x + 1, strip_y + 1, i, if makeable(i, p) { 128 } else { 56 });
         }
         q += 1;
     }
     let Some((ri, t, nt)) = cur else {
-        ui_text(font, X0, STRIP_Y + 24, "NOTHING YOU CAN MAKE", MC_INK);
+        ui_text(font, x0, strip_y + 24, "NOTHING YOU CAN MAKE", MC_INK);
         hints(font, false, false, false);
-        draw_hotbar(hud_tool(p, AIR));
+        if !wide && !tall {
+            draw_hotbar(hud_tool(p, AIR));
+        }
         return;
     };
     // The tier carousel on the chosen column: lower tier above, higher below.
-    let sx = X0 + (col - start) as i16 * SLOT;
+    let sx = x0 + (col - start) as i16 * SLOT;
     let tier = unsafe { TIER };
     let mut k = 0;
     while k < nt {
         let dy = k as i16 - tier as i16;
         if k != tier && (-1..=2).contains(&dy) {
-            let y = STRIP_Y + dy * SLOT;
+            let y = strip_y + dy * SLOT;
             slot(sx, y);
             let i = t[k] as usize;
             draw_output(sx + 1, y + 1, i, if makeable(i, p) { 128 } else { 56 });
@@ -511,12 +513,16 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
         k += 1;
     }
     if tier >= 2 {
-        ui_text(font, sx + 20, STRIP_Y - SLOT + 5, "^", MC_INK);
+        ui_text(font, sx + 20, strip_y - SLOT + 5, "^", MC_INK);
     }
     if tier + 3 < nt {
-        ui_text(font, sx + 20, STRIP_Y + 2 * SLOT + 5, "v", MC_INK);
+        ui_text(font, sx + 20, strip_y + 2 * SLOT + 5, "v", MC_INK);
     }
-    frame(sx, STRIP_Y, CURSOR);
+    frame(sx, strip_y, CURSOR);
+
+    if wide || tall {
+        return draw_recipe_small(font, ri, nt, wide);
+    }
 
     // Needs: each ingredient as its icon, have/need, red when short.
     let r = crate::layout::recipe(ri);
@@ -586,8 +592,80 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
     draw_hotbar(hud_tool(p, AIR));
 }
 
+/// What the recipe takes and makes, for half a screen: one box beside the
+/// strip in a wide view, below it in a narrow one.
+#[inline(never)]
+#[optimize(size)]
+fn draw_recipe_small(font: &FontAtlas, ri: usize, nt: usize, wide: bool) {
+    let r = crate::layout::recipe(ri);
+    let (x, y) = if wide { (198, 90) } else { (78, 130) };
+    mc_slot(x, y, if wide { 111 } else { 164 }, if wide { 71 } else { 60 });
+    ui_text(font, x + 3, y + 3, crate::layout::recipe_label(ri), LABEL);
+    let mut b = [0u8; 5];
+    let made = tiered(r.out);
+    ui_text(font, x + 3, y + 14, if made { "TIER" } else { "MAKES" }, GREY);
+    ui_text(font, x + 51, y + 14, number(r.out_qty, &mut b), GREY);
+    let held = match armor_recipe_slot(r.out) {
+        Some(slot) if made => Some(armor_item(r.out_qty as usize - 1, slot)),
+        _ if made => None,
+        _ => Some(r.out),
+    };
+    if let Some(item) = held {
+        // Beside it in a narrow view, below it in a wide one.
+        let (hx, hy) = if wide { (x + 3, y + 25) } else { (x + 82, y + 14) };
+        ui_text(font, hx, hy, "HAVE", GREY);
+        ui_text(font, hx + 48, hy, number(inv_count(item), &mut b), GREY);
+    }
+    let mut k = 0;
+    while k < r.n_in as usize {
+        let (ix, iy) = if wide {
+            (x + 3, y + 35 + k as i16 * 17)
+        } else {
+            (x + 3 + k as i16 * 80, y + 36)
+        };
+        let item = r.in_item[k];
+        let have = inv_count(item);
+        draw_icon(ix, iy, item, 128);
+        let c = if have >= r.in_qty[k] { GREEN } else { RED };
+        let hs = number(have.min(999), &mut b);
+        let tx = ix + 19 + hs.len() as i16 * 8;
+        ui_text(font, ix + 19, iy + 4, hs, c);
+        ui_text(font, tx, iy + 4, "/", c);
+        ui_text(font, tx + 8, iy + 4, number(r.in_qty[k], &mut b), c);
+        k += 1;
+    }
+    hints(
+        font,
+        nt > 1,
+        !unsafe { AT_BENCH } && grid::pocket_craftable(r.out),
+        !made,
+    );
+}
+
 #[optimize(size)]
 fn hints(font: &FontAtlas, tiers: bool, grid: bool, all: bool) {
+    if crate::duo::wide() || crate::duo::tall() {
+        let wide = crate::duo::wide();
+        let mut x = if wide { 12 } else { 78 };
+        let mut y = if wide { 165 } else { 197 };
+        let row: [(bool, &str, (u8, u8, u8), &str); 5] = [
+            (true, "X", PS_CROSS, "CRAFT"),
+            (all, "/\\", PS_TRIANGLE, "ALL"),
+            (true, "SEL", PS_KEY, "FILTER"),
+            (grid, "R2", PS_KEY, "GRID"),
+            (!wide, "O", PS_CIRCLE, "CLOSE"),
+        ];
+        for (on, key, tint, action) in row {
+            if on {
+                let w = (key.len() + action.len()) as i16 * 8 + 10;
+                if !wide && x > 78 && x + w > 246 {
+                    (x, y) = (78, y + 12);
+                }
+                x = hint_item(font, x, y, key, tint, action);
+            }
+        }
+        return;
+    }
     let (y1, y2, y3) = (173, 185, 197);
     let x = hint_item(font, 16, y1, "X", PS_CROSS, "CRAFT");
     let x = if all {
@@ -617,4 +695,10 @@ fn hints(font: &FontAtlas, tiers: bool, grid: bool, all: bool) {
     if grid {
         hint_item(font, x, y3, "R2", PS_KEY, "GRID");
     }
+}
+
+/// This seat's half of the screens' state (see duo.rs).
+#[cfg(feature = "duo")]
+pub fn seat_statics() {
+    crate::seat_swap!(TO_GRID, COL, TIER, HOLD_T, HOLD_RI, NAV_T);
 }

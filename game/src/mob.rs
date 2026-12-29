@@ -327,7 +327,10 @@ const NO_ARROW: Arrow = Arrow {
 
 static mut MOBS: [Mob; CAP] = [DEAD; CAP];
 static mut ARROWS: [Arrow; ARROW_CAP] = [NO_ARROW; ARROW_CAP];
-static mut HAZARD_DMG: i32 = 0; // arrow hits + blast damage to the player this frame
+static mut HAZARD_DMG: i32 = 0;
+/// The same for seat 1 (the duo build).
+static mut HAZARD_2: i32 = 0;
+// arrow hits + blast damage to the player this frame
 static mut SPAWN_TIMER: u16 = secs(2) as u16;
 static mut RNG: LcgRng = LcgRng::new(0x1234_5678);
 static mut XP_DROPS: u16 = 0; // experience from kills, drained by main
@@ -378,10 +381,16 @@ pub fn clear_deaths() {
         DEATH_N = 0;
     }
 }
-static mut LURE: u8 = 0; // the item the player holds (animals follow their food)
+const SEATS: usize = if crate::duo::ON { 2 } else { 1 };
+static mut LURE: [u8; SEATS] = [0; SEATS]; // the item each player holds (animals follow their food)
 
 /// Take and clear accumulated XP from kills this frame.
 pub fn take_xp() -> u16 {
+    #[cfg(feature = "duo")]
+    if crate::duo::seat() == 1 {
+        // What this pass's own hits dropped, and what its arrows did.
+        return unsafe { core::mem::take(&mut XP_2) + core::mem::take(&mut XP_DROPS) };
+    }
     unsafe {
         let d = XP_DROPS;
         XP_DROPS = 0;
@@ -392,7 +401,7 @@ pub fn take_xp() -> u16 {
 /// Set each frame: passive animals follow the player while this is true.
 pub fn set_lure(item: u8) {
     unsafe {
-        LURE = item;
+        LURE[crate::duo::seat() % SEATS] = item;
     }
 }
 
@@ -604,7 +613,7 @@ fn try_spawn(px: i32, pz: i32, sky: i32) {
     if count_kind(monster) >= if monster { MONSTER_CAP } else { ANIMAL_CAP } {
         return;
     }
-    let dim = world::dimension();
+    let dim = world::dim_of(bx);
     let mut sy = top;
     let kind = if dim == world::DIM_VOID {
         if !monster || crate::block_light(bx, sy, bz) > 0 {
@@ -1041,7 +1050,13 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
             SPAWN_TIMER -= 1;
         } else {
             if count_alive() < CAP {
-                try_spawn(px, pz, sky);
+                // Around each player in turn.
+                let p = if crate::duo::ON {
+                    crate::duo::position(rng() as usize >> 4 & 1)
+                } else {
+                    (px, 0, pz)
+                };
+                try_spawn(p.0, p.2, sky);
             }
             SPAWN_TIMER = secs(3) as u16;
         }
@@ -1059,11 +1074,22 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
     }
     if unsafe { BURN_TICK } % secs(1) as u16 == 0 {
         unpark_near(px, pz);
+        if crate::duo::ON {
+            let p = crate::duo::position(crate::duo::seat() ^ 1);
+            unpark_near(p.0, p.2);
+        }
         pack_pick_skeleton(px, pz);
     }
     let mut i = 0;
     while i < CAP {
         if unsafe { MOBS[i].alive } {
+            // Each mob deals with the player nearest to it.
+            let (px, py, pz) = if crate::duo::ON {
+                let m = unsafe { &MOBS[i] };
+                crate::duo::position(crate::duo::nearest(m.x, m.z))
+            } else {
+                (px, py, pz)
+            };
             step_mob(i, px, py, pz, night);
             // Idle voices: each slot mutters on its own ~15 s cycle (offset per
             // slot so the field never speaks in chorus), only when the player
@@ -1074,41 +1100,7 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
                 let (mx, mz, kind) = unsafe { (MOBS[i].x, MOBS[i].z, MOBS[i].kind) };
                 let d = ((mx - px).abs() + (mz - pz).abs()) / 64;
                 if d < VOICE_RANGE {
-                    let voiced = match kind {
-                        PIG => {
-                            crate::sfx::pig(d);
-                            true
-                        }
-                        COW => {
-                            crate::sfx::cow(d);
-                            true
-                        }
-                        SHEEP => {
-                            crate::sfx::sheep(d);
-                            true
-                        }
-                        CHICKEN => {
-                            crate::sfx::chicken(d);
-                            true
-                        }
-                        ZOMBIE => {
-                            crate::sfx::zombie(d);
-                            true
-                        }
-                        SKELETON => {
-                            crate::sfx::skeleton(d);
-                            true
-                        }
-                        WOLF => {
-                            crate::sfx::wolf(d);
-                            true
-                        }
-                        SPIDER => {
-                            crate::sfx::spider(d);
-                            true
-                        }
-                        _ => false,
-                    };
+                    let voiced = voice(kind, d);
                     if voiced {
                         unsafe {
                             VOICE_HOLD = VOICE_GAP;
@@ -1352,6 +1344,7 @@ fn sun_burn(i: usize) {
         16,
     );
     m.health -= 1;
+    cry(&m);
     if m.health <= 0 {
         unsafe {
             MOBS[i] = DEAD;
@@ -1398,7 +1391,7 @@ pub fn is_tamed(i: usize) -> bool {
 /// Put a tamed wolf on the parked list. False when the list is full (the
 /// wolf is then lost: Java keeps any number, the PS1 build keeps four).
 fn park(m: &Mob) -> bool {
-    let dim = world::dimension();
+    let dim = world::dim_of(world_to_block_x(m.x));
     unsafe {
         let mut k = 0;
         while k < TAMED_CAP {
@@ -1423,6 +1416,9 @@ fn park(m: &Mob) -> bool {
 /// Leaving this dimension: tamed wolves go on the parked list, everything
 /// else in the pool belonged to this dimension and is dropped.
 pub fn leave_dimension() {
+    if crate::duo::ON {
+        return; // someone may still be there; what nobody is near goes by itself
+    }
     let mut i = 0;
     while i < CAP {
         if is_tamed(i) {
@@ -1437,12 +1433,11 @@ pub fn leave_dimension() {
 /// Bring parked wolves of this dimension back once their spot is inside the
 /// loaded ring again.
 fn unpark_near(px: i32, pz: i32) {
-    let dim = world::dimension();
     let mut k = 0;
     while k < TAMED_CAP {
         let p = unsafe { PARKED[k] };
         if p.used
-            && p.dim == dim
+            && world::in_ram(p.dim)
             && (p.x - px).abs() < DESPAWN_R - 4 * BLOCK
             && (p.z - pz).abs() < DESPAWN_R - 4 * BLOCK
         {
@@ -1480,11 +1475,11 @@ pub fn tamed_list(out: &mut [Parked; TAMED_CAP]) -> usize {
         }
         k += 1;
     }
-    let dim = world::dimension();
     let mut i = 0;
     while i < CAP {
         if is_tamed(i) && n < TAMED_CAP {
             let m = unsafe { MOBS[i] };
+            let dim = world::dim_of(world_to_block_x(m.x));
             out[n] = Parked {
                 used: true,
                 dim,
@@ -1593,6 +1588,10 @@ pub fn player_shoot(ex: i32, ey: i32, ez: i32, dx: i32, dy: i32, dz: i32, power:
             from_player: true,
             crit: power >= 4096,
         };
+        #[cfg(feature = "duo")]
+        {
+            ARROW_SEAT[a] = crate::duo::seat() as u8;
+        }
     }
 }
 
@@ -1612,6 +1611,7 @@ fn arrow_hit_mob(ax: i32, ay: i32, az: i32, dmg: i16) -> bool {
                 // Java: ceil(2 x speed in blocks a game tick) (minecraft.wiki/w/
                 // Arrow), 6 leaving the bow, less as drag slows it.
                 m.health -= dmg;
+                cry(&m);
                 m.hurt_cd = HURT_TICKS;
                 if m.health <= 0 {
                     record_death(&m);
@@ -1681,6 +1681,7 @@ pub fn blast_mobs(cx: i32, cy: i32, cz: i32, power: i32) {
                 true,
             ) {
                 m.health -= hit.dmg as i16;
+                cry(&m);
                 m.hurt_cd = HURT_TICKS;
                 // Q8 blocks a Java tick to Q8 units a sim tick, x 64 / 3.
                 unsafe {
@@ -1732,6 +1733,7 @@ fn fire_contact(i: usize) {
     m.fire = m.fire.max(java_ticks(160) as u16);
     if (unsafe { BURN_TICK } as usize).wrapping_add(i * 11) % java_ticks(10) as usize == 0 {
         m.health -= 1;
+        cry(&m);
         if m.health <= 0 {
             record_death(&m);
             m = DEAD;
@@ -1796,9 +1798,37 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
                     } else {
                         base
                     };
-                    if arrow_hit_mob(ax, ay, az, dmg) {
+                    #[cfg(feature = "duo")]
+                    let xp_was = unsafe { XP_DROPS };
+                    let landed = arrow_hit_mob(ax, ay, az, dmg);
+                    #[cfg(feature = "duo")]
+                    let landed = {
+                        let from = unsafe { ARROW_SEAT[i] } as usize;
+                        if from == 1 {
+                            unsafe {
+                                XP_2 += XP_DROPS - xp_was;
+                                XP_DROPS = xp_was;
+                            }
+                        }
+                        landed || crate::duo::arrow_hits(from, (ax, ay, az), (a.vx, a.vz), dmg as i32)
+                    };
+                    if landed {
                         dead = true;
                         crate::sfx::arrow_hit(((ax - px).abs() + (az - pz).abs()) / BLOCK);
+                    }
+                } else if crate::duo::ON {
+                    let mut s = 0;
+                    while s < 2 && !dead {
+                        let (px, py, pz) = crate::duo::position(s);
+                        if (ax - px).abs() < PLAYER_HALF_W + 8
+                            && (az - pz).abs() < PLAYER_HALF_W + 8
+                            && ay > py
+                            && ay < py + PLAYER_HEIGHT
+                        {
+                            hazard_to(s, 3 + (rng() % 3) as i32, true);
+                            dead = true;
+                        }
+                        s += 1;
                     }
                 } else if (ax - px).abs() < PLAYER_HALF_W + 8
                     && (az - pz).abs() < PLAYER_HALF_W + 8
@@ -1828,11 +1858,26 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
     }
 }
 
+/// Harm waiting for the player of `seat`: added to what is there, or the larger.
+pub fn hazard_to(seat: usize, d: i32, add: bool) {
+    unsafe {
+        let h = if seat == 1 {
+            &mut *core::ptr::addr_of_mut!(HAZARD_2)
+        } else {
+            &mut *core::ptr::addr_of_mut!(HAZARD_DMG)
+        };
+        *h = if add { *h + d } else { (*h).max(d) };
+    }
+}
+
 /// Arrow + blast damage to the player this frame (taken and cleared).
 pub fn hazard_damage() -> i32 {
     if crate::mode::peaceful() {
         unsafe { HAZARD_DMG = 0 };
         return 0;
+    }
+    if crate::duo::seat() == 1 {
+        return unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(HAZARD_2)) };
     }
     unsafe {
         let d = HAZARD_DMG;
@@ -1934,6 +1979,7 @@ pub fn thunder_hit(x: i32, y: i32, z: i32, burn: u16) {
         {
             if m.hurt_cd == 0 {
                 m.health -= 5;
+                cry(&m);
                 m.hurt_cd = HURT_TICKS;
             }
             m.fire = m.fire.max(burn);
@@ -1972,6 +2018,7 @@ fn mob_fire(i: usize) {
     } else {
         if m.fire % SUN_BURN_PERIOD == 0 {
             m.health -= 1;
+            cry(&m);
             crate::spawn_particles(m.x, m.y + BLOCK, m.z, (240, 140, 40), 4, i as u32, 16);
         }
         m.fire -= 1;
@@ -2237,7 +2284,7 @@ fn step_mob(i: usize, px: i32, py: i32, pz: i32, night: bool) {
     }
     // Passive animals follow a player holding their food (reuses the chase walk).
     if !is_hostile(m.kind) && m.kind != WOLF && m.state != ST_FLEE {
-        let lure = eats(m.kind, unsafe { LURE });
+        let lure = eats(m.kind, unsafe { LURE[crate::duo::nearest(m.x, m.z) % SEATS] });
         if lure && dist2 < LURE_R * LURE_R {
             m.state = ST_CHASE;
         } else if m.state == ST_CHASE && (!lure || dist2 > LURE_R * LURE_R) {
@@ -2437,8 +2484,8 @@ fn step_mob(i: usize, px: i32, py: i32, pz: i32, night: bool) {
     unsafe {
         if KICK_X[i] != 0 || KICK_Z[i] != 0 {
             let (kx, kz) = (KICK_X[i] >> 8, KICK_Z[i] >> 8);
-            KICK_X[i] -= KICK_X[i] >> 3;
-            KICK_Z[i] -= KICK_Z[i] >> 3;
+            KICK_X[i] = crate::fade(KICK_X[i]);
+            KICK_Z[i] = crate::fade(KICK_Z[i]);
             if kx != 0 {
                 if aabb_collides_dims(m.x + kx, m.y, m.z, hw, h) {
                     KICK_X[i] = 0;
@@ -2566,7 +2613,7 @@ pub fn contact_damage(px: i32, py: i32, pz: i32) -> i32 {
     let mut i = 0;
     while i < CAP {
         unsafe {
-            if MOBS[i].atk > 0 {
+            if MOBS[i].atk > 0 && crate::duo::first_pass() {
                 MOBS[i].atk -= 1;
             }
         }
@@ -2711,7 +2758,85 @@ pub fn ray_pick(ox: i32, oy: i32, oz: i32, dx: i32, dy: i32, dz: i32, max_t: i32
         }
         i += 1;
     }
+    #[cfg(feature = "duo")]
+    {
+        // The other player takes the crosshair as a mob does.
+        let to = crate::duo::seat() ^ 1;
+        let p = crate::duo::position(to);
+        if crate::duo::alive(to)
+            && (p.0 - ox).abs() < max_t + 6 * BLOCK
+            && (p.2 - oz).abs() < max_t + 6 * BLOCK
+            && (p.1 - oy).abs() < max_t + 6 * BLOCK
+        {
+            let (mut t0, mut t1) = (0, best_t);
+            if slab(ox, dx, p.0 - PLAYER_HALF_W, p.0 + PLAYER_HALF_W, &mut t0, &mut t1)
+                && slab(oy, dy, p.1, p.1 + PLAYER_HEIGHT, &mut t0, &mut t1)
+                && slab(oz, dz, p.2 - PLAYER_HALF_W, p.2 + PLAYER_HALF_W, &mut t0, &mut t1)
+                // Not from inside him: two who stand in one place (they start so)
+                // could neither mine nor build.
+                && t0 > 0
+                && t0 < best_t
+            {
+                best = Some(PARTNER);
+            }
+        }
+    }
     best
+}
+
+/// `ray_pick`'s answer for the other player in splitscreen: no mob's index.
+pub const PARTNER: usize = CAP;
+/// Whose each player arrow is.
+#[cfg(feature = "duo")]
+static mut ARROW_SEAT: [u8; ARROW_CAP] = [0; ARROW_CAP];
+/// Seat 1's share of `XP_DROPS`: its arrows land in seat 0's pass.
+#[cfg(feature = "duo")]
+static mut XP_2: u16 = 0;
+
+/// `kind`'s own call, `d` blocks off. False if it has none.
+#[optimize(size)]
+fn voice(kind: u8, d: i32) -> bool {
+    match kind {
+        PIG => crate::sfx::pig(d),
+        COW => crate::sfx::cow(d),
+        SHEEP => crate::sfx::sheep(d),
+        CHICKEN => crate::sfx::chicken(d),
+        ZOMBIE => crate::sfx::zombie(d),
+        SKELETON => crate::sfx::skeleton(d),
+        WOLF => crate::sfx::wolf(d),
+        SPIDER => crate::sfx::spider(d),
+        _ => return false,
+    }
+    true
+}
+
+/// How far off a hurt mob is heard, in blocks (Java's 16).
+const CRY_RANGE: i32 = 16;
+/// The tick of the last cry: a blast that hurts many is one cry, not all the
+/// sound voices at once.
+static mut LAST_CRY: u32 = u32::MAX;
+
+/// Mob `m` was hurt, by whatever it was: it calls out, as in Java.
+#[inline(never)]
+#[optimize(size)]
+fn cry(m: &Mob) {
+    let d = if crate::duo::ON {
+        let p = crate::duo::position(crate::duo::nearest(m.x, m.z));
+        ((m.x - p.0).abs() + (m.z - p.2).abs()) / BLOCK
+    } else {
+        let (bx, bz) = world::centre();
+        (world_to_block_x(m.x) - bx).abs() + (world_to_block_z(m.z) - bz).abs()
+    };
+    let now = unsafe { BURN_TICK } as u32;
+    if d > CRY_RANGE || unsafe { LAST_CRY } == now {
+        return;
+    }
+    unsafe { LAST_CRY = now };
+    if m.kind == CHARRED_SK {
+        crate::sfx::skeleton(d);
+    } else if !voice(m.kind, d) {
+        crate::sfx::mob_hurt(d);
+    }
 }
 
 /// Player melee on mob `best` (the crosshair target from ray_pick): damage
@@ -2727,6 +2852,7 @@ pub fn strike(best: usize, px: i32, pz: i32, damage: i16) -> bool {
         return false; // still invulnerable from the last hit
     }
     m.health -= damage;
+    cry(&m);
     m.hurt_cd = HURT_TICKS;
     if m.kind == WRAITH {
         m.state = ST_CHASE; // neutral no longer: you started it
@@ -2788,6 +2914,7 @@ fn bite(t: usize, wx: i32, wz: i32) {
         return;
     }
     m.health -= WOLF_BITE;
+    cry(&m);
     m.hurt_cd = HURT_TICKS;
     let (hw, h) = dims(m.kind);
     let (kx, kz) = toward(m.x - wx, m.z - wz, KNOCKBACK);
@@ -2942,7 +3069,7 @@ pub fn reset_session() {
         DEATH_Y = [0; DEATH_CAP];
         DEATH_Z = [0; DEATH_CAP];
         DEATH_KIND = [0; DEATH_CAP];
-        LURE = 0;
+        LURE = [0; SEATS];
         SPAWN_MONSTER = false;
         BURN_TICK = 0;
         VOICE_HOLD = 0;

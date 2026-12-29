@@ -153,6 +153,9 @@ PACK_DEMOS_DIR ?= $(ROOT)/assets/demos
 # needs the takes, the layout tables and the game code, and skipping ~92 MB of
 # XA makes packing it a few seconds instead of a minute.
 PACK_MUSIC ?= 1
+# The splitscreen game (`make compile FEATURES=duo`, an absolute path), pressed beside the one-player
+# one: the title's SPLITSCREEN starts it. Without it the disc holds the one-player game alone.
+PACK_DUO ?=
 pack:
 	@if [ -z "$(findstring --diag,$(PACK_FLAGS))" ] && grep -aq 'AUDIT POOL' "$(PACK_EXE)"; then \
 		echo "pack: $(PACK_EXE) is a demo-audit build (emulator-only telemetry);"; \
@@ -160,17 +163,20 @@ pack:
 		exit 1; \
 	fi
 	@mkdir -p "$$(dirname "$(PACK_OUT)")"
+	$(if $(PACK_DUO),@{ cat "$(ROOT)/scenes.manifest"; \
+		echo "program DUO.EXE $(PACK_DUO)"; echo "scene SPLIT DUO.EXE start"; } > "$(PACK_OUT).scenes")
 	cd "$(MKISOPSX)" && cargo run -q --release --locked -- \
 		--exe "$(PACK_EXE)" \
 		--out "$(PACK_OUT)" \
 		--volume "VOXIDE DELUXE" \
-		--scenes "$(ROOT)/scenes.manifest" \
+		--scenes "$(if $(PACK_DUO),$(PACK_OUT).scenes,$(ROOT)/scenes.manifest)" \
 		--core-image "$(PSOXIDE)/sdk/crates/psx-core/prebuilt/psx-core.bin" \
 		$(if $(strip $(SYSTEM_AREA)),--system-area "$(strip $(SYSTEM_AREA))") \
 		$(PACK_FLAGS) \
 		--world-pack-extra-dir "$(ROOT)/assets/sfx/pak" \
 		$(foreach demo,$(sort $(wildcard $(PACK_DEMOS_DIR)/DEMO*.VXD)),--file "$(demo)") \
 		$(foreach lay,$(sort $(wildcard $(ROOT)/assets/layouts/LAYOUT*.DAT)),--file "$(lay)") \
+		--file "$(ROOT)/assets/worlds/TUTORIAL.VXS" \
 		$(if $(filter 1,$(PACK_MUSIC)),$(foreach xa,$(sort $(wildcard $(ROOT)/assets/music/MUSIC*.XA) $(wildcard $(ROOT)/assets/intro/*.XA)),--xa-file "$(xa)"))
 
 # The songs: assets/music/tracks.txt lists them (file, pools, loops, credit).
@@ -197,8 +203,8 @@ layout-check:
 		(cd "$(ROOT)/tools/voxide-tools" && cargo run -q --release --locked --bin convert-layout -- --src "$$src" --out "$$out" --check) || exit 1; \
 	done
 
-# The tutorial world is built by tools/voxide-tools/src/tutorial.rs and compiled
-# into the game.
+# The tutorial world is built by tools/voxide-tools/src/tutorial.rs and goes on
+# the disc as a file (`pack`).
 tutorial-world:
 	@cd tools/voxide-tools && cargo run -q --release --locked --bin make-tutorial
 
@@ -281,10 +287,20 @@ gate-labs:
 	@$(MAKE) --no-print-directory gate-disc FEATURES=save-pull GATE_PGO_VARIANT=off \
 		GATE_DIR="$(ROOT)/build/gate-pull" GATE_SYMBOLS="$(ROOT)/build/gate-pull-symbols.txt"
 
+# The splitscreen program for the disc. It has no function order of its own (the
+# layout is the one-player game's). Both builds share game/target, so it is
+# copied out, and `disc` builds the one-player game after it.
+DUO_EXE ?= $(DIST)/voxide-duo.exe
+duo-exe:
+	@$(MAKE) --no-print-directory compile FEATURES=duo PGO_VARIANT=hot=500
+	@mkdir -p "$(dir $(DUO_EXE))"
+	@cp "$(EXE)" "$(DUO_EXE)"
+
 # disc always installs into the game library too, so EVERY build (disc, smoke,
 # install, default) lands in $(GAMES_DIR) and the latest is always testable there.
-disc: compile
-	@$(MAKE) --no-print-directory pack PACK_EXE="$(EXE)" PACK_OUT="$(DIST)/voxide.bin"
+disc: duo-exe
+	@$(MAKE) --no-print-directory compile
+	@$(MAKE) --no-print-directory pack PACK_EXE="$(EXE)" PACK_DUO="$(DUO_EXE)" PACK_OUT="$(DIST)/voxide.bin"
 	@echo "DISC -> $(DIST)/voxide.cue"
 	@mkdir -p "$(GAMES_DIR)/$(GAME_NAME)"
 	@cp "$(DIST)/voxide.bin" "$(GAMES_DIR)/$(GAME_NAME)/$(GAME_NAME).bin"
@@ -421,6 +437,9 @@ PC_BIN := $(PC_DIR)/target/release/voxide-pc
 
 pc: psoxide
 	cd "$(PC_DIR)" && cargo build --release
+	# The splitscreen program; the title's SPLITSCREEN looks for it beside this one.
+	cd "$(PC_DIR)" && cargo build --release --features split --bin voxide-pc --target-dir target/split
+	cp "$(PC_DIR)/target/split/release/voxide-pc" "$(PC_BIN)-split"
 	@echo "PC BIN -> $(PC_BIN)"
 
 pc-test: psoxide

@@ -272,7 +272,7 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   TITLE.
   OPTIONS... opens VIDEO SETTINGS (brightness, screen position, UI safe area,
   view bobbing, show coordinates), MUSIC & SOUNDS (music and SFX volumes),
-  STICK SETTINGS (look speed X/Y, invert look Y, look deadzone, move deadzone;
+  STICK SETTINGS (look speed X/Y, invert look Y, look deadzone, move deadzone, CALIBRATE STICKS;
   each play session also calibrates a DualShock's resting stick centre from
   its first near-centre poll so a worn or off-centre pad reads neutral)
   and GAMEPLAY (tutorial, TOGGLE SPRINT, TOGGLE SNEAK, CHEATS and RESET
@@ -302,8 +302,11 @@ move, jump, chop a tree, craft planks, craft a table, place it, open it, then
 make a pickaxe. The tutorial starts off on a fresh settings record; OPTIONS >
 GAMEPLAY > TUTORIAL turns it on.
 
-For the whole tour, pick TUTORIAL WORLD in the title's WORLDS list: a path with
-a sign at each stop, from walking to sticky pistons. SAVE WORLD keeps your copy.
+For the whole tour, pick TUTORIAL WORLD in the title's WORLDS list. A signed path
+teaches the basics, up the cable of a giant controller; past it are a console to
+walk into (redstone lessons inside, a cart ride on its disc), a television, a
+memory card full of chests, a lake and four hidden colours to find. It is an
+ordinary world: SAVE WORLD keeps your copy. It is read from the game disc.
 
 Fresh settings also start UI SAFE AREA at 88% for TV overscan; existing saved
 settings keep their stored values. The four steps (100/88/75/63%) are picked so
@@ -390,8 +393,8 @@ input by returning to the title without saving. Sign reading and the sign editor
 modal input frames (so the popup/typing UI and text play back automatically),
 but sign edits stay in RAM and nothing is written to the memory card. When the title song ends naturally, the game checks
 the memory card and picks one demo at random from every valid recorded card
-demo plus the disc's `DEMO1.VXD` through `DEMO8.VXD` files in the root (DEMO5,
-Sky Citadel, was retired in 1.3); CD
+demo plus the disc's `DEMO1.VXD` through `DEMO8.VXD` files in the root (DEMO5
+is a tour of the tutorial world); CD
 demos load behind `Loading world from CD...` and `Do not remove the CD from
 the drive!`.
 
@@ -500,6 +503,8 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**1.5.0-pre1** (not published): the splitscreen release. Two players on one console, each with a profile, pack and settings of their own, in different dimensions if they like; a locator bar, PVP and names over heads. A new tutorial world read from the disc, compasses and lodestones, stick calibration, about 50,000 edits a world instead of 20,000, a faster renderer with a 30 fps limit, world renaming and a world edge. Saves are VOXS v31: 1.4 worlds load, but 1.4 cannot read a world saved by 1.5.
 
 **1.4.0** (2026-12-28): the redstone release, with a tutorial world. New blocks: repeaters (four delays), stone buttons, sticky pistons (a piston and a magma paste) and stone and wooden pressure plates; wood also feels dropped items and arrows. TUTORIAL WORLD, in the title's WORLDS list, is a fenced path with a signed stop for each thing worth knowing, from jumping to minecarts, and can be saved like any world. Fixes for older bugs: circuits in a chunk you walked up to could be dead until something beside them changed; creatures past the loaded ground fell out of the world, sitting dogs included (a pet lost that way comes back up where it sat); a shut door vanished when you stood right against it; a demo recorded with nine or more card blocks could outgrow its file and be lost; an empty bottle could be placed as a white cube. Saves are VOXS v30: worlds in formats v25 to v29 still load, and a 1.3 build refuses a card saved by 1.4. The Sky Citadel slot (DEMO5) stays empty.
 

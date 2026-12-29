@@ -11,6 +11,7 @@ static LAYOUT0: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT0.DAT");
 static LAYOUT1: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT1.DAT");
 static LAYOUT2: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT2.DAT");
 static LAYOUT3: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT3.DAT");
+static LAYOUT4: &[u8] = include_bytes!("../../../assets/layouts/LAYOUT4.DAT");
 
 #[test]
 fn committed_layout0_is_valid_and_matches_the_090_tables() {
@@ -60,6 +61,18 @@ fn committed_layout3_adds_the_redstone_blocks() {
         assert!(!tab_items(LAYOUT2, 0).contains(&k));
         assert!(tab_items(LAYOUT3, 0).contains(&k));
         assert!((0..recipe_count(LAYOUT3)).any(|i| recipe_at(LAYOUT3, i).unwrap().out == k));
+    }
+}
+
+#[test]
+fn committed_layout4_adds_the_compass_and_the_lodestone() {
+    assert!(validate(LAYOUT4));
+    assert_eq!(id(LAYOUT4), Some(4));
+    assert_eq!(recipe_count(LAYOUT4), recipe_count(LAYOUT3) + 2);
+    for (tab, k) in [(1, 131), (0, 132)] {
+        assert!(!tab_items(LAYOUT3, tab).contains(&k));
+        assert!(tab_items(LAYOUT4, tab).contains(&k));
+        assert!((0..recipe_count(LAYOUT4)).any(|i| recipe_at(LAYOUT4, i).unwrap().out == k));
     }
 }
 

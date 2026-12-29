@@ -7,6 +7,8 @@ pub enum LoadError {
     Missing,
     Unreadable,
     NoCard,
+    /// The tutorial world is a file on the game disc.
+    NoDisc,
 }
 
 impl LoadError {
@@ -27,6 +29,7 @@ impl LoadError {
         match self {
             Self::Missing => "NO SAVE ON THIS CARD",
             Self::NoCard => "NO MEMORY CARD IN SLOT 1",
+            Self::NoDisc => "INSERT GAME DISC",
             Self::Unreadable => "SAVE CANNOT BE READ",
         }
     }

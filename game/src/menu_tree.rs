@@ -34,6 +34,8 @@ pub enum Kind {
     Done,
     Resume,
     Controls,
+    /// Measure this pad's sticks (calibrate.rs).
+    Calibrate,
     SaveWorld,
     /// Start recording a demo (or open the stop-recording screen while one is
     /// active; menus.rs swaps the label).
@@ -98,6 +100,23 @@ pub const S_SNEAK_TOGGLE: usize = 15;
 /// LIMIT TO 30 FPS: an even frame rate instead of the fastest one.
 pub const S_FPS30: usize = 16;
 
+/// SPLIT SCREEN (the duo build): the views side by side or one above the other.
+pub const S_SPLIT: usize = 17;
+/// SPLIT UI SIZE (the duo build): this player's HUD and slot screens.
+pub const S_SPLIT_UI: usize = 18;
+
+/// Two players at once have no take to record, and change worlds at the title.
+#[cfg(feature = "duo")]
+const PAUSE: [Row; 7] = [
+    row("BACK TO GAME", Kind::Resume),
+    row("OPTIONS...", Kind::Go(Page::Options)),
+    row("DIFFICULTY", Kind::Difficulty),
+    row("CONTROLS", Kind::Controls),
+    row("SPLIT", Kind::Set(S_SPLIT)),
+    row("SAVE WORLD", Kind::SaveWorld),
+    apart("SAVE AND QUIT TO TITLE", Kind::SaveQuit),
+];
+#[cfg(not(feature = "duo"))]
 const PAUSE: [Row; 8] = [
     row("BACK TO GAME", Kind::Resume),
     row("OPTIONS...", Kind::Go(Page::Options)),
@@ -116,6 +135,19 @@ const OPTIONS: [Row; 6] = [
     row("SAVE SETTINGS", Kind::SaveSettings),
     apart("DONE", Kind::Done),
 ];
+#[cfg(feature = "duo")]
+const VIDEO: [Row; 9] = [
+    row("BRIGHTNESS", Kind::Set(S_BRIGHTNESS)),
+    row("SCREEN X", Kind::Set(S_SCREEN_X)),
+    row("SCREEN Y", Kind::Set(S_SCREEN_Y)),
+    row("UI SAFE AREA", Kind::Set(S_UI_SAFE)),
+    row("SPLIT UI SIZE", Kind::Set(S_SPLIT_UI)),
+    row("VIEW BOBBING", Kind::Set(S_BOBBING)),
+    row("SHOW COORDINATES", Kind::Set(S_COORDS)),
+    row("LIMIT TO 30 FPS", Kind::Set(S_FPS30)),
+    row("DONE", Kind::Done), // nine fill the panel: no gap
+];
+#[cfg(not(feature = "duo"))]
 const VIDEO: [Row; 8] = [
     row("BRIGHTNESS", Kind::Set(S_BRIGHTNESS)),
     row("SCREEN X", Kind::Set(S_SCREEN_X)),
@@ -131,12 +163,13 @@ const SOUND: [Row; 3] = [
     row("SFX VOLUME", Kind::Set(S_SFX)),
     apart("DONE", Kind::Done),
 ];
-const STICKS: [Row; 6] = [
+const STICKS: [Row; 7] = [
     row("LOOK SPEED X", Kind::Set(S_LOOK_SPEED)),
     row("INVERT LOOK Y", Kind::Set(S_INVERT_Y)),
     row("LOOK DEADZONE", Kind::Set(S_LOOK_DEADZONE)),
     row("MOVE DEADZONE", Kind::Set(S_MOVE_DEADZONE)),
     row("LOOK SPEED Y", Kind::Set(S_LOOK_SPEED_Y)),
+    row("CALIBRATE STICKS...", Kind::Calibrate),
     apart("DONE", Kind::Done),
 ];
 const GAMEPLAY: [Row; 6] = [

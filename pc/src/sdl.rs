@@ -298,6 +298,7 @@ pub struct Sdl {
     window_scale: usize,
     pub headless: bool,
     ctrl: *mut SdlGameController,
+    ctrl2: *mut SdlGameController,
 }
 
 unsafe impl Send for Sdl {}
@@ -387,6 +388,7 @@ impl Sdl {
                 window_scale: scale.max(1),
                 headless: headless || window.is_null() || renderer.is_null(),
                 ctrl,
+                ctrl2: std::ptr::null_mut(),
             })
         }
     }
@@ -456,6 +458,7 @@ impl Sdl {
                 window_scale: scale.max(1),
                 headless: hidden,
                 ctrl,
+                ctrl2: std::ptr::null_mut(),
             })
         }
     }
@@ -772,42 +775,56 @@ impl Sdl {
 
     /// Poll the first SDL game controller (hot-plugging one if it appears).
     pub fn poll_pad(&mut self) -> PadRaw {
+        self.poll_pads()[0]
+    }
+
+    /// The first two gamepads, in the order they were found. One that is
+    /// unplugged leaves its place, and the next one plugged in takes it.
+    pub fn poll_pads(&mut self) -> [PadRaw; 2] {
+        let mut ctrls = [self.ctrl, self.ctrl2];
+        let mut out = [PadRaw::default(); 2];
         unsafe {
-            if !self.ctrl.is_null() && SDL_GameControllerGetAttached(self.ctrl) == 0 {
-                SDL_GameControllerClose(self.ctrl);
-                self.ctrl = std::ptr::null_mut();
+            for c in ctrls.iter_mut() {
+                if !c.is_null() && SDL_GameControllerGetAttached(*c) == 0 {
+                    SDL_GameControllerClose(*c);
+                    *c = std::ptr::null_mut();
+                }
             }
-            if self.ctrl.is_null() {
-                let n = SDL_NumJoysticks();
-                for i in 0..n {
-                    if SDL_IsGameController(i) != 0 {
-                        let c = SDL_GameControllerOpen(i);
-                        if !c.is_null() {
-                            self.ctrl = c;
-                            break;
-                        }
+            if ctrls.iter().any(|c| c.is_null()) {
+                for i in 0..SDL_NumJoysticks() {
+                    let Some(free) = ctrls.iter().position(|c| c.is_null()) else { break };
+                    if SDL_IsGameController(i) == 0 {
+                        continue;
+                    }
+                    // Opening one that is open gives the same pointer again.
+                    let c = SDL_GameControllerOpen(i);
+                    if c.is_null() {
+                        continue;
+                    }
+                    if ctrls.contains(&c) {
+                        SDL_GameControllerClose(c);
+                    } else {
+                        ctrls[free] = c;
                     }
                 }
             }
-            if self.ctrl.is_null() {
-                return PadRaw::default();
-            }
-            let mut axes = [0i16; 6];
-            for (i, a) in axes.iter_mut().enumerate() {
-                *a = SDL_GameControllerGetAxis(self.ctrl, i as c_int);
-            }
-            let mut buttons = 0u32;
-            for b in 0..15usize {
-                if SDL_GameControllerGetButton(self.ctrl, b as c_int) != 0 {
-                    buttons |= 1 << b;
+            for (c, pad) in ctrls.iter().zip(out.iter_mut()) {
+                if c.is_null() {
+                    continue;
+                }
+                pad.connected = true;
+                for (i, a) in pad.axes.iter_mut().enumerate() {
+                    *a = SDL_GameControllerGetAxis(*c, i as c_int);
+                }
+                for b in 0..15usize {
+                    if SDL_GameControllerGetButton(*c, b as c_int) != 0 {
+                        pad.buttons |= 1 << b;
+                    }
                 }
             }
-            PadRaw {
-                connected: true,
-                axes,
-                buttons,
-            }
         }
+        [self.ctrl, self.ctrl2] = ctrls;
+        out
     }
 }
 
@@ -817,6 +834,10 @@ impl Drop for Sdl {
             if !self.ctrl.is_null() {
                 SDL_GameControllerClose(self.ctrl);
                 self.ctrl = std::ptr::null_mut();
+            }
+            if !self.ctrl2.is_null() {
+                SDL_GameControllerClose(self.ctrl2);
+                self.ctrl2 = std::ptr::null_mut();
             }
             if !self.texture.is_null() {
                 SDL_DestroyTexture(self.texture);

@@ -305,6 +305,13 @@ pub fn run_cli(args: &[String], prog: &str) {
                 }
             }
             a if a.starts_with("--script=") => cfg.input_script = Some(PathBuf::from(&a[9..])),
+            "--script2" => {
+                i += 1;
+                if i < args.len() {
+                    cfg.input_script2 = Some(PathBuf::from(&args[i]));
+                }
+            }
+            "--from-title" => cfg.from_title = true,
             "--agent-listen" => {
                 i += 1;
                 if i < args.len() {
@@ -366,6 +373,8 @@ pub fn run_cli(args: &[String], prog: &str) {
         cfg.exit_after_frames = false;
         cfg.frames = u32::MAX;
     }
+    cfg.players = if cfg!(feature = "duo") { 2 } else { 1 };
+    cfg.skip_intro |= cfg.from_title;
     voxide_host::init(cfg);
     voxide_game::main();
 }

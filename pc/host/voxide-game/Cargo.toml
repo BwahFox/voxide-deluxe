@@ -37,6 +37,7 @@ psx-fx = { path = "../psx-fx" }
 [features]
 default = []
 receipts = []
+duo = []
 emulator-telemetry = []
 # Replay the demos and print the PS1 demo audit's fingerprints (demo_audit.rs).
 demo-audit = []

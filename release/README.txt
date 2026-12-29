@@ -1,5 +1,5 @@
-VoXide Deluxe (PSX)  -  v1.4.0
-===============================
+VoXide Deluxe (PSX)  -  v1.5.0-pre1
+====================================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
 top of the PSoXide SDK.
@@ -10,7 +10,29 @@ non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
 native PC port ships as a separate Linux x86_64 zip with the map editor and PC
 README.
 
-New in v1.4.0 (the redstone release):
+New in v1.5.0-pre1 (the splitscreen release; a prerelease, so keep copies of
+your saves):
+- SPLITSCREEN on the title: two players, two controllers. Each picks a player
+  profile (up to 8 on a card) and has their own pack, health, place and
+  settings. Views one above the other or side by side, players in different
+  dimensions at once, PVP, names over heads and a locator bar.
+- A new tutorial world, THE BIG CONSOLE, read from the disc, and an attract
+  demo that tours it.
+- Compass (4 iron, 1 redstone) and lodestone (8 stone, 1 iron). A compass on the
+  hotbar marks the world's spawn, or the lodestone it was used on.
+- CALIBRATE STICKS in STICK SETTINGS, for a pad that turns faster one way.
+- About 50,000 edits fit a world, up from 20,000, and towns, forests and caves
+  run faster. LIMIT TO 30 FPS in VIDEO SETTINGS keeps the rate even.
+- Portals are used again instead of a new one being built each trip, the world
+  has an edge at 16,384 blocks, worlds can be renamed (START in WORLDS) and
+  saved to any card, and view bobbing works.
+- Fixed: a slow drift after being hit or blown up, wheat missing beside fences,
+  hard to read text at small UI sizes, and hint lines overlapping on the
+  keyboard.
+- Saves are VOXS v31. Worlds from 1.4 load, but 1.4 cannot read a world once 1.5
+  has saved it.
+
+Includes the v1.4.0 release (the redstone release):
 - Repeaters: L2 cycles four delays. 3 stone and 2 redstone torches.
 - Stone buttons: a second of power. 1 stone.
 - Sticky pistons: bring back the block they touch. A piston and a magma paste.

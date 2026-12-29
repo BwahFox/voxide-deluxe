@@ -904,7 +904,9 @@ Greenvale DEMO7 15,144 -> 13,149), the world snapshot loses a third (DEMO7
 The 1.3 pack replaces the retired Greenvale demo with a new four-block take
 (`THEWORLD`): 48,534 -> 28,788 B, 6 -> 4 blocks. DEMO5 (Sky Citadel) was then
 retired for the 1.3.0 release, so the disc carries seven takes, DEMO1..4 and
-DEMO6..8: **142,676 -> 91,250 B (21 -> 15 blocks)**, 64% of the original.
+DEMO6..8: **142,676 -> 91,250 B (21 -> 15 blocks)**, 64% of the original. 1.5
+puts a tour of the tutorial world in DEMO5 (18,712 -> 11,943 B), for eight
+takes: **161,388 -> 103,193 B (24 -> 17 blocks)**.
 
 A recorded demo on the card uses the same codec, so a card holds noticeably
 more of them: the eight 1.2 CD demos together went from 22 blocks to 16. With

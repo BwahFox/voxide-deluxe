@@ -913,7 +913,28 @@ impl Gpu {
 
     #[inline]
     fn pc_target(&self) -> u8 {
-        if self.draw_offset_y >= 120 { 1 } else { 0 }
+        if self.draw_offset_y >= 240 { 1 } else { 0 }
+    }
+
+    /// Where the view being drawn starts in its frame: nowhere but the corner,
+    /// except for a player's half of a split screen.
+    #[inline]
+    fn pc_view(&self) -> (i16, i16) {
+        (self.draw_offset_x as i16, (self.draw_offset_y - 240 * self.pc_target() as i32) as i16)
+    }
+
+    /// Everything is recorded relative to its view; place it in the frame.
+    fn pc_place(&self, v: &mut [crate::pc::PcVertex], state: &mut crate::pc::PcState) {
+        let (x, y) = self.pc_view();
+        if (x, y) == (0, 0) {
+            return;
+        }
+        for v in v {
+            v.x += x as f32;
+            v.y += y as f32;
+        }
+        let [l, t, r, b] = state.clip;
+        state.clip = [l + x, t + y, r + x, b + y];
     }
 
     #[inline]
@@ -972,7 +993,8 @@ impl Gpu {
         }
     }
 
-    fn pc_push_tri(&mut self, v: [crate::pc::PcVertex; 3], state: crate::pc::PcState) {
+    fn pc_push_tri(&mut self, mut v: [crate::pc::PcVertex; 3], mut state: crate::pc::PcState) {
+        self.pc_place(&mut v, &mut state);
         let draw = crate::pc::PcDraw {
             verts: [v[0], v[1], v[2], v[2]],
             count: 3,
@@ -981,7 +1003,8 @@ impl Gpu {
         self.pc_draws.push(draw);
     }
 
-    fn pc_push_quad(&mut self, v: [crate::pc::PcVertex; 4], state: crate::pc::PcState) {
+    fn pc_push_quad(&mut self, mut v: [crate::pc::PcVertex; 4], mut state: crate::pc::PcState) {
+        self.pc_place(&mut v, &mut state);
         let draw = crate::pc::PcDraw {
             verts: v,
             count: 4,

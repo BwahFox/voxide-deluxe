@@ -31,6 +31,11 @@ fn buffers() -> &'static mut DoubleBuffer {
     unsafe { &mut *core::ptr::addr_of_mut!(BUFFERS) }
 }
 
+/// First row of the buffer being drawn.
+pub fn draw_row() -> i16 {
+    buffers().draw_origin().1 as i16
+}
+
 impl Screen {
     /// Take over presentation. Call after `install_vblank_counter`, with the GPU idle. The game
     /// presents at the display rate when it can (the 30 fps cap would halve it at short draw
@@ -61,11 +66,12 @@ impl Screen {
     ///
     /// # Safety
     ///
-    /// As `Presenter::submit` with `Part::Final`.
+    /// As `Presenter::submit`, with `Part::Final` for the frame's last chain.
     #[inline(never)]
-    pub unsafe fn submit_chain(&mut self, head: *const u32) {
+    pub unsafe fn submit_chain(&mut self, head: *const u32, last: bool) {
+        let part = if last { Part::Final } else { Part::More };
         // SAFETY: forwarded contract.
-        unsafe { presenter().submit(buffers(), head, Part::Final) };
+        unsafe { presenter().submit(buffers(), head, part) };
     }
 
     /// Wait until no chain is in flight and point the draw area at the draw side: before a

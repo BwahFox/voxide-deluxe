@@ -158,6 +158,12 @@ pub struct Config {
     pub fullscreen: bool,
     pub skip_intro: bool,
     pub input_script: Option<PathBuf>,
+    /// The same for player 2.
+    pub input_script2: Option<PathBuf>,
+    /// 2 in the splitscreen program: there is a pad in port 2.
+    pub players: u8,
+    /// Started by the other program.
+    pub from_title: bool,
     /// Host startup shortcut: start a new world immediately
     /// (seed, flat, sky, V2 generator).
     pub new_world: Option<(i32, bool, bool, bool)>,
@@ -193,6 +199,9 @@ impl Default for Config {
             fullscreen: false,
             skip_intro: false,
             input_script: None,
+            input_script2: None,
+            players: 1,
+            from_title: false,
             new_world: None,
             load_slot: None,
             demo_cd: None,
@@ -605,6 +614,7 @@ fn build_disc(assets: Option<&Path>) -> Disc {
             &format!("layouts/LAYOUT{}.DAT", n),
         );
     }
+    add_asset(&mut disc, "TUTORIAL.VXS", "worlds/TUTORIAL.VXS");
     for n in 1..=8 {
         add_asset(
             &mut disc,
@@ -782,9 +792,12 @@ struct Host {
     agent_mouse_clicks_right: u32,
     agent_mouse_wheel: i32,
     tape: Vec<TapePoint>,
+    tape2: Vec<TapePoint>,
     mouse_tape: Vec<MousePoint>,
-    gamepad: PadRaw,
+    gamepads: [PadRaw; 2],
     pad: PadInput,
+    /// What is in port 2, for two players.
+    pad2: PadInput,
     present_count: u32,
     shot_written: bool,
     disc: Disc,
@@ -897,6 +910,7 @@ pub fn init(mut cfg: Config) {
     let assets = cfg.assets_dir.clone().or_else(find_assets_dir);
     let disc = build_disc(assets.as_deref());
     let card = CardState::open(cfg.card_path.clone());
+    let tape2 = cfg.input_script2.as_ref().map(|p| parse_tape(p).0).unwrap_or_default();
     let (tape, mouse_tape) = cfg
         .input_script
         .as_deref()
@@ -1052,8 +1066,10 @@ pub fn init(mut cfg: Config) {
         agent_mouse_clicks_right: 0,
         agent_mouse_wheel: 0,
         tape,
+        tape2,
         mouse_tape,
-        gamepad: PadRaw::default(),
+        gamepads: [PadRaw::default(); 2],
+        pad2: PadInput::default(),
         pad: PadInput::default(),
         present_count: 0,
         shot_written: false,
@@ -1748,11 +1764,9 @@ fn pump_events() {
         events = sdl.poll_events();
         win_size = sdl.window_size();
     }
-    let mut gamepad = PadRaw::default();
     if let Some(sdl) = h.sdl.as_mut() {
-        gamepad = sdl.poll_pad();
+        h.gamepads = sdl.poll_pads();
     }
-    h.gamepad = gamepad;
     for ev in &events {
         match ev {
             Event::Quit => cleanup_and_exit(0),
@@ -2110,11 +2124,68 @@ fn mouse_look_stick(dx: f64, dy: f64, gain: f64) -> (i32, i32) {
     ((128 + ox).clamp(0, 255), (128 + oy).clamp(0, 255))
 }
 
+/// A gamepad as the DualShock the game reads, and whether its right stick is
+/// pushed. None without a gamepad.
+fn gamepad_input(gamepad: &PadRaw) -> Option<(PadInput, bool)> {
+    if !gamepad.connected {
+        return None;
+    }
+    const MAP: [(usize, u16); 14] = [
+        (sdl::PAD_BUTTON_A, BUTTON_CROSS),
+        (sdl::PAD_BUTTON_B, BUTTON_CIRCLE),
+        (sdl::PAD_BUTTON_X, BUTTON_SQUARE),
+        (sdl::PAD_BUTTON_Y, BUTTON_TRIANGLE),
+        (sdl::PAD_BUTTON_BACK, BUTTON_SELECT),
+        (sdl::PAD_BUTTON_START, BUTTON_START),
+        (sdl::PAD_BUTTON_LEFTSTICK, BUTTON_L3),
+        (sdl::PAD_BUTTON_RIGHTSTICK, BUTTON_R3),
+        (sdl::PAD_BUTTON_LEFTSHOULDER, BUTTON_L1),
+        (sdl::PAD_BUTTON_RIGHTSHOULDER, BUTTON_R1),
+        (sdl::PAD_BUTTON_DPAD_UP, BUTTON_UP),
+        (sdl::PAD_BUTTON_DPAD_DOWN, BUTTON_DOWN),
+        (sdl::PAD_BUTTON_DPAD_LEFT, BUTTON_LEFT),
+        (sdl::PAD_BUTTON_DPAD_RIGHT, BUTTON_RIGHT),
+    ];
+    let mut buttons = 0;
+    for (from, to) in MAP {
+        if gamepad.button(from) {
+            buttons |= to;
+        }
+    }
+    if gamepad.axes[sdl::PAD_AXIS_TRIGGERLEFT] > 8000 {
+        buttons |= BUTTON_L2;
+    }
+    if gamepad.axes[sdl::PAD_AXIS_TRIGGERRIGHT] > 8000 {
+        buttons |= BUTTON_R2;
+    }
+    let ax = |i: usize| -> i32 {
+        let n = gamepad.axes[i] as i32;
+        if n.abs() < 6000 { 128 } else { (128 + (n * 127 / 32767)).clamp(0, 255) }
+    };
+    let pushed = |v: i32| (v - 128).abs() > 16;
+    let still = |v: i32| if pushed(v) { v as u8 } else { 128 };
+    let (rx, ry) = (ax(sdl::PAD_AXIS_RIGHTX), ax(sdl::PAD_AXIS_RIGHTY));
+    let pad = PadInput {
+        buttons,
+        lx: still(ax(sdl::PAD_AXIS_LEFTX)),
+        ly: still(ax(sdl::PAD_AXIS_LEFTY)),
+        rx: rx as u8,
+        ry: ry as u8,
+    };
+    Some((pad, pushed(rx) || pushed(ry)))
+}
+
 /// Build one pad snapshot from keyboard, mouse, gamepad and the optional tape.
 fn build_pad() {
     let h = host();
     let keys = h.keys;
-    let gamepad = h.gamepad;
+    // Two players: the keyboard and mouse are player 1's, and so is a gamepad if
+    // there is another one for player 2.
+    let split = h.cfg.players == 2;
+    let (gamepad, second) = match h.gamepads {
+        [a, b] if split && !b.connected => (PadRaw::default(), a),
+        [a, b] => (a, b),
+    };
     let bindings = h.cfg.bindings;
     let text_mode = h.text_mode;
     let key = |sc: i32| -> bool {
@@ -2194,77 +2265,17 @@ fn build_pad() {
         buttons |= BUTTON_L2;
     }
 
-    // Gamepad mapping.
-    if gamepad.connected {
-        if gamepad.button(sdl::PAD_BUTTON_A) {
-            buttons |= BUTTON_CROSS;
+    if let Some((p, look)) = gamepad_input(&gamepad) {
+        buttons |= p.buttons;
+        if p.lx != 128 {
+            lx = p.lx as i32;
         }
-        if gamepad.button(sdl::PAD_BUTTON_B) {
-            buttons |= BUTTON_CIRCLE;
+        if p.ly != 128 {
+            ly = p.ly as i32;
         }
-        if gamepad.button(sdl::PAD_BUTTON_X) {
-            buttons |= BUTTON_SQUARE;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_Y) {
-            buttons |= BUTTON_TRIANGLE;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_BACK) {
-            buttons |= BUTTON_SELECT;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_START) {
-            buttons |= BUTTON_START;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_LEFTSTICK) {
-            buttons |= BUTTON_L3;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_RIGHTSTICK) {
-            buttons |= BUTTON_R3;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_LEFTSHOULDER) {
-            buttons |= BUTTON_L1;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_RIGHTSHOULDER) {
-            buttons |= BUTTON_R1;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_DPAD_UP) {
-            buttons |= BUTTON_UP;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_DPAD_DOWN) {
-            buttons |= BUTTON_DOWN;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_DPAD_LEFT) {
-            buttons |= BUTTON_LEFT;
-        }
-        if gamepad.button(sdl::PAD_BUTTON_DPAD_RIGHT) {
-            buttons |= BUTTON_RIGHT;
-        }
-        if gamepad.axes[sdl::PAD_AXIS_TRIGGERLEFT] > 8000 {
-            buttons |= BUTTON_L2;
-        }
-        if gamepad.axes[sdl::PAD_AXIS_TRIGGERRIGHT] > 8000 {
-            buttons |= BUTTON_R2;
-        }
-        let ax = |v: i16| -> i32 {
-            let n = v as i32;
-            if n.abs() < 6000 {
-                128
-            } else {
-                (128 + (n * 127 / 32767)).clamp(0, 255)
-            }
-        };
-        let glx = ax(gamepad.axes[sdl::PAD_AXIS_LEFTX]);
-        let gly = ax(gamepad.axes[sdl::PAD_AXIS_LEFTY]);
-        let grx = ax(gamepad.axes[sdl::PAD_AXIS_RIGHTX]);
-        let gry = ax(gamepad.axes[sdl::PAD_AXIS_RIGHTY]);
-        if (glx - 128).abs() > 16 {
-            lx = glx;
-        }
-        if (gly - 128).abs() > 16 {
-            ly = gly;
-        }
-        if (grx - 128).abs() > 16 || (gry - 128).abs() > 16 {
-            rx = grx;
-            ry = gry;
+        if look {
+            rx = p.rx as i32;
+            ry = p.ry as i32;
             gamepad_look = true;
         }
     }
@@ -2310,31 +2321,14 @@ fn build_pad() {
         rx: rx as u8,
         ry: ry as u8,
     };
-    // Scripted tape overrides keyboard for deterministic replay experiments.
-    if !h.tape.is_empty() {
-        let secs = h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed;
-        let frame = secs.max(0.0) as u32;
-        let mut active: Option<&TapePoint> = None;
-        for p in &h.tape {
-            if p.frame <= frame {
-                active = Some(p);
-            } else {
-                break;
-            }
-        }
-        if let Some(p) = active {
-            pad.buttons = p.buttons;
-            if let Some(s) = p.sticks {
-                pad.lx = s[0];
-                pad.ly = s[1];
-                pad.rx = s[2];
-                pad.ry = s[3];
-            } else {
-                pad.lx = 128;
-                pad.ly = 128;
-                pad.rx = 128;
-                pad.ry = 128;
-            }
+    let mut pad2 = gamepad_input(&second).map_or(PadInput::default(), |(p, _)| p);
+    // Scripted tapes override the devices for deterministic replay experiments.
+    let secs = h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed;
+    let frame = secs.max(0.0) as u32;
+    for (tape, pad) in [(&h.tape, &mut pad), (&h.tape2, &mut pad2)] {
+        if let Some(p) = tape.iter().take_while(|p| p.frame <= frame).last() {
+            let [lx, ly, rx, ry] = p.sticks.unwrap_or([128; 4]);
+            *pad = PadInput { buttons: p.buttons, lx, ly, rx, ry };
         }
     }
     if h.agent_pad_frames > 0 {
@@ -2348,12 +2342,70 @@ fn build_pad() {
     }
     if h.pc_menu.open {
         pad = PadInput::default();
+        pad2 = PadInput::default();
     }
     h.pad = pad;
+    h.pad2 = pad2;
 }
 
 pub fn pad_input() -> PadInput {
     host().pad
+}
+
+/// What is in port 2; None if this game has one player.
+pub fn pad2_input() -> Option<PadInput> {
+    (host().cfg.players == 2).then(|| host().pad2)
+}
+
+/// Started by the other program (see `change_program`), not by the player.
+pub fn from_title() -> bool {
+    host().cfg.from_title
+}
+
+/// Run the other game program, `voxide-pc` or `voxide-pc-split` beside it, in
+/// place of this one. Returns if it is not there.
+pub fn change_program() {
+    let Ok(me) = std::env::current_exe() else { return };
+    let name = me.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let other = match name.strip_suffix("-split") {
+        Some(one) => one.to_string(),
+        None => format!("{name}-split"),
+    };
+    let other = me.with_file_name(other).with_extension(me.extension().unwrap_or_default());
+    if !other.is_file() {
+        return;
+    }
+    // The same options, less what starts a world by itself.
+    let mut args = Vec::new();
+    let mut given = std::env::args().skip(1);
+    while let Some(a) = given.next() {
+        match a.as_str() {
+            "--load-slot" | "--demo" | "--seed" => drop(given.next()),
+            "--new-world" | "--flat" | "--sky" | "--alpha" | "--classic" | "--from-title" => {}
+            _ if ["--load-slot=", "--demo=", "--seed="].iter().any(|p| a.starts_with(p)) => {}
+            _ => args.push(a),
+        }
+    }
+    args.push("--from-title".into());
+    let h = host();
+    h.card.save();
+    // The window and the pads belong to one program at a time.
+    h.pc_gl = None;
+    h.mixer = None;
+    h.sdl = None;
+    if !h.audio_dir.as_os_str().is_empty() {
+        let _ = fs::remove_dir_all(&h.audio_dir);
+    }
+    let mut run = std::process::Command::new(&other);
+    run.args(args);
+    #[cfg(unix)]
+    {
+        let e = std::os::unix::process::CommandExt::exec(&mut run);
+        eprintln!("{}: {e}", other.display());
+        std::process::exit(1);
+    }
+    #[cfg(not(unix))]
+    std::process::exit(run.status().ok().and_then(|s| s.code()).unwrap_or(1));
 }
 
 pub fn present_frame(rgba: &[u8], w: usize, h: usize) {

@@ -254,6 +254,11 @@ pub fn sapper_hiss() {
     play(S_HISS, 0x2C00, 100);
 }
 
+/// A mob without a voice of its own was hurt: a low grunt.
+pub fn mob_hurt(d: i32) {
+    play(S_HURT, vol_at(0x2800, d), 78);
+}
+
 // ---- Interaction sounds. ----
 
 /// A door swings open or shut (Java pitches the shut sound a little lower).

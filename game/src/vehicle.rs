@@ -9,7 +9,7 @@ use crate::bstate;
 const MAX_VEH: usize = 6;
 pub const KIND_BOAT: u8 = 0;
 pub const KIND_CART: u8 = 1;
-const REC_BYTES: usize = 16;
+pub const REC_BYTES: usize = 16;
 
 static mut USED: [bool; MAX_VEH] = [false; MAX_VEH];
 static mut KIND: [u8; MAX_VEH] = [0; MAX_VEH];
@@ -21,6 +21,17 @@ static mut YAW: [u16; MAX_VEH] = [0; MAX_VEH];
 static mut VX: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut VZ: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut RIDING: i8 = -1;
+/// What the other seat rides (the duo build), kept by `set_riding_other`.
+static mut RIDING_OTHER: i8 = -1;
+
+fn riding_other() -> i32 {
+    if crate::duo::ON { unsafe { RIDING_OTHER as i32 } } else { -1 }
+}
+
+#[cfg(feature = "duo")]
+pub fn set_riding_other(i: i32) {
+    unsafe { RIDING_OTHER = i as i8 };
+}
 static mut WAKE_T: u16 = 0;
 static mut TURN_TARGET: [u16; MAX_VEH] = [0; MAX_VEH];
 static mut TURNING: [bool; MAX_VEH] = [false; MAX_VEH];
@@ -149,7 +160,7 @@ fn cell_of(i: usize) -> (i32, i32, i32) {
 pub fn at_cell(dim: u8, bx: i32, by: i32, bz: i32) -> Option<usize> {
     let mut i = 0;
     while i < MAX_VEH {
-        if unsafe { USED[i] && DIM[i] == dim } {
+        if unsafe { USED[i] && (crate::duo::ON || DIM[i] == dim) } {
             let (vx, vy, vz) = cell_of(i);
             if vx == bx && vy == by && vz == bz {
                 return Some(i);
@@ -223,7 +234,7 @@ pub fn near_pick(pick: &Pick, dim: u8) -> Option<usize> {
 }
 
 pub fn mount(i: usize, player: &mut Player) {
-    if i >= MAX_VEH || !unsafe { USED[i] } {
+    if i >= MAX_VEH || !unsafe { USED[i] } || (crate::duo::ON && riding_other() == i as i32) {
         return;
     }
     unsafe {
@@ -238,6 +249,19 @@ pub fn mount(i: usize, player: &mut Player) {
         player.vy = 0;
         player.on_ground = true;
         player.fall_peak = player.y;
+    }
+}
+
+/// The rider met the world's border at (x, z): the vehicle stops there with him.
+pub fn halt(x: i32, z: i32) {
+    unsafe {
+        if RIDING >= 0 {
+            let i = RIDING as usize;
+            X[i] = x;
+            Z[i] = z;
+            VX[i] = 0;
+            VZ[i] = 0;
+        }
     }
 }
 
@@ -306,11 +330,18 @@ pub fn tick(player: &mut Player, forward: i32, strafe: i32) {
     let dim = world::dimension();
     let mut i = 0;
     while i < MAX_VEH {
+        // Each player steps what he rides; the rest is the first pass's.
+        if crate::duo::ON
+            && (riding_other() == i as i32 || (riding() != i as i32 && !crate::duo::first_pass()))
+        {
+            i += 1;
+            continue;
+        }
         // A vehicle stands still while its chunk is not loaded: the empty chunk
         // reads as air, and a boat would sink through it.
         if unsafe {
             USED[i]
-                && DIM[i] == dim
+                && (crate::duo::ON || DIM[i] == dim)
                 && world::column_loaded(world_to_block_x(X[i]), world_to_block_z(Z[i]))
         } {
             let kind = unsafe { KIND[i] };
@@ -811,7 +842,7 @@ pub fn save(out: &mut [u8]) -> usize {
                 let yaw = YAW[i].to_le_bytes();
                 out[at + 2] = yaw[0];
                 out[at + 3] = yaw[1];
-                let xb = X[i].to_le_bytes();
+                let xb = (X[i] - world::off(DIM[i]) * BLOCK).to_le_bytes();
                 let yb = Y[i].to_le_bytes();
                 let zb = Z[i].to_le_bytes();
                 out[at + 4..at + 8].copy_from_slice(&xb);
@@ -855,7 +886,7 @@ pub fn load(src: &[u8]) {
                     DIM[i] = dim;
                     KIND[i] = kind;
                     YAW[i] = yaw & 0x0FFF;
-                    X[i] = x;
+                    X[i] = x + world::off(dim) * BLOCK;
                     Y[i] = y;
                     Z[i] = z;
                     VX[i] = 0;
@@ -912,4 +943,10 @@ pub fn render(cam: &Camera, count: &mut usize) {
         }
         i += 1;
     }
+}
+
+/// This seat's half of the screens' state (see duo.rs).
+#[cfg(feature = "duo")]
+pub fn seat_statics() {
+    crate::seat_swap!(RIDING, WAKE_T);
 }

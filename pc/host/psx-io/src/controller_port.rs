@@ -272,9 +272,10 @@ struct Sio {
     kind: Kind,
     // pad
     pad_cmd: u8,
-    pad_id: u8,
-    analog_requested: bool,
-    locked: bool,
+    /// By port.
+    pad_id: [u8; 2],
+    analog_requested: [bool; 2],
+    locked: [bool; 2],
     // card
     card_cmd: u8,
     card_msb: u8,
@@ -299,9 +300,9 @@ impl Sio {
             index: 0,
             kind: Kind::Pad,
             pad_cmd: 0,
-            pad_id: 0x41,
-            analog_requested: false,
-            locked: false,
+            pad_id: [0x41; 2],
+            analog_requested: [false; 2],
+            locked: [false; 2],
             card_cmd: 0,
             card_msb: 0,
             card_lsb: 0,
@@ -347,27 +348,29 @@ impl Sio {
         self.irq = false;
     }
 
+    /// Two pads if two play; one memory card.
     fn present(&self) -> bool {
-        !self.port2
+        !self.port2 || self.kind == Kind::Pad && voxide_host::pad2_input().is_some()
     }
 
     fn pad_reply(&mut self, index: usize, byte: u8) -> u8 {
         if !self.present() {
             return 0xff;
         }
+        let port = self.port2 as usize;
         if index == 0 {
             return 0xff;
         }
         if index == 1 {
             self.pad_cmd = byte;
-            return self.pad_id;
+            return self.pad_id[port];
         }
         if index == 2 {
             return 0x5a;
         }
         if self.pad_cmd == 0x42 && index >= 3 && index <= 8 {
             if index == 3 || index == 4 {
-                let p = voxide_host::pad_input();
+                let p = if self.port2 { voxide_host::pad2_input().unwrap_or_default() } else { voxide_host::pad_input() };
                 let bits = p.buttons;
                 return if index == 3 {
                     !(bits as u8)
@@ -375,23 +378,23 @@ impl Sio {
                     !((bits >> 8) as u8)
                 };
             }
-            let p = voxide_host::pad_input();
+            let p = if self.port2 { voxide_host::pad2_input().unwrap_or_default() } else { voxide_host::pad_input() };
             let axes = [p.rx, p.ry, p.lx, p.ly];
             return axes[index - 5];
         }
         // DualShock configuration commands (0x43/0x44/0x4d)
         if index == 3 {
             match (self.pad_cmd, byte) {
-                (0x43, 1) => self.pad_id = 0xf3,
-                (0x43, 0) if self.pad_id == 0xf3 => {
-                    self.pad_id = if self.analog_requested { 0x73 } else { 0x41 };
+                (0x43, 1) => self.pad_id[port] = 0xf3,
+                (0x43, 0) if self.pad_id[port] == 0xf3 => {
+                    self.pad_id[port] = if self.analog_requested[port] { 0x73 } else { 0x41 };
                 }
-                (0x44, 1) => self.analog_requested = true,
-                (0x44, 0) => self.analog_requested = false,
+                (0x44, 1) => self.analog_requested[port] = true,
+                (0x44, 0) => self.analog_requested[port] = false,
                 _ => {}
             }
         } else if index == 4 && self.pad_cmd == 0x44 && byte == 3 {
-            self.locked = true;
+            self.locked[port] = true;
         }
         0x00
     }

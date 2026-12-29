@@ -111,3 +111,14 @@ pub fn pgxp_record_tri(
     }
     voxide_pgxp::record_tri(out);
 }
+
+/// Started by the other game program rather than by the player.
+pub fn from_title() -> bool {
+    voxide_host::from_title()
+}
+
+/// Start the other game program (one player / splitscreen). Returns only if
+/// there is none.
+pub fn change_program() {
+    voxide_host::change_program();
+}

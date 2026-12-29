@@ -134,27 +134,92 @@ fn draw_hand_at(x: i16, y: i16) {
     draw_stack(x + 1, y + 1, st, crate::mode::creative());
 }
 
-/// The one-line prompt at the bottom of a slot screen. Each key gets the same
-/// tinted badge the crafting page uses, so a button reads the same everywhere.
+/// Dim, the panel and the title. A wide view (duo.rs) has no line to spare
+/// above the slots: there the title goes at their left (`side`).
+#[inline(never)]
+#[optimize(size)]
+pub fn window(font: &FontAtlas, title: &str) {
+    dim_screen();
+    if crate::duo::wide() {
+        panel(8, 62, 304, 116);
+        return;
+    }
+    if crate::duo::tall() {
+        panel(71, 3, 178, 230);
+    } else {
+        panel(8, 3, 304, 207);
+    }
+    draw_centered(font, 8, title, MC_INK);
+}
+
+/// Text in the column left of a wide view's slots, eight letters to a line.
+#[inline(never)]
+#[optimize(size)]
+fn side(font: &FontAtlas, mut y: i16, s: &str) {
+    let mut rest = s;
+    while !rest.is_empty() {
+        let mut n = rest.len();
+        if n > 8 {
+            n = rest.get(..9).and_then(|s| s.rfind(' ')).unwrap_or(8);
+        }
+        ui_text(font, 12, y, rest.get(..n).unwrap_or(""), MC_INK);
+        rest = rest.get(n..).unwrap_or("").trim_start();
+        y += 10;
+    }
+}
+
+type Hint = (&'static str, (u8, u8, u8), &'static str);
+
+/// A slot screen's button hints: a line below the slots, a column beside them
+/// in a wide view, a few short lines in a narrow one.
+#[inline(never)]
+#[optimize(size)]
+pub fn prompts(font: &FontAtlas, y: i16, hints: &[Hint]) {
+    let (mut x, mut y) = if crate::duo::wide() {
+        (244, 68)
+    } else if crate::duo::tall() {
+        (78, y + 6)
+    } else {
+        (16, y)
+    };
+    let mut i = 0;
+    while i < hints.len() {
+        let (key, tint, action) = hints[i];
+        let w = (key.len() + action.len()) as i16 * 8 + 10;
+        if crate::duo::tall() && x > 78 && x + w > 246 {
+            x = 78;
+            y += 13;
+        }
+        let nx = hint_item(font, x, y, key, tint, action);
+        if crate::duo::wide() {
+            y += 15;
+        } else {
+            x = nx;
+        }
+        i += 1;
+    }
+}
+
+/// The prompt at the bottom of a slot screen. Each key gets the same tinted
+/// badge the crafting page uses, so a button reads the same everywhere.
 #[inline(never)]
 #[optimize(size)]
 fn slot_prompt(font: &FontAtlas) {
     let empty = unsafe { CARRY.is_empty() };
-    let (take, half) = if empty {
-        ("TAKE", "HALF")
+    let (take, half, back) = if empty {
+        ("TAKE", "HALF", "BACK")
     } else {
-        ("PLACE", "ONE")
+        ("PLACE", "ONE", "DROP")
     };
-    let x = hint_item(font, 16, 194, "X", PS_CROSS, take);
-    let x = hint_item(font, x, 194, "[]", PS_SQUARE, half);
-    let x = hint_item(font, x, 194, "/\\", PS_TRIANGLE, "QUICK");
-    let _ = hint_item(
+    prompts(
         font,
-        x,
         194,
-        "O",
-        PS_CIRCLE,
-        if empty { "BACK" } else { "DROP" },
+        &[
+            ("X", PS_CROSS, take),
+            ("[]", PS_SQUARE, half),
+            ("/\\", PS_TRIANGLE, "QUICK"),
+            ("O", PS_CIRCLE, back),
+        ],
     );
 }
 
@@ -162,9 +227,15 @@ fn slot_prompt(font: &FontAtlas) {
 #[optimize(size)]
 fn catalogue_prompt(font: &FontAtlas) {
     let empty = unsafe { CARRY.is_empty() };
-    let x = hint_item(font, 16, 194, "X", PS_CROSS, "TAKE");
-    let x = hint_item(font, x, 194, "/\\", PS_TRIANGLE, "ADD");
-    let _ = hint_item(font, x, 194, "O", PS_CIRCLE, if empty { "BACK" } else { "DROP" });
+    prompts(
+        font,
+        194,
+        &[
+            ("X", PS_CROSS, "TAKE"),
+            ("/\\", PS_TRIANGLE, "ADD"),
+            ("O", PS_CIRCLE, if empty { "BACK" } else { "DROP" }),
+        ],
+    );
 }
 
 // -- carry helpers ------------------------------------------------------------------
@@ -1378,6 +1449,12 @@ pub fn furnace_input(idx: usize, pad: ButtonState, previous: ButtonState) {
 #[optimize(size)]
 fn draw_slot_at(font: &FontAtlas, x: i16, y: i16, src: Option<Src>, creative: bool) {
     slot(x, y);
+    draw_slot_item(font, x, y, src, creative);
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn draw_slot_item(font: &FontAtlas, x: i16, y: i16, src: Option<Src>, creative: bool) {
     let Some(s) = src else { return };
     match s {
         Src::Result => {
@@ -1464,27 +1541,48 @@ fn cursor_item_name(page: u8) -> &'static str {
 pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
     let creative = crate::mode::creative();
     let page = unsafe { PAGE };
-    dim_screen();
-    panel(8, 3, 304, 207);
-    draw_centered(font, 8, "INVENTORY", MC_INK);
+    let wide = crate::duo::wide();
+    window(font, "INVENTORY");
+    // Where the slots, and the rest of the player page, start.
+    let grid_y = if !wide {
+        GRID_Y
+    } else if page == 1 {
+        66
+    } else {
+        84
+    };
+    let below = if wide { 12 } else { 0 };
     // page tabs hint
     let mut pb = [0u8; 5];
     let mut pc = [0u8; 5];
     let p1 = number(page as u16 + 1, &mut pb);
     let p2 = number(page_count() as u16, &mut pc);
-    let px = 262;
-    ui_text(font, px, 8, p1, MC_INK);
-    ui_text(font, px + p1.len() as i16 * 8, 8, "/", MC_INK);
-    ui_text(font, px + p1.len() as i16 * 8 + 8, 8, p2, MC_INK);
+    let (px, py) = if wide {
+        (12, 165)
+    } else if crate::duo::tall() {
+        (215, 8)
+    } else {
+        (262, 8)
+    };
+    ui_text(font, px, py, p1, MC_INK);
+    ui_text(font, px + p1.len() as i16 * 8, py, "/", MC_INK);
+    ui_text(font, px + p1.len() as i16 * 8 + 8, py, p2, MC_INK);
+    let heading = |s: &str| {
+        if wide {
+            side(font, 68, s);
+        } else {
+            ui_text(font, GRID_X, 40, s, MC_INK);
+        }
+    };
     if page == 0 {
-        ui_text(font, GRID_X, 40, "STORAGE", MC_INK);
+        heading("STORAGE");
         let mut cy = 0;
         while cy < 4 {
             let mut cx = 0;
             while cx < COLS {
                 let src = storage_loc(cx, cy);
                 let x = GRID_X + cx as i16 * SLOT;
-                let y = GRID_Y + cy as i16 * SLOT;
+                let y = grid_y + cy as i16 * SLOT;
                 draw_slot_at(font, x, y, src, creative);
                 if cy == HOT_ROW && cx == unsafe { STOCK.selected } as usize {
                     frame(x, y, (0xB0, 0xB0, 0xB8));
@@ -1498,7 +1596,7 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
         }
         slot_prompt(font);
     } else if page == 1 {
-        ui_text(font, GRID_X, 40, "PLAYER", MC_INK);
+        heading("PLAYER");
         // armor + offhand + grid + output
         let mut cy = 0;
         while cy < 2 {
@@ -1506,7 +1604,7 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
             while cx < COLS {
                 let src = player_loc(cx, cy);
                 let x = GRID_X + cx as i16 * SLOT;
-                let y = GRID_Y + cy as i16 * SLOT;
+                let y = grid_y + cy as i16 * SLOT;
                 if let Some(Src::Armor(i)) = src {
                     slot(x, y);
                     let st = unsafe { STOCK.armor[i] };
@@ -1548,36 +1646,42 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
             cy += 1;
         }
         // figure below the armor row
-        mc_slot(GRID_X, 94, 54, 68);
-        equip::draw_figure(GRID_X + 11, 98, _player);
-        ui_text(font, GRID_X + 65, 104, "ARMOR", MC_INK);
+        mc_slot(GRID_X, 94 + below, 54, 68);
+        equip::draw_figure(GRID_X + 11, 98 + below, _player);
+        ui_text(font, GRID_X + 65, 104 + below, "ARMOR", MC_INK);
         let mut nb = [0u8; 5];
         let (pts, _) = armor_points(_player);
-        ui_text(font, GRID_X + 65, 116, "DEF", LABEL);
-        ui_text(font, GRID_X + 65 + 28, 116, number(pts as u16, &mut nb), LABEL);
-        ui_text(font, GRID_X + 65, 128, "2X2 CRAFT", LABEL);
+        ui_text(font, GRID_X + 65, 116 + below, "DEF", LABEL);
+        ui_text(font, GRID_X + 65 + 28, 116 + below, number(pts as u16, &mut nb), LABEL);
+        ui_text(font, GRID_X + 65, 128 + below, "2X2 CRAFT", LABEL);
         slot_prompt(font);
     } else {
         let tab = page as usize - 2;
-        ui_text(font, GRID_X, 40, crate::layout::tab_name(tab), MC_INK);
+        heading(crate::layout::tab_name(tab));
         let table = crate::layout::tab_table(tab);
         let np = if table.is_empty() { 1 } else { (table.len() + 35) / 36 };
         let mut pb2 = [0u8; 5];
         let mut pc2 = [0u8; 5];
         let p1 = number(unsafe { CAT_PAGE as u16 + 1 }, &mut pb2);
         let p2 = number(np as u16, &mut pc2);
-        let px = 220;
-        ui_text(font, px, 40, "PAGE", MC_INK);
-        ui_text(font, px + 40, 40, p1, MC_INK);
-        ui_text(font, px + 40 + p1.len() as i16 * 8, 40, "/", MC_INK);
-        ui_text(font, px + 48 + p1.len() as i16 * 8, 40, p2, MC_INK);
+        let (px, py) = if wide {
+            (12 - 40, 90)
+        } else if crate::duo::tall() {
+            (241 - 40 - 8 - (p1.len() + p2.len()) as i16 * 8, 40)
+        } else {
+            ui_text(font, 220, 40, "PAGE", MC_INK);
+            (220, 40)
+        };
+        ui_text(font, px + 40, py, p1, MC_INK);
+        ui_text(font, px + 40 + p1.len() as i16 * 8, py, "/", MC_INK);
+        ui_text(font, px + 48 + p1.len() as i16 * 8, py, p2, MC_INK);
         let mut cy = 0;
         while cy < 4 {
             let mut cx = 0;
             while cx < COLS {
                 let src = catalogue_loc(cx, cy);
                 let x = GRID_X + cx as i16 * SLOT;
-                let y = GRID_Y + cy as i16 * SLOT;
+                let y = grid_y + cy as i16 * SLOT;
                 draw_slot_at(font, x, y, src, creative);
                 if src.is_some() && cx == unsafe { CUR_X } && cy == unsafe { CUR_Y } {
                     draw_cursor_at(x, y);
@@ -1590,7 +1694,9 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
     }
     // Name of the highlighted/carried item in the open space under the grid.
     let name = cursor_item_name(page);
-    if !name.is_empty() {
+    if wide {
+        side(font, 108, name);
+    } else if !name.is_empty() {
         let x = (SCREEN_W as i16 - name.len() as i16 * 8) / 2;
         ui_text(font, x, 156, name, MC_INK);
     }
@@ -1601,15 +1707,29 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
 pub fn draw_chest(font: &FontAtlas, idx: usize, _player: &Player) {
     unsafe { OPEN_IDX = idx };
     let creative = crate::mode::creative();
-    dim_screen();
-    panel(8, 3, 304, 207);
-    draw_centered(font, 8, "CHEST", MC_INK);
+    window(font, "CHEST");
     const CHEST_Y: i16 = 40;
     const MAIN_Y: i16 = 110;
     const HOT_Y: i16 = 174;
+    // All seven rows fit a wide view if they share their edges.
+    let wide = crate::duo::wide();
+    const WIDE_Y: i16 = 64;
+    if wide {
+        side(font, WIDE_Y + 4, "CHEST");
+        side(font, WIDE_Y + 52, "PACK");
+        let mut i = 0;
+        while i < 7 * COLS {
+            slot(GRID_X + (i % COLS) as i16 * SLOT, WIDE_Y + (i / COLS) as i16 * 16);
+            i += 1;
+        }
+        rect(GRID_X, WIDE_Y + 47, 161, 2, 0xC6, 0xC6, 0xC6);
+        rect(GRID_X, WIDE_Y + 95, 161, 2, 0xC6, 0xC6, 0xC6);
+    }
     let mut cy = 0;
     while cy < 7 {
-        let y = if cy < 3 {
+        let y = if wide {
+            WIDE_Y + cy as i16 * 16
+        } else if cy < 3 {
             CHEST_Y + cy as i16 * SLOT
         } else if cy < 6 {
             MAIN_Y + (cy as i16 - 3) * SLOT
@@ -1620,7 +1740,11 @@ pub fn draw_chest(font: &FontAtlas, idx: usize, _player: &Player) {
         while cx < COLS {
             let src = chest_loc(cx, cy);
             let x = GRID_X + cx as i16 * SLOT;
-            draw_slot_at(font, x, y, src, creative);
+            if wide {
+                draw_slot_item(font, x, y, src, creative);
+            } else {
+                draw_slot_at(font, x, y, src, creative);
+            }
             if cx == unsafe { CUR_X } && cy == unsafe { CUR_Y } {
                 draw_cursor_at(x, y);
             }
@@ -1636,20 +1760,21 @@ pub fn draw_chest(font: &FontAtlas, idx: usize, _player: &Player) {
 pub fn draw_furnace(font: &FontAtlas, idx: usize, _player: &Player) {
     unsafe { OPEN_IDX = idx };
     let creative = crate::mode::creative();
-    dim_screen();
-    panel(8, 3, 304, 207);
-    draw_centered(font, 8, "FURNACE", MC_INK);
-    const TOP_Y: i16 = 48;
-    const MAIN_Y: i16 = 94;
-    const HOT_Y: i16 = 154;
+    window(font, "FURNACE");
+    let (top_y, main_y, hot_y) = if crate::duo::wide() {
+        side(font, 68, "FURNACE");
+        (76, 101, 157)
+    } else {
+        (48, 94, 154)
+    };
     let mut cy = 0;
     while cy < 5 {
         let y = if cy == 0 {
-            TOP_Y
+            top_y
         } else if cy <= 3 {
-            MAIN_Y + (cy as i16 - 1) * SLOT
+            main_y + (cy as i16 - 1) * SLOT
         } else {
-            HOT_Y
+            hot_y
         };
         let mut cx = 0;
         while cx < COLS {
@@ -1667,15 +1792,21 @@ pub fn draw_furnace(font: &FontAtlas, idx: usize, _player: &Player) {
         }
         cy += 1;
     }
-    ui_text(font, GRID_X + 2 * SLOT, TOP_Y - 10, "IN", MC_INK);
-    ui_text(font, GRID_X + 4 * SLOT, TOP_Y - 10, "FUEL", MC_INK);
-    ui_text(font, GRID_X + 6 * SLOT, TOP_Y - 10, "OUT", MC_INK);
+    ui_text(font, GRID_X + 2 * SLOT, top_y - 10, "IN", MC_INK);
+    ui_text(font, GRID_X + 4 * SLOT, top_y - 10, "FUEL", MC_INK);
+    ui_text(font, GRID_X + 6 * SLOT, top_y - 10, "OUT", MC_INK);
     // Progress bar between input and output, below the slot row so it never
     // crosses the fuel slot. Full scale matches the current smelt time.
     let pg = unsafe { FURN_PROG[idx] } as i32;
     let w = (pg * 48 / SMELT_TIME as i32).clamp(0, 48) as i16;
     if w > 0 {
-        rect(GRID_X + 3 * SLOT + 2, TOP_Y + 21, w, 3, 240, 160, 50);
+        rect(GRID_X + 3 * SLOT + 2, top_y + 21, w, 3, 240, 160, 50);
     }
     slot_prompt(font);
+}
+
+/// This seat's half of the screens' state (see duo.rs).
+#[cfg(feature = "duo")]
+pub fn seat_statics() {
+    crate::seat_swap!(PAGE, CAT_PAGE, CUR_X, CUR_Y, CARRY, CARRY_FROM, OPEN_IDX, NAV_T, HOLD_T, ONESHOT);
 }

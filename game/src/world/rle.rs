@@ -24,6 +24,8 @@ use super::*;
 /// extra chest registry without growing the boot-overlay budget.)
 pub(super) const BLK_BUDGET: usize = if cfg!(feature = "ram-stress-blk") {
     3200
+} else if crate::duo::ON {
+    5200 // more chunks to share it, and `duo_shed`
 } else {
     6016
 };
@@ -230,6 +232,23 @@ fn grass_layers_build(s: usize) {
     }
 }
 
+/// `blk_alloc`, and in splitscreen another try for every chunk that can be spared.
+#[inline(always)]
+fn blk_room(s: usize, n: usize, keep: bool) -> bool {
+    let mut ok = blk_alloc(s, n, keep);
+    if crate::duo::ON {
+        while !ok && duo_shed(s) {
+            ok = blk_alloc(s, n, keep);
+        }
+    }
+    ok
+}
+
+/// Slot `s` holds no chunk any more.
+pub(super) fn free(s: usize) {
+    unsafe { RCAP[s] = 0 };
+}
+
 fn col_unpack(s: usize, col: usize, out: &mut [u8; CHU]) {
     unsafe {
         let mut o = RBASE[s] as usize + COL_OFF[s][col] as usize;
@@ -316,7 +335,7 @@ fn col_store(s: usize, col: usize, c: &[u8; CHU]) {
         let len = COL_OFF[s][CWU * CWU] as usize;
         if n != old {
             let newlen = len + n - old;
-            if newlen > RCAP[s] as usize && !blk_alloc(s, newlen + SLACK, true) {
+            if newlen > RCAP[s] as usize && !blk_room(s, newlen + SLACK, true) {
                 BLK_SHORT += 1;
                 return;
             }
@@ -522,7 +541,7 @@ pub(super) fn pack_cols(s: usize, c0: usize, c1: usize) -> bool {
         }
         if c0 == 0 {
             let runs = gen_bounds();
-            if !blk_alloc(s, 2 * runs + SLACK, false) {
+            if !blk_room(s, 2 * runs + SLACK, false) {
                 BLK_SHORT += 1;
                 return false;
             }

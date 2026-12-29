@@ -13,6 +13,8 @@ const HALF: i32 = 64;
 /// Frames a notice stays up.
 const NOTICE_T: u32 = 360;
 
+/// Splitscreen: only one region or dimension of an old split world is there.
+pub const OLD_WORLD: &str = "OLD WORLD: TRAVEL IN ONE PLAYER";
 const FULL: [&str; 3] = [
     "The memory card is full. Please free",
     "some blocks and try again.",
@@ -195,6 +197,14 @@ pub fn step(
     } else {
         return;
     };
+    if duo::ON {
+        // One region is in memory, and the other player stands in it.
+        unsafe {
+            EQUIP_MSG = OLD_WORLD;
+            EQUIP_T = 31;
+        }
+        return;
+    }
     unsafe {
         EQUIP_MSG = "SELECT: CROSS TO NEXT REGION";
         EQUIP_T = 2;

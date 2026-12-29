@@ -1,0 +1,365 @@
+//! Two players on one screen (the `duo` build).
+//!
+//! The game loop is written for one player. In this build each pass of it
+//! belongs to a seat: the pass reads that seat's controller, steps that
+//! player, and draws that player's view into half of the frame. What the world
+//! does by itself (mobs, fire, water, the clock) runs in the first pass of a
+//! frame only. Everything a player has that is not in the loop's locals is in
+//! statics; `swap_raw` exchanges those with the other seat's copy.
+//!
+//! The one-player build has none of this: `ON` is false there and every use
+//! folds away.
+
+pub const ON: bool = cfg!(feature = "duo");
+
+/// The seat this pass belongs to: 0 is the pad in port 1.
+static mut SEAT: usize = 0;
+/// 0 for the first pass of a frame, 1 for the last.
+static mut PASS: usize = 1;
+/// Side by side rather than one above the other.
+static mut SIDE_BY_SIDE: bool = false;
+/// The view's size and place in the frame.
+static mut VIEW: (i16, i16, i16, i16) = (0, 0, 320, 240);
+/// How far the UI is moved to show the part of it that matters.
+static mut PAN: (i16, i16) = (0, 0);
+/// Feet positions, for whoever asks about a player who is not this pass's.
+static mut AT: [(i32, i32, i32); 2] = [(0, 0, 0); 2];
+/// Not dead: mobs leave a player on the death screen alone.
+static mut ALIVE: [bool; 2] = [true; 2];
+
+#[inline(always)]
+pub fn seat() -> usize {
+    if ON { unsafe { SEAT } } else { 0 }
+}
+
+#[inline(always)]
+pub fn last_pass() -> bool {
+    !ON || unsafe { PASS == 1 }
+}
+
+#[inline(always)]
+pub fn first_pass() -> bool {
+    !ON || unsafe { PASS == 0 }
+}
+
+/// The world is about to open: the next pass is seat 0's, a frame's first.
+pub fn begin() {
+    unsafe {
+        SEAT = 1;
+        PASS = 1;
+        ALIVE = [true; 2];
+        BLOW = [(0, 0, 0); 2];
+    }
+}
+
+/// Back to the title: one seat, the whole screen, every pass a frame.
+pub fn end() {
+    unsafe {
+        SEAT = 0;
+        PASS = 1;
+    }
+    full_view();
+}
+
+/// Move on to the next pass. `on_top` is the seat whose pause menu covers the
+/// frame, if any: it draws last. True if the seats must change places.
+pub fn next_pass(on_top: Option<usize>) -> bool {
+    unsafe {
+        PASS ^= 1;
+        let want = if PASS == 1 {
+            SEAT ^ 1
+        } else {
+            on_top.map_or(0, |s| s ^ 1)
+        };
+        let change = want != SEAT;
+        SEAT = want;
+        change
+    }
+}
+
+/// Outside the game loop: poll `seat`'s pad.
+pub fn sit(seat: usize) {
+    unsafe { SEAT = seat };
+}
+
+pub fn set_side_by_side(on: bool) {
+    unsafe { SIDE_BY_SIDE = on };
+}
+
+pub fn side_by_side() -> bool {
+    unsafe { SIDE_BY_SIDE }
+}
+
+/// Each seat's SPLIT UI SIZE: a step of `SIZES`.
+static mut UI_SIZE: [u8; 2] = [0; 2];
+const SIZES: [u16; 5] = [256, 224, 192, 160, 128];
+
+pub fn ui_size() -> u8 {
+    unsafe { UI_SIZE[seat()] }
+}
+
+pub fn set_ui_size(seat: usize, step: u8) {
+    unsafe { UI_SIZE[seat & 1] = step.min(4) };
+}
+
+/// The UI's scale in a half: the seat's own, if that is less than the screen's.
+/// Nine slots fit a narrow view at 88% and not at 100%.
+fn half_scale(narrow: bool) {
+    let own = SIZES[ui_size().min(4) as usize];
+    crate::ui_scale_cap(if narrow { own.min(224) } else { own });
+}
+
+/// Draw into this seat's half of the frame.
+pub fn half_view() {
+    unsafe {
+        let s = SEAT as i16;
+        VIEW = if SIDE_BY_SIDE { (s * 160, 0, 160, 240) } else { (0, s * 120, 320, 120) };
+        PAN = (0, 0);
+    }
+    half_scale(side_by_side());
+}
+
+/// Draw over the whole frame (the title, the pause menu).
+pub fn full_view() {
+    unsafe {
+        VIEW = (0, 0, 320, 240);
+        PAN = (0, 0);
+    }
+    crate::ui_scale_cap(256);
+}
+
+/// The whole screen for a loading bar in the middle of a pass; `put_back` with
+/// what this returns when it is done.
+pub fn whole() -> (i16, i16, i16, i16) {
+    let was = unsafe { VIEW };
+    if ON {
+        full_view();
+    }
+    was
+}
+
+pub fn put_back(view: (i16, i16, i16, i16)) {
+    if ON {
+        unsafe { VIEW = view };
+        if view.2 < 320 || view.3 < 240 {
+            half_scale(view.2 < 320);
+        } else {
+            crate::ui_scale_cap(256);
+        }
+    }
+}
+
+#[inline(always)]
+pub fn width() -> i16 {
+    unsafe { VIEW.2 }
+}
+
+#[inline(always)]
+pub fn height() -> i16 {
+    unsafe { VIEW.3 }
+}
+
+#[inline(always)]
+pub fn pan() -> (i16, i16) {
+    if ON { unsafe { PAN } } else { (0, 0) }
+}
+
+/// The three GP0 words that aim drawing at the view, in the buffer at row `y0`.
+pub fn env(y0: i16) -> [u32; 3] {
+    let (x, y, w, h) = unsafe { VIEW };
+    let y = y + y0;
+    let at = |x: i16, y: i16| x as u32 & 0x3FF | (y as u32 & 0x1FF) << 10;
+    [
+        0xE300_0000 | at(x, y),
+        0xE400_0000 | at(x + w - 1, y + h - 1),
+        0xE500_0000 | x as u32 & 0x7FF | (y as u32 & 0x7FF) << 11,
+    ]
+}
+
+/// What the UI's scale leaves free above and below it, and so how far to slide
+/// it to a view's edge. At the edge of the screen the UI SAFE AREA stays free;
+/// at one in the middle, which every television shows, only a few lines.
+fn margin(inner: bool) -> i16 {
+    let free = |scale: u16| 120 - (120 * scale as i32 >> 8);
+    #[cfg(feature = "duo")]
+    let safe = free(unsafe { crate::UI_SCALE_SET });
+    #[cfg(not(feature = "duo"))]
+    let safe = 0;
+    let keep = if inner { 3 } else { safe };
+    (free(unsafe { crate::UI_SCALE_Q8 }) - keep).max(0) as i16
+}
+
+/// The UI is laid out on 320x240 and centred on the view. Slide it so that its
+/// bottom edge (the hotbar) or its top edge meets the view's.
+pub fn pan_to_bottom() {
+    let (_, y, _, h) = unsafe { VIEW };
+    let margin = margin(y == 0 && h < 240);
+    unsafe { PAN = (0, (h - 240) / 2 + margin) };
+}
+
+pub fn pan_to_top() {
+    let (_, y, _, h) = unsafe { VIEW };
+    let margin = margin(y != 0);
+    unsafe { PAN = (0, (240 - h) / 2 - margin) };
+}
+
+/// A black line along the lower or right view's edge: GP0(60h), a rectangle.
+pub fn divider() -> [u32; 3] {
+    let (_, _, w, h) = unsafe { VIEW };
+    let (w, h) = if w < 320 { (1, h) } else { (w, 1) };
+    [0x6000_0000, 0, w as u32 | (h as u32) << 16]
+}
+
+pub fn pan_centre() {
+    unsafe { PAN = (0, 0) };
+}
+
+/// The slot screens in a wide view are this tall, in UI units about the middle
+/// (`wide`): slide them to the middle of the screen, off the television's edge.
+pub fn pan_to_middle() {
+    let (_, y, _, h) = unsafe { VIEW };
+    let tall = 116 * unsafe { crate::UI_SCALE_Q8 } as i32 >> 8;
+    let room = if h < 240 { (h - tall as i16).max(2) / 2 - 1 } else { 0 };
+    unsafe { PAN = (0, if y == 0 { room } else { -room }) };
+}
+
+/// One view above the other: menus lie on their side.
+#[inline(always)]
+pub fn wide() -> bool {
+    ON && height() < 240
+}
+
+/// Side by side: menus stand up, 178 UI units across.
+#[inline(always)]
+pub fn tall() -> bool {
+    ON && width() < 320
+}
+
+pub fn note_position(seat: usize, at: (i32, i32, i32), alive: bool) {
+    unsafe {
+        AT[seat & 1] = at;
+        ALIVE[seat & 1] = alive;
+    }
+}
+
+pub fn position(seat: usize) -> (i32, i32, i32) {
+    unsafe { AT[seat & 1] }
+}
+
+pub fn alive(seat: usize) -> bool {
+    unsafe { ALIVE[seat & 1] }
+}
+
+/// Damage and sideways push (Q8 blocks a Java tick) on its way to each seat from
+/// the other player.
+static mut BLOW: [(i32, i32, i32); 2] = [(0, 0, 0); 2];
+/// Java's knockback: 0.4 blocks a tick away from the attacker and up.
+const BLOW_PUSH: i32 = 102;
+pub const BLOW_LIFT: i32 = 102;
+
+/// Hurt `seat`, pushing along (dx, dz). The heavier of two at once counts.
+pub fn blow(seat: usize, damage: i32, dx: i32, dz: i32, push: i32) {
+    let (dx, dz) = (dx >> 4, dz >> 4);
+    let far = psx_math::int32::isqrt_i32(dx * dx + dz * dz).max(1);
+    unsafe {
+        if damage > BLOW[seat & 1].0 {
+            BLOW[seat & 1] = (damage, dx * push / far, dz * push / far);
+        }
+    }
+}
+
+/// This seat's player hits the other from (x, z). False while the other is still
+/// invulnerable from the last hit, as with a mob.
+pub fn strike(damage: i32, x: i32, z: i32, sprinting: bool) -> bool {
+    let to = seat() ^ 1;
+    #[cfg(feature = "duo")]
+    if crate::avatar::hurt(to) || crate::mode::creative() {
+        return false;
+    }
+    let at = position(to);
+    let push = if sprinting { 2 * BLOW_PUSH } else { BLOW_PUSH };
+    blow(to, damage, (at.0 - x) * 16, (at.2 - z) * 16, push);
+    true
+}
+
+/// An arrow of `from`'s in the other player: (x, y, z) and its velocity.
+pub fn arrow_hits(from: usize, at: (i32, i32, i32), v: (i32, i32), damage: i32) -> bool {
+    let to = from ^ 1;
+    let p = position(to);
+    let reach = crate::PLAYER_HALF_W + 8;
+    let hit = alive(to)
+        && (at.0 - p.0).abs() < reach
+        && (at.2 - p.2).abs() < reach
+        && at.1 > p.1
+        && at.1 < p.1 + crate::PLAYER_HEIGHT;
+    if hit {
+        blow(to, damage, v.0, v.1, BLOW_PUSH / 2);
+    }
+    hit
+}
+
+pub fn take_blow() -> (i32, i32, i32) {
+    unsafe { core::mem::take(&mut BLOW[SEAT]) }
+}
+
+/// The seat nearest to (x, z) among those alive.
+pub fn nearest(x: i32, z: i32) -> usize {
+    let far = |s: usize| {
+        let p = position(s);
+        // Out of i32's reach once squared: the larger axis is near enough.
+        (p.0 - x).abs().max((p.2 - z).abs())
+    };
+    match (alive(0), alive(1)) {
+        (true, false) => 0,
+        (false, true) => 1,
+        _ => (far(1) < far(0)) as usize,
+    }
+}
+
+const POOL: usize = 512;
+static mut OTHER: [u32; POOL] = [0; POOL];
+static mut CURSOR: usize = 0;
+static mut CLONING: bool = false;
+
+/// Start a pass over the per-seat statics. `cloning` gives the other seat a
+/// copy of this one's instead of exchanging them.
+pub fn swap_begin(cloning: bool) {
+    unsafe {
+        CURSOR = 0;
+        CLONING = cloning;
+    }
+}
+
+/// Exchange `n` bytes at `p` with the other seat's. Every pass must name the
+/// same statics in the same order: a static's copy is found by its turn.
+///
+/// # Safety
+/// `p` is valid for `n` bytes and nothing else is using them.
+#[inline(never)]
+pub unsafe fn swap_raw(p: *mut u8, n: usize) {
+    unsafe {
+        let at = CURSOR;
+        CURSOR = at + n.div_ceil(4);
+        assert!(CURSOR <= POOL, "duo: POOL");
+        let q = (core::ptr::addr_of_mut!(OTHER) as *mut u32).add(at) as *mut u8;
+        if CLONING {
+            core::ptr::copy_nonoverlapping(p, q, n);
+        } else {
+            core::ptr::swap_nonoverlapping(p, q, n);
+        }
+    }
+}
+
+/// Exchange statics with the other seat's (see `swap_raw`).
+#[macro_export]
+macro_rules! seat_swap {
+    ($($s:ident),* $(,)?) => {
+        #[allow(unused_unsafe)]
+        unsafe {
+            $($crate::duo::swap_raw(
+                core::ptr::addr_of_mut!($s) as *mut u8,
+                core::mem::size_of_val(&*core::ptr::addr_of!($s)),
+            );)*
+        }
+    };
+}

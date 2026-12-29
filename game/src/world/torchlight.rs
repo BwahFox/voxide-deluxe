@@ -19,7 +19,7 @@
 //! the new flood lands.
 
 use super::{
-    floor_div, rle, slot, BCLASS, CHUNKS, CLS_LIGHT, CW, DIM, EDIT_MESH_S, EDIT_PENDING_FULL,
+    dim_of, floor_div, rle, slot, BCLASS, CHUNKS, CLS_LIGHT, CW, EDIT_MESH_S, EDIT_PENDING_FULL,
     MAX_FACES, MESH_FACES, MESH_S, PLAYER_BX, PLAYER_BZ,
 };
 use crate::light;
@@ -118,7 +118,7 @@ fn find(dim: u8, x: i32, y: i32, z: i32) -> Option<usize> {
 /// `None` when the table is full of torches nearer the player.
 #[optimize(size)]
 pub fn ensure(x: i32, y: i32, z: i32) -> Option<usize> {
-    let dim = unsafe { DIM };
+    let dim = dim_of(x);
     if let Some(i) = find(dim, x, y, z) {
         return Some(i);
     }
@@ -179,7 +179,7 @@ pub fn apply(cols: &mut light::Cols, i: usize, cx: i32, cz: i32) -> bool {
 pub fn tier_at(x: i32, y: i32, z: i32) -> u16 {
     let mut best = 0;
     unsafe {
-        let dim = DIM;
+        let dim = dim_of(x);
         let mut i = 0;
         while i < MAX_FLOODS {
             let e = &ENTRIES[i];
@@ -205,7 +205,7 @@ pub fn block_changed(x: i32, y: i32, z: i32, old: u8, new: u8) {
         return;
     }
     unsafe {
-        let dim = DIM;
+        let dim = dim_of(x);
         let mut i = 0;
         while i < MAX_FLOODS {
             let e = &mut ENTRIES[i];
@@ -232,7 +232,7 @@ pub fn block_changed(x: i32, y: i32, z: i32, old: u8, new: u8) {
 #[optimize(size)]
 pub fn column_changed(x: i32, z: i32, y0: i32, y1: i32) {
     unsafe {
-        let dim = DIM;
+        let dim = dim_of(x);
         let mut i = 0;
         while i < MAX_FLOODS {
             let e = &mut ENTRIES[i];
@@ -255,7 +255,7 @@ pub fn column_changed(x: i32, z: i32, y0: i32, y1: i32) {
 #[optimize(size)]
 pub fn chunk_loaded(cx: i32, cz: i32) {
     unsafe {
-        let dim = DIM;
+        let dim = dim_of(cx * CW);
         let (x0, z0) = (cx * CW, cz * CW);
         let mut i = 0;
         while i < MAX_FLOODS {

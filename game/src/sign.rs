@@ -189,6 +189,138 @@ fn draw_text(font: &FontAtlas, x: i16, y: i16, bytes: &[u8], color: (u8, u8, u8)
     text_now(font, x, y, s, color);
 }
 
+/// Splitscreen: the sign each seat is reading.
+static mut READING: [u8; 2] = [0; 2];
+
+pub fn hold(slot: u8) {
+    unsafe { READING[crate::duo::seat() & 1] = slot };
+}
+
+/// The sign being read, as a board in the reader's half.
+#[inline(never)]
+#[optimize(size)]
+pub fn draw_panel(font: &FontAtlas) {
+    let slot = unsafe { READING[crate::duo::seat() & 1] };
+    let ink = (0x24, 0x18, 0x0C);
+    rect(86, 80, 148, 80, 64, 44, 24);
+    rect(88, 82, 144, 76, 168, 134, 84);
+    if line(slot, 0).is_empty() {
+        ui_text(font, 120, 104, "EMPTY SIGN", ink);
+    }
+    let mut i = 0;
+    while i < LINES {
+        ui_text(font, 96, 88 + i as i16 * 12, line(slot, i), ink);
+        i += 1;
+    }
+    let x = ui_badge(font, 136, 143, "O", PS_CIRCLE) + 3;
+    ui_text(font, x, 143, "BACK", ink);
+}
+
+/// Splitscreen: each seat's keyboard over the sign it has just placed, and the
+/// hold-to-repeat clocks of the four directions.
+#[cfg(feature = "duo")]
+static mut WRITING: [(Keyboard, [u16; 4]); 2] = [const { (Keyboard::new(), [0; 4]) }; 2];
+
+#[cfg(feature = "duo")]
+pub fn write(slot: u8) {
+    hold(slot);
+    unsafe { WRITING[crate::duo::seat() & 1] = (Keyboard::new(), [0; 4]) };
+}
+
+/// One frame of writing, `edit`'s rules. The words go straight on the sign, where
+/// the other player sees them come. True when done.
+#[cfg(feature = "duo")]
+#[inline(never)]
+#[optimize(size)]
+pub fn write_input(pad: ButtonState, prev: ButtonState) -> bool {
+    let seat = crate::duo::seat() & 1;
+    let slot = unsafe { READING[seat] } as usize;
+    // The other player may have broken it.
+    if slot >= MAX_SIGNS || unsafe { USED } & 1 << slot == 0 {
+        return true;
+    }
+    let (kb, held) = unsafe { &mut (*core::ptr::addr_of_mut!(WRITING))[seat] };
+    if pad.pressed_since(prev, button::CIRCLE) {
+        unsafe { LENS[slot] = 0 };
+        sfx::blip();
+        return true;
+    }
+    const DIRS: [(u16, Direction); 4] = [
+        (button::LEFT, Direction::Left),
+        (button::RIGHT, Direction::Right),
+        (button::UP, Direction::Up),
+        (button::DOWN, Direction::Down),
+    ];
+    let mut i = 0;
+    while i < 4 {
+        if nav_repeat(pad.is_held(DIRS[i].0), &mut held[i]) {
+            kb.step(DIRS[i].1);
+            sfx::blip();
+        }
+        i += 1;
+    }
+    let action = if pad.pressed_since(prev, button::CROSS) {
+        Some(kb.activate())
+    } else {
+        kb.shortcut(pad, prev)
+    };
+    let len = unsafe { LENS[slot] } as usize;
+    match action {
+        None => return false,
+        Some(OskAction::Commit) => {
+            sfx::confirm();
+            return true;
+        }
+        Some(OskAction::Insert(c)) if len < MAX_TEXT => unsafe {
+            TEXTS[slot][len] = c;
+            LENS[slot] = len as u8 + 1;
+        },
+        Some(OskAction::Backspace) => unsafe { LENS[slot] = len.saturating_sub(1) as u8 },
+        _ => {}
+    }
+    sfx::blip();
+    false
+}
+
+/// The board being written over its keyboard, in the writer's half: side by side
+/// with the hints in a wide view, above them in a tall one.
+#[cfg(feature = "duo")]
+#[inline(never)]
+#[optimize(size)]
+pub fn draw_writing(font: &FontAtlas) {
+    let seat = crate::duo::seat() & 1;
+    let slot = unsafe { READING[seat] };
+    let kb = unsafe { &(*core::ptr::addr_of!(WRITING))[seat].0 };
+    let tall = crate::duo::tall();
+    let (x, y, w, h) = if tall { (71, 30, 178, 186) } else { (8, 62, 304, 116) };
+    rect(x, y, w, h, 24, 24, 28);
+    let (tx, ty) = if tall { (96, 36) } else { (16, 66) };
+    rect(tx - 4, ty - 2, 136, 40, 168, 134, 84);
+    let ink = (0x24, 0x18, 0x0C);
+    let mut i = 0;
+    while i < LINES {
+        ui_text(font, tx, ty + i as i16 * 9, line(slot, i), ink);
+        i += 1;
+    }
+    let len = unsafe { LENS[slot as usize % MAX_SIGNS] } as i16;
+    if len < MAX_TEXT as i16 {
+        let (cx, cy) = (len % LINE_CHARS as i16, len / LINE_CHARS as i16);
+        rect(tx + cx * 8, ty + cy * 9 + 7, 7, 1, ink.0, ink.1, ink.2);
+    }
+    if tall {
+        kb.draw_keys(font, 75, 80, 17, 18);
+    } else {
+        kb.draw_keys(font, 15, 108, 29, 13);
+    }
+    let (hx, hy) = if tall { (92, 176) } else { (162, 66) };
+    const HINTS: [&str; 4] = ["X:TYPE  O:CANCEL", "[]:DEL /\\:SPACE", "L3:SHIFT R3:SYM", "START:OK"];
+    let mut i = 0;
+    while i < 4 {
+        ui_text(font, hx, hy + i as i16 * 9, HINTS[i], (140, 140, 150));
+        i += 1;
+    }
+}
+
 /// The keyboard editor for a freshly placed sign. CIRCLE leaves it blank.
 #[inline(never)]
 #[optimize(size)]

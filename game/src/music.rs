@@ -400,6 +400,31 @@ fn find_song_files() -> [Option<File>; FILES] {
     files
 }
 
+/// `(lba, size)` of a file in the root of the disc in the drive, if it is the
+/// game's. The drive must be parked (`park_for_disc_read`).
+#[inline(never)]
+#[optimize(size)]
+pub fn find_file(name: &str) -> Option<(u32, u32)> {
+    if !disc_is_game() {
+        return None;
+    }
+    // SAFETY: as in `find_song_files`; the caller has parked the player.
+    let mut reader = SectorReader::with_cd(unsafe { Cd::steal() });
+    let mut sector = [0u32; SECTOR_WORDS];
+    if !reader.prepare() {
+        return None;
+    }
+    let mut found = [None];
+    iso::find_in_root(
+        &mut sector,
+        |lba, into| read_sector(&mut reader, lba, into),
+        &[name],
+        &mut found,
+    );
+    let _ = reader.stop_proved();
+    found[0]
+}
+
 /// One sector read, kept out of line.
 #[inline(never)]
 fn read_sector(reader: &mut SectorReader, lba: u32, sector: &mut [u32; SECTOR_WORDS]) -> bool {

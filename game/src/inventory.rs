@@ -31,7 +31,7 @@ pub const CHEST_STACK: u8 = 127;
 pub const LEGACY_KINDS: usize = 128;
 /// Kinds that can be an item: the 128 and the ones past them, whose cells have
 /// other ids (`SHARED` in bstate.rs; `main.rs` checks the two counts agree).
-pub const ITEM_KINDS: u8 = 131;
+pub const ITEM_KINDS: u8 = 133;
 
 /// First free item id above the current block-state palette (`EXT0 128 +
 /// old ext ids ended at 216; 1.1 rail states are 233..237`). Keep this in sync with `bstate`; `main.rs` has a
@@ -60,6 +60,8 @@ const FISHING_ROD: u8 = 39;
 const BOAT: u8 = 123;
 const MINECART: u8 = 124;
 const FLINT_STEEL: u8 = 76;
+/// Its `durability` is the tag of its lodestone, 0 for none (compass.rs).
+const COMPASS: u8 = 131;
 const POTION_AWKARD: u8 = 79;
 const POTION_FIRE: u8 = 83;
 /// Durable non-tool items: (item id, max uses).
@@ -104,8 +106,8 @@ pub const fn armor_item_info(item: u8) -> Option<(usize, usize)> {
 }
 
 /// Whether `item` is an id that may appear in an inventory stack. Empty (`0`)
-/// and block/item kinds `1..=130` are valid; the ids after them
-/// `131..=216` and recipe-output sentinels `247..=255` are not.
+/// and block/item kinds `1..=132` are valid; the ids after them
+/// `133..=216` and recipe-output sentinels `247..=255` are not.
 pub const fn is_valid_item(item: u8) -> bool {
     item < ITEM_KINDS || is_tool_item(item)
 }
@@ -136,6 +138,7 @@ pub const fn item_max_stack(item: u8) -> u8 {
         || is_armor_item(item)
         || item_is_durable(item)
         || item == BOAT
+        || item == COMPASS
         || item == MINECART
     {
         return 1;
@@ -224,7 +227,7 @@ impl ItemStack {
             Self {
                 item,
                 count: c,
-                durability: 0,
+                durability: if item == COMPASS { durability } else { 0 },
             }
         }
     }
@@ -323,7 +326,7 @@ impl ItemStack {
         let d = u16::from_le_bytes([b[2], b[3]]);
         if b[0] == AIR || b[1] == 0 || !is_valid_item(b[0]) {
             Self::EMPTY
-        } else if item_is_durable(b[0]) {
+        } else if item_is_durable(b[0]) || b[0] == COMPASS {
             Self::with_durability(b[0], b[1], d)
         } else {
             Self::new(b[0], b[1])
@@ -337,7 +340,7 @@ impl ItemStack {
         let d = u16::from_le_bytes([b[2], b[3]]);
         if b[0] == AIR || b[1] == 0 || !is_valid_item(b[0]) {
             Self::EMPTY
-        } else if item_is_durable(b[0]) {
+        } else if item_is_durable(b[0]) || b[0] == COMPASS {
             Self::with_durability(b[0], b[1], d)
         } else {
             Self {
@@ -1311,5 +1314,33 @@ mod tests {
         assert!(found_pick && found_axe && found_sword);
         assert_eq!(inv.armor[1].item, ARMOR0 + 1);
         assert_eq!(inv.armor[1].durability, 200);
+    }
+
+    /// A record the game cannot read loads as an empty slot, without a word.
+    #[test]
+    fn a_compass_keeps_its_lodestone_wherever_it_goes() {
+        let mut c = ItemStack::new(COMPASS, 5);
+        assert_eq!((c.count, c.durability), (1, 0));
+        c.durability = 0xBEEF;
+        assert_eq!(ItemStack::from_bytes(c.to_bytes()), c);
+        assert_eq!(ItemStack::from_chest_bytes(c.to_bytes()), c);
+        assert_eq!(ItemStack::with_durability(COMPASS, 1, 0xBEEF), c);
+        assert!(!c.damage(1) && c.durability == 0xBEEF);
+        assert_eq!(c.split(1).durability, 0xBEEF);
+        assert!(!ItemStack::from_bytes([COMPASS, 1, 0, 0]).is_empty());
+    }
+
+    #[test]
+    fn every_stack_in_the_tutorial_world_survives_loading() {
+        let save = std::fs::read("../../assets/worlds/TUTORIAL.VXS").expect("tools/host-tests runs this");
+        let mut stacks = 0;
+        for chest in save[497..].chunks(116).take(save[493] as usize) {
+            for b in chest[8..].chunks(4).filter(|b| b[0] != AIR) {
+                let got = ItemStack::from_chest_bytes([b[0], b[1], b[2], b[3]]);
+                assert_eq!((got.item, got.count), (b[0], b[1]), "{b:?}");
+                stacks += 1;
+            }
+        }
+        assert!(stacks > 30);
     }
 }

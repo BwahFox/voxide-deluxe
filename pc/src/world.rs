@@ -450,6 +450,20 @@ pub fn set(x: i32, y: i32, z: i32, b: u8) {
     crate::shim::with_world(|w| w.set(w.dim, x, y, z, b));
 }
 
+/// One dimension at a time is at hand here.
+pub fn dim_of(_bx: i32) -> u8 {
+    dimension()
+}
+
+pub fn in_ram(d: u8) -> bool {
+    d == dimension()
+}
+
+/// The middle of what is loaded; nobody plays here.
+pub fn centre() -> (i32, i32) {
+    (0, 0)
+}
+
 pub fn dimension() -> u8 {
     crate::shim::with_world(|w| w.dim)
 }

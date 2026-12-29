@@ -194,8 +194,25 @@ pub fn fence_parts(mask: u8, out: &mut [Part; FENCE_PARTS]) -> usize {
         (0x04, [6, 6, 10, 10, 9, 16], [6, 12, 10, 10, 15, 16]),
         (0x08, [6, 6, 0, 10, 9, 6], [6, 12, 0, 10, 15, 6]),
     ];
+    // A fence that goes straight through has each rail in one piece: the texels
+    // under the post are the post's own.
+    const THROUGH: [(u8, [u8; 6], [u8; 6]); 2] = [
+        (0x03, [0, 6, 6, 16, 9, 10], [0, 12, 6, 16, 15, 10]),
+        (0x0C, [6, 6, 0, 10, 9, 16], [6, 12, 0, 10, 15, 16]),
+    ];
     let mut i = 0;
     while i < 4 {
+        let (both, low, high) = THROUGH[i / 2];
+        if mask & both == both {
+            let mut tiles = all(tex::T_WOOD_SIDE);
+            let end = if i < 2 { 0 } else { 4 };
+            tiles[end] = NO_TILE;
+            tiles[end + 1] = NO_TILE;
+            push(out, &mut n, part(low, tiles));
+            push(out, &mut n, part(high, tiles));
+            i += 2;
+            continue;
+        }
         if mask & SIDE[i].0 != 0 {
             // A rail's ends touch its post and the next cell's rail or gate post,
             // which cover them, so they are not drawn. The exception is a gate
@@ -847,7 +864,8 @@ mod tests {
     fn a_fence_joins_each_neighbour_with_two_rails() {
         let mut ps = [EMPTY; FENCE_PARTS];
         assert_eq!(fence_parts(0, &mut ps), 1, "a lone fence is its post");
-        assert_eq!(fence_parts(0x0F, &mut ps), 9, "post + two rails per side");
+        assert_eq!(fence_parts(0x0F, &mut ps), 5, "post + two rails each way through");
+        assert_eq!(fence_parts(0x0B, &mut ps), 5, "through one way, joined on one side");
         // With only +X joined, the arms run from the post (x=10) to the edge.
         assert_eq!(fence_parts(0x01, &mut ps), 3);
         assert_eq!(ps[1].b[0], 10);

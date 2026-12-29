@@ -1,28 +1,76 @@
 # Changelog
 
-## Unreleased
+## 1.5.0-pre1 (not published)
 
+- **Splitscreen for two players** (experimental). SPLITSCREEN on the title starts
+  it, ONE PLAYER goes back. Each player uses their own pad and a player profile
+  (up to 8 on a card, kept with the settings), with their own inventory,
+  position, health and settings; a world remembers everyone who played it, and
+  also opens in the one-player game. SPLIT in the pause menu puts the views one
+  above the other or side by side. The view reaches 12 blocks. The players may
+  be in different dimensions at once, and can hurt each other with weapons and
+  arrows, except in Creative. The night passes when both are in bed. Their names show over their heads, unless they
+  sneak, and SPLIT UI SIZE in VIDEO SETTINGS makes a player's own HUD smaller.
+- **A locator bar in splitscreen**, as in Minecraft 1.21.6: the other player's
+  mark on the experience bar, in the colour of their shirt. It is at one end
+  when they are beside or behind you, smaller past 48 blocks, and an arrow when
+  they are well above or below. Sneaking hides it, and so does another dimension.
+- **Compass and lodestone.** A compass on the hotbar (4 iron, 1 redstone) puts a
+  white mark on the experience bar for the world's spawn. Use it on a lodestone
+  (8 stone, 1 iron) and its mark turns gold and points there instead, with an
+  arrow for up or down. It drifts about in another dimension, or if the
+  lodestone is gone.
+- **CALIBRATE STICKS** in STICK SETTINGS, for a worn pad that turns faster one
+  way than the other. Also, a stick held a little while the game started was
+  taken as centred, which slowed one side for the whole session.
+- **No more slow drift after being hit or blown up.** The last bit of a shove to
+  the east or south never died away.
+- **A new player starts at the world's spawn**, not where the save's player stood.
+- **View bobbing works.** One sway took 192 blocks of walking, so all it did was
+  tilt the view. It now has Minecraft's timing and movement, and the hand moves
+  with it. Still off by default (VIDEO SETTINGS).
+- **The world has an edge**, 16,384 blocks from the middle in every dimension.
+  Blocks placed past it were never saved. An Inferno portal that would lead past
+  it comes out just inside, as in Minecraft.
+- UI SAFE AREA at 75% and 63%: letters were cut off. They have small alphabets
+  of their own now.
 - **Much bigger builds.** A world's edits are kept compressed: about 50,000 fit
   one memory card, where 20,000 was the limit. Worlds from 1.4 load as they are;
   a world saved by this version (save format 31) does not load in 1.4.
 - **Faster**, most of all in towns, forests and caves, with less texture warping
   up close.
+- **Fences are cheaper to draw**: 2 to 3 fps in splitscreen beside a long one.
 - **LIMIT TO 30 FPS** in VIDEO SETTINGS, for an even frame rate. On for new
   players on the console; saved settings keep their own value.
+- **One portal, not one per trip.** Every journey built a new portal at the
+  other end, on top of or beside the last. A portal within 16 blocks is now
+  used again, as in Minecraft. Extra ones already in a world stay until broken.
+- **A new tutorial world: THE BIG CONSOLE.** The first lessons run up the cable
+  of a giant controller, and from there the world is open. Inside the console
+  the redstone lessons are on its board; on top a cart rides round the disc
+  under the open lid. The AV cable goes under a couch to a television with a
+  splitscreen game on it, and its door goes into that game. There are also a
+  memory card of fifteen chests, a boating lake, stacks of disc cases to climb
+  and a button that says DO NOT PRESS. Four coloured blocks are hidden about it,
+  for the holes in the controller's buttons. The world is a file on the disc now,
+  so its size costs no RAM; with the disc out the title asks for it.
+- **A tour of the tutorial world in ATTRACT MODE** (DEMO5, empty since 1.3).
+- **Mobs call out when they are hurt**, whatever hurt them. Those without a
+  voice of their own grunt.
 - **Rename worlds**: START on a saved world in WORLDS.
 - **A world can be saved to any card.** The same world there is replaced;
   another world under the same number is left alone and yours takes a free one.
-- **Text at the default 88% UI size** has letters drawn for it.
+- **Text at the default 88% UI size** has letters drawn for it, and the
+  keyboard's two hint lines no longer overlap.
 - **Wheat inside a fence no longer disappears**: plants and fences do not share
   one limit any more.
 - Blasts, and shapes joined by an edit, no longer change blocks they should not.
 
-Before this is released:
+Before 1.5.0 is released:
 
 - [ ] Play it on a real console: Castle Town, a long save, renaming, swapping
       cards between saves, and pulling the card in the middle of a save (it must
       say CARD REMOVED, keep the world, and save when tried again).
-- [ ] Load a 1.4 world, save it, load it again.
 - [ ] Push `main` and `pc-port`; GitHub's demo audit must pass with DEMO8's new
       tape.
 

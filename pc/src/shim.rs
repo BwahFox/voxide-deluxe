@@ -279,6 +279,7 @@ pub mod sfx {
     }
 
     pub fn pig(_d: i32) { push(14); }
+    pub fn mob_hurt(_d: i32) {}
     pub fn cow(_d: i32) { push(15); }
     pub fn sheep(_d: i32) { push(16); }
     pub fn chicken(_d: i32) { push(17); }

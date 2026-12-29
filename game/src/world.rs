@@ -244,7 +244,7 @@ const CHU: usize = 128;
 const CHUNK_VOL: usize = CWU * CWU * CHU; // 32768
 pub const GRID: i32 = 3; // 3x3 loaded ring (~48 blocks); render ring is 3x3
 const GRIDU: usize = 3;
-const NCHUNKS: usize = GRIDU * GRIDU; // 9
+const NCHUNKS: usize = if crate::duo::ON { 12 } else { GRIDU * GRIDU }; // 9 for one player
 const MAX_FACES: usize = 3000; // headroom: meshing the sea floor (faces vs water) adds faces/chunk
 
 // Blocks are stored as per-column runs (world/rle.rs). They were 7-bit packed,
@@ -331,6 +331,7 @@ pub fn reload<F: FnMut(usize, usize)>(dim: u8, extra: i32, bx: i32, bz: i32, mut
 #[optimize(size)]
 pub fn prepare_new_world(extra: i32) {
     fluid_reset();
+    duo_forget();
     unsafe {
         SEED_XTRA = extra;
         let mut s = 0;
@@ -392,7 +393,11 @@ static mut CHUNKS: [Chunk; NCHUNKS] = [EMPTY_CHUNK; NCHUNKS];
 // frees the rest and alloc/reserve evict any stragglers -- so nothing beyond this
 // is ever touched. It was 28, a leftover from the 5x5 mesh ring, which left 18
 // slots (~350 KB) that only a RENDER_R of 2 could reach.
-const POOL: usize = ((2 * RENDER_R + 1) * (2 * RENDER_R + 1) + 1) as usize;
+const POOL: usize = if crate::duo::ON {
+    NCHUNKS + 1
+} else {
+    ((2 * RENDER_R + 1) * (2 * RENDER_R + 1) + 1) as usize
+};
 const NO_SLOT: u16 = u16::MAX;
 /// Face storage for every pool slot, shared. A slot's faces live contiguously
 /// at ARENA_F[POOL_BASE[p]..][..POOL_CAP[p]], so RAM follows the faces meshes
@@ -406,6 +411,8 @@ const NO_SLOT: u16 = u16::MAX;
 /// same failure the fixed slots have at MAX_FACES).
 const ARENA_PER_SLOT: usize = if cfg!(feature = "ram-stress") {
     500
+} else if crate::duo::ON {
+    1100 // more chunks to share it: one crowded chunk weighs less, and `duo_shed`
 } else {
     1150
 };
@@ -573,6 +580,11 @@ fn in_render_range(s: usize) -> bool {
     unsafe {
         if !CHUNKS[s].loaded {
             return false;
+        }
+        if crate::duo::ON {
+            // A chunk nobody wants keeps its mesh until its slot is claimed: a
+            // player who turns back finds it there. There is a pool slot for each.
+            return true;
         }
         (CHUNKS[s].cx - PLAYER_CX).abs() <= RENDER_R && (CHUNKS[s].cz - PLAYER_CZ).abs() <= RENDER_R
     }
@@ -865,7 +877,8 @@ fn collect_torches_of(cx: i32, cz: i32, dx: i32, dz: i32) {
         return;
     }
     unsafe {
-        crate::EDITS.for_held_chunk(DIM, cx, cz, |lx, ly, lz, b| {
+        let (dim, tcx) = true_cx(cx);
+        crate::EDITS.for_held_chunk(dim, tcx, cz, |lx, ly, lz, b| {
             if crate::kind_of(b) == TORCH {
                 let x = lx as i32 + dx * CW;
                 let z = lz as i32 + dz * CW;
@@ -1236,9 +1249,279 @@ fn lidx(lx: usize, ly: usize, lz: usize) -> usize {
 
 #[inline]
 fn slot(cx: i32, cz: i32) -> usize {
+    if crate::duo::ON {
+        return duo_slot(cx, cz);
+    }
     let sx = cx.rem_euclid(GRID) as usize;
     let sz = cz.rem_euclid(GRID) as usize;
     sz * GRIDU + sx
+}
+
+// ---- The duo build's ring (duo.rs): the chunks that matter most to the two players.
+//
+// Two rings of nine do not fit in RAM. The 2x2 of chunks nearest a player always
+// reaches 8 blocks past him; those eight are always wanted. The slots left over (four,
+// or more when the two are close together) go to the players in turn, for the chunks
+// inside the draw distance that lie the way each is looking. A chunk has no fixed
+// slot here; `slot` looks for it.
+
+/// Lowest chunk of each seat's 2x2, and the block column he stands in.
+static mut CORNER: [(i32, i32); 2] = [(0, 0); 2];
+static mut STAND: [(i32, i32); 2] = [(0, 0); 2];
+/// Where each (cx & 7, cz & 7) was put last: `slot`'s first guess.
+static mut SLOT_HINT: [u8; 64] = [0; 64];
+/// How far past the point where another pair of chunks is nearer the old pair
+/// is kept, in blocks: pacing over that point must not make chunks each time.
+const CORNER_KEEP: i32 = 2;
+
+fn corner_of(old: i32, b: i32) -> i32 {
+    let from = old * CW + CW / 2;
+    if b >= from - CORNER_KEEP && b < from + CW + CORNER_KEEP {
+        old
+    } else {
+        floor_div(b - CW / 2, CW)
+    }
+}
+
+pub fn stand(seat: usize, bx: i32, bz: i32) {
+    unsafe {
+        let c = CORNER[seat];
+        CORNER[seat] = (corner_of(c.0, bx), corner_of(c.1, bz));
+        if CORNER[seat] != c {
+            WANT_MAX = NCHUNKS;
+        }
+        STAND[seat] = (bx, bz);
+    }
+}
+
+/// Both players are at (bx, bz): a world opening, a journey.
+pub fn gather(bx: i32, bz: i32) {
+    if crate::duo::ON {
+        stand(0, bx, bz);
+        stand(1, bx, bz);
+        duo_choose();
+    }
+}
+
+/// The chunks wanted, the first `WANT_N` of them; and which way each seat looks (Q12
+/// sine and cosine of the yaw).
+static mut WANT: [(i32, i32); NCHUNKS] = [(0, 0); NCHUNKS];
+static mut WANT_N: usize = 0;
+/// The first of them that are no extras, and how many may be wanted at present:
+/// fewer after `duo_shed` until a player gets somewhere else.
+static mut WANT_BASE: usize = 0;
+static mut WANT_MAX: usize = NCHUNKS;
+static mut LOOKS: [(i32, i32); 2] = [(0, 4096); 2];
+
+fn duo_wanted(cx: i32, cz: i32) -> bool {
+    let mut k = 0;
+    while k < unsafe { WANT_N } {
+        if unsafe { WANT[k] } == (cx, cz) {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// Work out `WANT` from where the players stand and look.
+#[inline(never)]
+fn duo_choose() {
+    unsafe {
+        let old = WANT;
+        let old_n = WANT_N;
+        WANT_N = 0;
+        let mut k = 0;
+        while k < 8 {
+            let c = CORNER[k >> 2];
+            let at = (c.0 + (k & 1) as i32, c.1 + (k >> 1 & 1) as i32);
+            if !duo_wanted(at.0, at.1) {
+                WANT[WANT_N] = at;
+                WANT_N += 1;
+            }
+            k += 1;
+        }
+        WANT_BASE = WANT_N;
+        let mut seat = 0;
+        let mut none = 0;
+        while WANT_N < WANT_MAX && none < 2 {
+            let (bx, bz) = STAND[seat];
+            let (sy, cy) = LOOKS[seat];
+            let (pcx, pcz) = (floor_div(bx, CW), floor_div(bz, CW));
+            let (mut best, mut best_v) = ((0, 0), i32::MIN);
+            let mut i = 0;
+            while i < 9 {
+                let at = (pcx + i % 3 - 1, pcz + i / 3 - 1);
+                i += 1;
+                if duo_wanted(at.0, at.1) {
+                    continue;
+                }
+                let (mx, mz) = (at.0 * CW + CW / 2 - bx, at.1 * CW + CW / 2 - bz);
+                let gap = (mx.abs().max(mz.abs()) - CW / 2).max(0);
+                if gap >= crate::DRAW_BLOCKS {
+                    continue;
+                }
+                // How far ahead of him it is, less how far off; and one already
+                // here is kept over one a little better.
+                let mut v = ((mx * sy + mz * cy) >> 12) - gap;
+                let mut k = 0;
+                while k < old_n {
+                    if old[k] == at {
+                        v += 6;
+                    }
+                    k += 1;
+                }
+                if v > best_v {
+                    best_v = v;
+                    best = at;
+                }
+            }
+            if best_v == i32::MIN {
+                none += 1;
+            } else {
+                none = 0;
+                WANT[WANT_N] = best;
+                WANT_N += 1;
+            }
+            seat ^= 1;
+        }
+    }
+}
+
+fn resident(cx: i32, cz: i32) -> bool {
+    let s = slot(cx, cz);
+    unsafe { CHUNKS[s].loaded && CHUNKS[s].cx == cx && CHUNKS[s].cz == cz }
+}
+
+#[inline(always)]
+fn duo_slot(cx: i32, cz: i32) -> usize {
+    let s = unsafe { SLOT_HINT[(cx & 7 | (cz & 7) << 3) as usize] } as usize;
+    if unsafe { CHUNKS[s].cx == cx && CHUNKS[s].cz == cz } {
+        s
+    } else {
+        duo_find(cx, cz)
+    }
+}
+
+/// The slot chunk (cx, cz) is in, or slot 0 -- which then holds another chunk,
+/// and every caller checks.
+#[inline(never)]
+fn duo_find(cx: i32, cz: i32) -> usize {
+    let mut s = 0;
+    while s < NCHUNKS {
+        if unsafe { CHUNKS[s].cx == cx && CHUNKS[s].cz == cz } {
+            unsafe { SLOT_HINT[(cx & 7 | (cz & 7) << 3) as usize] = s as u8 };
+            return s;
+        }
+        s += 1;
+    }
+    0
+}
+
+/// The slot to make chunk (cx, cz) in: its own if it has one, else the unwanted
+/// chunk farthest from both players. There is always one: no more are wanted than
+/// there are slots, and this one is wanted and has none.
+#[inline(never)]
+fn duo_claim(cx: i32, cz: i32) -> usize {
+    let (mut best, mut best_d) = (0, -1);
+    let mut s = 0;
+    unsafe {
+        while s < NCHUNKS {
+            let c = &CHUNKS[s];
+            if c.cx == cx && c.cz == cz {
+                best = s;
+                break;
+            }
+            let d = if !c.loaded {
+                i32::MAX
+            } else if duo_wanted(c.cx, c.cz) {
+                -1
+            } else {
+                chunk_gap(c.cx, c.cz)
+            };
+            if d > best_d {
+                best = s;
+                best_d = d;
+            }
+            s += 1;
+        }
+        SLOT_HINT[(cx & 7 | (cz & 7) << 3) as usize] = best as u8;
+        // Marked now, so no other lookup finds the chunk that was here.
+        CHUNKS[best].cx = cx;
+        CHUNKS[best].cz = cz;
+    }
+    best
+}
+
+/// The faces or the blocks of chunk `keep` have no room left: throw out a chunk, one
+/// nobody wants or else the last extra. Losing the far end of a view beats holes in
+/// the ground near by. False if there is none to spare.
+#[inline(never)]
+#[optimize(size)]
+fn duo_shed(keep: usize) -> bool {
+    unsafe {
+        let busy = |s: usize| s == keep || s == MESH_S || s == EDIT_MESH_S || s == GEN_S;
+        let mut v = usize::MAX;
+        let mut s = 0;
+        while s < NCHUNKS {
+            if CHUNKS[s].loaded && !busy(s) && !duo_wanted(CHUNKS[s].cx, CHUNKS[s].cz) {
+                v = s;
+            }
+            s += 1;
+        }
+        if v == usize::MAX {
+            if WANT_N <= WANT_BASE {
+                return false;
+            }
+            WANT_N -= 1;
+            WANT_MAX = WANT_N;
+            let (cx, cz) = WANT[WANT_N];
+            v = slot(cx, cz);
+            if !resident(cx, cz) || busy(v) {
+                return false;
+            }
+        }
+        if MESH_SCRATCH_OWNER == v {
+            MESH_SCRATCH_OWNER = usize::MAX;
+        }
+        if CHUNKS[v].face_slot != NO_SLOT {
+            POOL_OWNER[CHUNKS[v].face_slot as usize] = usize::MAX;
+            CHUNKS[v].face_slot = NO_SLOT;
+        }
+        CHUNKS[v].loaded = false;
+        CHUNKS[v].dirty = false;
+        CHUNKS[v].cx = i32::MIN + v as i32;
+        CHUNKS[v].cz = i32::MIN;
+        CHUNK_SRC_N[v] = 0;
+        rle::free(v);
+        true
+    }
+}
+
+/// No slot holds a chunk any more: give each a place no lookup asks for.
+fn duo_forget() {
+    if crate::duo::ON {
+        let mut s = 0;
+        while s < NCHUNKS {
+            unsafe {
+                CHUNKS[s].cx = i32::MIN + s as i32;
+                CHUNKS[s].cz = i32::MIN;
+            }
+            s += 1;
+        }
+    }
+}
+
+/// Every chunk the loaded ring should have, `f(cx, cz)` until it returns false.
+fn ring(mut f: impl FnMut(i32, i32) -> bool) {
+    let mut k = 0;
+    while k < unsafe { WANT_N } {
+        let (cx, cz) = unsafe { WANT[k] };
+        if !f(cx, cz) {
+            return;
+        }
+        k += 1;
+    }
 }
 
 // --- fixed-point value noise ---
@@ -2131,7 +2414,7 @@ pub const PRECIP_RAIN: u8 = 1;
 pub const PRECIP_SNOW: u8 = 2;
 #[inline(never)]
 pub fn precipitation(wx: i32, wz: i32) -> u8 {
-    if unsafe { DIM } != DIM_OVERWORLD {
+    if dim_of(wx) != DIM_OVERWORLD {
         return PRECIP_NONE;
     }
     if crate::mode::flat() || crate::mode::sky() {
@@ -2585,8 +2868,110 @@ pub const DIM_INFERNO: u8 = 1;
 pub const DIM_VOID: u8 = 2;
 static mut DIM: u8 = DIM_OVERWORLD;
 
+/// The dimension of whoever this is asked for: in splitscreen, the pass's player.
 pub fn dimension() -> u8 {
     unsafe { DIM }
+}
+
+// In splitscreen the players may be in two dimensions at once. All of RAM is then
+// one space: the Inferno lies `STRIP` blocks east of the Overworld and the Void as
+// far west, so that blocks, mobs, fluids and the rest stay apart by being far
+// apart. Coordinates are "placed" while the game runs and true in what is kept:
+// the edit store, the save, and what the player reads. An i16 holds a placed
+// column. In the one-player build the two are the same.
+const STRIP: i32 = 24_576;
+/// Half the room of the Inferno and the Void there, less the view's reach; and
+/// of the Overworld, whose neighbours are theirs.
+const STRIP_HALF: i32 = 8_192 - 32;
+const MAIN_HALF: i32 = 16_384 - 32;
+/// The world's border in every dimension: the columns -EDGE..EDGE, which are the
+/// ones the edit store can hold.
+const EDGE: i32 = 16_384;
+
+/// What to add to a true block column x of dimension `dim` to place it.
+#[inline(always)]
+pub fn off(dim: u8) -> i32 {
+    if !crate::duo::ON || dim == DIM_OVERWORLD {
+        0
+    } else if dim == DIM_INFERNO {
+        STRIP
+    } else {
+        -STRIP
+    }
+}
+
+/// The dimension the placed block column x is in.
+#[inline(always)]
+pub fn dim_of(bx: i32) -> u8 {
+    if !crate::duo::ON {
+        unsafe { DIM }
+    } else if bx >= STRIP - 8_192 {
+        DIM_INFERNO
+    } else if bx < 8_192 - STRIP {
+        DIM_VOID
+    } else {
+        DIM_OVERWORLD
+    }
+}
+
+/// The dimension of placed column x, and its true x.
+#[inline(always)]
+pub fn true_x(bx: i32) -> (u8, i32) {
+    let d = dim_of(bx);
+    (d, bx - off(d))
+}
+
+/// `true_x` for a chunk.
+#[inline(always)]
+pub fn true_cx(cx: i32) -> (u8, i32) {
+    let d = dim_of(cx * CW);
+    (d, cx - off(d) / CW)
+}
+
+/// Is a thing kept with dimension `d` in RAM's world now?
+#[inline(always)]
+pub fn in_ram(d: u8) -> bool {
+    crate::duo::ON || d == unsafe { DIM }
+}
+
+/// The pass's player stands in placed column x.
+pub fn sit(bx: i32) {
+    if crate::duo::ON {
+        unsafe { DIM = dim_of(bx) };
+    }
+}
+
+/// The first and last placed column x of dimension `dim` a player may stand in.
+/// Splitscreen's dimensions lie side by side, so there the room is less.
+#[inline]
+pub fn room_x(dim: u8) -> (i32, i32) {
+    let h = if !crate::duo::ON {
+        EDGE
+    } else if dim == DIM_OVERWORLD {
+        MAIN_HALF
+    } else {
+        STRIP_HALF
+    };
+    (off(dim) - h, off(dim) + h - 1)
+}
+
+/// The same for z, which no other dimension shares.
+pub const ROOM_Z: (i32, i32) = (-EDGE, EDGE - 1);
+
+/// The nearest placed column to (x, z) in dimension `dim`'s room with `margin`
+/// columns to spare.
+pub fn keep_in(dim: u8, x: i32, z: i32, margin: i32) -> (i32, i32) {
+    let (x0, x1) = room_x(dim);
+    (
+        x.clamp(x0 + margin, x1 - margin),
+        z.clamp(ROOM_Z.0 + margin, ROOM_Z.1 - margin),
+    )
+}
+
+/// Is placed column (x, z) past the world's border?
+pub fn past_edge(x: i32, z: i32) -> bool {
+    let x = true_x(x).1;
+    x < -EDGE || x >= EDGE || z < -EDGE || z >= EDGE
 }
 
 /// Switch dimensions and rebuild the ring around `(bx, bz)`. The caller moves
@@ -2598,6 +2983,12 @@ pub fn dimension() -> u8 {
 /// writes -- the return portal above all -- would land in an unloaded slot and
 /// be silently dropped, leaving the player in the Inferno with no way home.
 pub fn set_dimension<F: FnMut(usize, usize)>(dim: u8, bx: i32, bz: i32, mut progress: F) {
+    if crate::duo::ON {
+        // The other player's chunks stay; main's `duo_fill` makes this one's.
+        unsafe { DIM = dim };
+        recenter(bx, bz);
+        return;
+    }
     unsafe {
         if DIM == dim {
             return;
@@ -2641,7 +3032,24 @@ fn sync_init(wx: i32, wz: i32, progress: &mut dyn FnMut(usize, usize)) {
     }
     let total = (NCHUNKS * 2) as usize; // gen ticks + mesh ticks (upper bound)
     let mut done = 0usize;
-    let boot_r = GRID / 2;
+    if crate::duo::ON {
+        // A chunk half made or half meshed belongs to the world left behind.
+        unsafe {
+            GEN_S = usize::MAX;
+            MESH_S = usize::MAX;
+            EDIT_MESH_S = usize::MAX;
+            MESH_SCRATCH_OWNER = usize::MAX;
+        }
+        duo_forget();
+        gather(wx, wz);
+        ring(|cx, cz| {
+            gen_chunk(duo_claim(cx, cz), cx, cz);
+            done += 1;
+            progress(done, total);
+            true
+        });
+    }
+    let boot_r = if crate::duo::ON { -1 } else { GRID / 2 };
     let mut j = -boot_r;
     while j <= boot_r {
         let mut i = -boot_r;
@@ -2768,7 +3176,8 @@ fn gen_end_column(blk: &mut [u8; CHUNK_VOL], lx: usize, lz: usize, wx: i32, wz: 
 fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     let end = (from + count).min(CHUNK_AREA);
-    if unsafe { DIM } == DIM_VOID {
+    let (dim, ox) = true_x(ox);
+    if dim == DIM_VOID {
         let mut col = from;
         while col < end {
             let lx = col % CWU;
@@ -2778,7 +3187,7 @@ fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
         }
         return col;
     }
-    if unsafe { DIM } == DIM_INFERNO {
+    if dim == DIM_INFERNO {
         let mut col = from;
         while col < end {
             let lx = col % CWU;
@@ -2912,7 +3321,7 @@ fn decorate_columns(cx: i32, cz: i32, from: usize, count: usize) -> usize {
     let oz = cz * CW;
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     let end = (from + count).min(CHUNK_AREA);
-    if unsafe { DIM } != DIM_OVERWORLD {
+    if dim_of(ox) != DIM_OVERWORLD {
         return end; // no trees, flowers or grass off-world
     }
     let mut col = from;
@@ -2965,7 +3374,8 @@ fn publish_chunk(s: usize, cx: i32, cz: i32) {
         // walked up to were dead until something beside them changed.
         if GEN_CIRCUITS {
             GEN_CIRCUITS = false;
-            crate::EDITS.for_chunk(DIM, cx, cz, |lx, ly, lz, b| {
+            let (dim, tcx) = true_cx(cx);
+            crate::EDITS.for_chunk(dim, tcx, cz, |lx, ly, lz, b| {
                 let b = crate::bstate::migrate(b);
                 if crate::redstone::emits(crate::kind_of(b)) {
                     crate::redstone::note(cx * CW + lx as i32, ly as i32, cz * CW + lz as i32, b);
@@ -3007,7 +3417,7 @@ const SYNC_ROOM: usize = 2048;
 /// Called when generation reaches the pack phase, and by `finish_chunk` before
 /// its whole-chunk pack.
 fn replay_edits(cx: i32, cz: i32) {
-    let dim = unsafe { DIM };
+    let (dim, tcx) = true_cx(cx);
     let (x0, z0) = (cx * CW, cz * CW);
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     unsafe {
@@ -3024,11 +3434,11 @@ fn replay_edits(cx: i32, cz: i32) {
         // full store cannot put the whole spike back -- and waits while the
         // store has room to spare.
         if crate::EDITS.room() < SYNC_ROOM && (cx ^ cz) & 3 == 0 {
-            crate::EDITS.sync_chunk(dim, cx, cz, |cell, b| {
+            crate::EDITS.sync_chunk(dim, tcx, cz, |cell, b| {
                 crate::bstate::migrate(b) != blk[cell as usize]
             });
         }
-        crate::EDITS.for_chunk(dim, cx, cz, |lx, ly, lz, b| {
+        crate::EDITS.for_chunk(dim, tcx, cz, |lx, ly, lz, b| {
             let b = crate::bstate::migrate(b);
             blk[lidx(lx, ly, lz)] = b;
             GEN_CIRCUITS |= crate::redstone::emits(crate::kind_of(b));
@@ -3041,7 +3451,7 @@ fn replay_edits(cx: i32, cz: i32) {
 
 fn finish_chunk(s: usize, cx: i32, cz: i32) {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
-    if unsafe { DIM } == DIM_OVERWORLD && !crate::mode::flat() {
+    if dim_of(cx * CW) == DIM_OVERWORLD && !crate::mode::flat() {
         carve_caves(cx, cz);
         // Rooms are overworld terrain: a Sky Islands world is thin floating
         // columns, and a room there would hollow the island rather than sit in
@@ -3577,10 +3987,14 @@ pub fn explode(x: i32, y: i32, z: i32, power: i32, seed: u32) -> bool {
             fz: (z - cz * BLOCK) << 10,
             power,
             seed,
-            near: (floor_div(cx, CW) - PLAYER_CX)
-                .abs()
-                .max((floor_div(cz, CW) - PLAYER_CZ).abs())
-                <= RENDER_R,
+            near: if crate::duo::ON {
+                duo_wanted(floor_div(cx, CW), floor_div(cz, CW))
+            } else {
+                (floor_div(cx, CW) - PLAYER_CX)
+                    .abs()
+                    .max((floor_div(cz, CW) - PLAYER_CZ).abs())
+                    <= RENDER_R
+            },
         };
         BQ_LEN += 1;
     }
@@ -4003,7 +4417,7 @@ fn blast_column(job: &BlastJob, x: i32, z: i32, mask: u32) {
 fn blast_log(job: &BlastJob) {
     let r = crate::blast::REACH_CELLS;
     let side = crate::blast::SIDE as i32;
-    let dim = dimension();
+    let dim = dim_of(job.cx);
     let (lo_x, hi_x) = (job.cx - r, job.cx + r);
     let (lo_z, hi_z) = (job.cz - r, job.cz + r);
     let out = unsafe {
@@ -4066,7 +4480,7 @@ fn blast_log(job: &BlastJob) {
                             y0 = y0.max(1);
                             y1 = y1.min(CH - 1);
                             out[n] = crate::edits::Run {
-                                x: x as i16,
+                                x: (x - off(dim)) as i16,
                                 z: z as i16,
                                 y0: y0 as u8,
                                 y1: y1 as u8,
@@ -4120,7 +4534,7 @@ fn blast_log_flush(dim: u8, runs: &[crate::edits::Run]) {
     let mut i = 0usize;
     while i < runs.len() {
         if ov[i] {
-            blast_log_cells(&runs[i..i + 1]);
+            blast_log_cells(dim, &runs[i..i + 1]);
             i += 1;
             continue;
         }
@@ -4132,7 +4546,7 @@ fn blast_log_flush(dim: u8, runs: &[crate::edits::Run]) {
         let ok = crate::edit_log_runs(dim, &runs[start..i]);
         if !ok {
             // No room after all: this stretch has to go in a cell at a time.
-            blast_log_cells(&runs[start..i]);
+            blast_log_cells(dim, &runs[start..i]);
         }
     }
 }
@@ -4141,7 +4555,7 @@ fn blast_log_flush(dim: u8, runs: &[crate::edits::Run]) {
 /// split the record it lands in).
 #[inline(never)]
 #[optimize(size)]
-fn blast_log_cells(runs: &[crate::edits::Run]) {
+fn blast_log_cells(dim: u8, runs: &[crate::edits::Run]) {
     let mut i = 0;
     while i < runs.len() {
         let r = runs[i];
@@ -4149,7 +4563,7 @@ fn blast_log_cells(runs: &[crate::edits::Run]) {
         while z <= r.z as i32 + r.dz as i32 {
             let mut y = r.y0 as i32;
             while y <= r.y1 as i32 {
-                crate::edit_log_cell_plain(r.x as i32, y, z, AIR);
+                crate::edit_log_cell_plain(r.x as i32 + off(dim), y, z, AIR);
                 y += 1;
             }
             z += 1;
@@ -4176,6 +4590,9 @@ static mut CLAIM_ONLY: u32 = 0;
 /// cosine of the yaw), once a frame before the streaming.
 pub fn set_view(x: i32, z: i32, sy: i32, cy: i32) {
     unsafe { VIEW = (x, z, sy, cy) };
+    if crate::duo::ON {
+        unsafe { LOOKS[crate::duo::seat()] = (sy, cy) };
+    }
 }
 
 /// Could any of chunk (cx, cz) be on screen? The test the renderer applies to
@@ -4602,8 +5019,10 @@ pub fn fluid_tick() {
     // of lava cannot spin.
     // Lava every 6th step (Java's 30 game ticks) in the overworld, every 2nd
     // (the Nether's 10) in the Inferno (minecraft.wiki/w/Lava).
-    let lava_every = if unsafe { DIM } == DIM_INFERNO { 2 } else { 6 };
-    let lava_turn = unsafe { FLUID_PHASE % lava_every == 0 };
+    let phase = unsafe { FLUID_PHASE };
+    let turn = |x: i32| phase % if dim_of(x) == DIM_INFERNO { 2 } else { 6 } == 0;
+    #[cfg(not(feature = "duo"))]
+    let lava_turn = turn(0);
     unsafe { FLUID_PHASE = FLUID_PHASE.wrapping_add(1) };
     let mut t = Touched {
         n: 0,
@@ -4623,6 +5042,8 @@ pub fn fluid_tick() {
             FQ_LEN -= 1;
             (FQ_X[i], FQ_Y[i], FQ_Z[i])
         };
+        #[cfg(feature = "duo")]
+        let lava_turn = turn(x);
         if !lava_turn && is_lava(get(x, y, z)) {
             fq_push(x, y, z);
             deferred += 1;
@@ -5181,7 +5602,7 @@ pub fn dirty_loaded() {
 /// Top ground block (surface + 1) at a column, for spawning. Skips fluids and
 /// vegetation so a tree trunk never reads as the surface.
 pub fn surface_y(wx: i32, wz: i32) -> i32 {
-    if unsafe { DIM } == DIM_INFERNO {
+    if dim_of(wx) == DIM_INFERNO {
         // Scanning down from the roof would land you inside it. Walk UP from
         // the floor to the first open pair of blocks instead.
         let mut y = 1;
@@ -6164,7 +6585,13 @@ fn mesh_dir(s: usize, dir: usize, mut n: usize) -> usize {
 /// to the renderer and to a streaming commit already part-way through its copy.
 #[inline(never)]
 fn arena_alloc(p: usize, n: usize) -> usize {
-    let got = arena_alloc_inner(p, n);
+    let mut got = arena_alloc_inner(p, n);
+    if crate::duo::ON {
+        while got < n && duo_shed(unsafe { POOL_OWNER[p] }) {
+            unsafe { POOL_CAP[p] = 0 };
+            got = arena_alloc_inner(p, n);
+        }
+    }
     #[cfg(feature = "ram-stress")]
     arena_check(p, got);
     got
@@ -6426,7 +6853,7 @@ pub fn update_view_rects(cam: &Camera, rows: [[i32; 3]; 3]) {
     // Tangents of the half angles, with four pixels to spare for the seam seal,
     // and the far plane a block further than the farthest face centre drawn.
     let tx = (crate::proj_cx() as i32 + 4) * 256 / PROJ_H;
-    let ty = 124 * 256 / PROJ_H;
+    let ty = (crate::mid_y() as i32 + 4) * 256 / PROJ_H;
     let far = crate::DRAW_BLOCKS + 1;
     let mut c = [[0i32; 3]; 4];
     let mut i = 0;
@@ -6915,6 +7342,8 @@ pub fn boot_prepare(wx: i32, wz: i32) {
         }
         PLAYER_CX = floor_div(wx, CW);
         PLAYER_CZ = floor_div(wz, CW);
+        duo_forget();
+        gather(wx, wz);
     }
 }
 
@@ -6965,6 +7394,10 @@ pub fn recenter(wx: i32, wz: i32) {
         PLAYER_BX = wx;
         PLAYER_BZ = wz;
     }
+    if crate::duo::ON {
+        stand(crate::duo::seat(), wx, wz);
+        duo_choose();
+    }
     free_far_slots(); // give back slots of chunks now out of view
                       // Start the amortized gen of at most ONE missing chunk (gen_tick fills it over
                       // ~8 frames, then it meshes; all beyond the far plane, so it loads before it's
@@ -6976,9 +7409,18 @@ pub fn recenter(wx: i32, wz: i32) {
     }
     // Pick the NEAREST missing chunk so the chunks the player is about to see are
     // generated before the ones at the far edge of the ring.
-    let half = GRID / 2;
+    let half = if crate::duo::ON { -1 } else { GRID / 2 };
     let mut best_d = i32::MAX;
     let (mut best_cx, mut best_cz) = (0, 0);
+    if crate::duo::ON {
+        ring(|cx, cz| {
+            if !resident(cx, cz) && chunk_gap(cx, cz) < best_d {
+                best_d = chunk_gap(cx, cz);
+                (best_cx, best_cz) = (cx, cz);
+            }
+            true
+        });
+    }
     let mut j = -half;
     while j <= half {
         let mut i = -half;
@@ -7004,7 +7446,11 @@ pub fn recenter(wx: i32, wz: i32) {
         // column-batch per frame). With RENDER_R one ring wider than the draw
         // distance, this chunk is beyond the far plane and finishes (gen + mesh)
         // before the player can see it -- smooth AND complete.
-        let s = slot(best_cx, best_cz);
+        let s = if crate::duo::ON {
+            duo_claim(best_cx, best_cz)
+        } else {
+            slot(best_cx, best_cz)
+        };
         unsafe {
             if MESH_S == s {
                 abort_stream_mesh();
@@ -7076,7 +7522,7 @@ pub fn gen_tick() {
                 if GEN_COL >= CHUNK_AREA {
                     // Caves need every column in place, and ores come after them
                     // so a vein can show in a cave wall (as in Alpha).
-                    GEN_PHASE = if DIM == DIM_OVERWORLD && !crate::mode::flat() {
+                    GEN_PHASE = if dim_of(GEN_CX * CW) == DIM_OVERWORLD && !crate::mode::flat() {
                         CAVE_I = 0;
                         CAVE_T = -1;
                         1
@@ -7108,7 +7554,7 @@ pub fn gen_tick() {
             }
             2 => {
                 let (cx, cz, from) = (GEN_CX, GEN_CZ, GEN_COL);
-                if crate::mode::flat() && DIM == DIM_OVERWORLD {
+                if crate::mode::flat() && dim_of(GEN_CX * CW) == DIM_OVERWORLD {
                     GEN_COL = CHUNK_AREA;
                 } else {
                     GEN_COL = StreamStack::run(|| decorate_columns(cx, cz, from, DECORATE_BATCH));
@@ -7190,6 +7636,24 @@ pub fn stream_backlog() -> (u32, u32) {
             far += 1;
         }
         let mesh_s = MESH_S;
+        if crate::duo::ON {
+            ring(|cx, cz| {
+                let s = slot(cx, cz);
+                let there = resident(cx, cz);
+                let holed = !there || CHUNKS[s].face_slot == NO_SLOT;
+                if holed || mesh_s == s || CHUNKS[s].dirty {
+                    // The ring ends where the view does: it is a hole he could
+                    // see as soon as he is a few blocks nearer.
+                    if holed && chunk_gap(cx, cz) < SEE_BLOCKS {
+                        near += 1;
+                    } else {
+                        far += 1;
+                    }
+                }
+                true
+            });
+            return (near, far);
+        }
         let half = GRID / 2;
         let mut j = -half;
         while j <= half {
@@ -7241,6 +7705,14 @@ pub enum LoadStage {
 #[inline(never)]
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 pub fn load_stage() -> LoadStage {
+    if crate::duo::ON {
+        let mut all = true;
+        ring(|cx, cz| {
+            all = resident(cx, cz);
+            all
+        });
+        return if all { LoadStage::Meshes } else { LoadStage::Terrain };
+    }
     unsafe {
         let half = GRID / 2;
         let mut j = -half;
@@ -7272,10 +7744,15 @@ const SEE_BLOCKS: i32 = crate::DRAW_BLOCKS - 2;
 /// (cx, cz), by the larger of the two axes.
 #[inline(always)]
 fn chunk_gap(cx: i32, cz: i32) -> i32 {
-    let (bx, bz) = unsafe { (PLAYER_BX, PLAYER_BZ) };
-    let dx = (cx * CW - bx).max(bx - (cx * CW + CW - 1)).max(0);
-    let dz = (cz * CW - bz).max(bz - (cz * CW + CW - 1)).max(0);
-    dx.max(dz)
+    let gap = |(bx, bz): (i32, i32)| {
+        let dx = (cx * CW - bx).max(bx - (cx * CW + CW - 1)).max(0);
+        let dz = (cz * CW - bz).max(bz - (cz * CW + CW - 1)).max(0);
+        dx.max(dz)
+    };
+    if crate::duo::ON {
+        return unsafe { gap(STAND[0]).min(gap(STAND[1])) };
+    }
+    gap(unsafe { (PLAYER_BX, PLAYER_BZ) })
 }
 
 static mut ALLOW_CLAIM: bool = true;
@@ -7314,7 +7791,13 @@ pub fn stream_tick() {
                     && in_render_range(s)
                     && (CLAIM_ONLY == 0 || CLAIM_ONLY >> s & 1 != 0)
                 {
-                    let d = chunk_gap(CHUNKS[s].cx, CHUNKS[s].cz);
+                    let mut d = chunk_gap(CHUNKS[s].cx, CHUNKS[s].cz);
+                    // Two players: a hole goes before any mesh that is only out of
+                    // date. Lava flowing beside one player kept his chunk dirty and
+                    // nearest, and the land before the other was never meshed.
+                    if crate::duo::ON && CHUNKS[s].face_slot != NO_SLOT {
+                        d += 1 << 16;
+                    }
                     if d < best_d {
                         best_d = d;
                         best = s;
@@ -7569,7 +8052,7 @@ fn plane_in_frustum(
     // loop (iterating faces the per-face cull then discards, ~85% of all
     // iterated faces at a 28-block draw) into one MVMVA per plane.
     let zf = c.z + r;
-    if (c.y.abs() - r) * PROJ_H > zf * 200 {
+    if (c.y.abs() - r) * PROJ_H > zf * crate::cull_y() {
         return 0;
     }
     if (c.x.abs() - r) * PROJ_H > zf * crate::proj_cx() as i32 {
@@ -7578,7 +8061,7 @@ fn plane_in_frustum(
     let zn = c.z - r;
     if zn > 0
         && c.z + r <= far_lim
-        && (c.y.abs() + r) * PROJ_H <= zn * 200
+        && (c.y.abs() + r) * PROJ_H <= zn * crate::cull_y()
         && (c.x.abs() + r) * PROJ_H <= zn * crate::proj_cx() as i32
     {
         2
@@ -8064,7 +8547,7 @@ fn chunk_faces(
                 // paper over the min-corner sampling above).
                 let zs = z2 + r;
                 if zs > 0 {
-                    if (c.y.abs() - r) * PROJ_H > zs * 200 {
+                    if (c.y.abs() - r) * PROJ_H > zs * crate::cull_y() {
                         fc!(5, 1);
                         continue;
                     }

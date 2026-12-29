@@ -78,6 +78,7 @@ pub mod bow {
     include!(concat!(env!("OUT_DIR"), "/bow.rs"));
 }
 pub mod card;
+pub mod duo;
 /// LZSS match finder shared with the PS1 save writer.
 pub mod fastlz {
     include!(concat!(env!("OUT_DIR"), "/fastlz.rs"));
@@ -174,6 +175,8 @@ pub const FENCE_GATE: u8 = 127;
 pub const STICKY: u8 = 128;
 pub const PLATE_S: u8 = 129;
 pub const PLATE_W: u8 = 130;
+pub const COMPASS: u8 = 131;
+pub const LODESTONE: u8 = 132;
 pub const GUNPOWDER: u8 = 45;
 pub const DOOR_C: u8 = 46;
 pub const DOOR_O: u8 = 47;
@@ -293,6 +296,15 @@ pub const ITEM_DUR: [(u8, u16); 3] = [(BOW, 384), (FISHING_ROD, 64), (FLINT_STEE
 #[inline(always)]
 pub fn kind_of(b: u8) -> u8 {
     bstate::kind_of(b)
+}
+
+/// A shove a tick later, as in the game.
+pub fn fade(v: i32) -> i32 {
+    if (1..8).contains(&v) {
+        0
+    } else {
+        v - (v >> 3)
+    }
 }
 
 #[inline]

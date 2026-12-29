@@ -59,6 +59,10 @@ psx-pad = { path = "host/psx-pad" }
 psx-display = { path = "host/psx-display" }
 psx-vram = { package = "psx-vram-mini", path = "crates/psx-vram-mini" }
 
+[features]
+# The splitscreen program: `make pc` builds it as voxide-pc-split.
+split = ["voxide-native/duo"]
+
 [profile.release]
 opt-level = 3
 lto = "thin"

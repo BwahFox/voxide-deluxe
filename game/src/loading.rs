@@ -49,6 +49,8 @@ pub enum Kind {
     Void,
     /// The way home from either dimension, or back to the title.
     Overworld,
+    /// The disc's other program (one player, splitscreen) takes this one's place.
+    Program,
 }
 
 static mut KIND: Kind = Kind::Generate;
@@ -375,6 +377,8 @@ fn title(kind: Kind) -> &'static str {
         Kind::Inferno => "ENTERING THE INFERNO",
         Kind::Void => "ENTERING THE VOID",
         Kind::Overworld => "RETURNING TO THE OVERWORLD",
+        Kind::Program if crate::duo::ON => "STARTING ONE PLAYER",
+        Kind::Program => "STARTING SPLITSCREEN",
     }
 }
 
@@ -437,7 +441,15 @@ pub fn draw(
         }
     } else {
         centred(font, 132, title(kind), (0x80, 0x80, 0x80));
-        centred(font, 146, stage_line(stage), (0x5A, 0x5A, 0x5A));
+        // The code that would move a bar is what this load writes over: say what
+        // is happening and show none, rather than one that never fills.
+        let program = kind == Kind::Program;
+        let line = if program { "READING THE DISC" } else { stage_line(stage) };
+        centred(font, 146, line, (0x5A, 0x5A, 0x5A));
+        if program {
+            release_window();
+            return;
+        }
     }
     let x = SCREEN_W / 2 - BAR_W / 2;
     let bar_y = if slow {
