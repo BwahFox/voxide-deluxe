@@ -136,7 +136,7 @@ byte in the edit store and save payload.
 1.2.0 raises the in-RAM store to 20,000 records across 2,560 chunk names and
 packs the shape kind to 5 bits a record. It pays
 for the extra RAM from the render side (draw distance, world quads, AO) and
-keeps 1.1.3's plant density: 128 plant-pool quads and 192 per-chunk
+keeps 1.1.3's plant density: 224 quads for cross plants, 160 for built shapes and drops (shared 128 up to 1.4) and 192 per-chunk
 plant/shape entries. VOXS v28 spends 14 of the card's 15 data blocks on a world
 and keeps one for the settings file: `CARD_MAX` 106,404 B over 1,280 five-byte
 chunk headers. That holds 35,461 single-cell edits, a full 20,000-record store

@@ -10997,14 +10997,12 @@ const CROSS_PLANTS: bool = match option_env!("VOXIDE_PLANTS") {
 /// Inside this squared distance a plant draws both diagonals; past it, one.
 /// 8 blocks -- beyond that a cross sprite is a few pixels wide.
 const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
-const MAX_PLANT_QUADS: usize = 128; // quads a frame across plants, shapes and dust
-/// Quads kept back from the cross-sprite plants for shaped blocks and dust: a
-/// meadow's tufts, drawn first in chunk order, must not starve a door. Leaves
-/// 112 for cross plants.
-const SHAPE_RESERVE: usize = 16;
-/// Cross-sprite plants get their own 112-quad budget; the other 16 stay
-/// available for shaped blocks and drops even when they were emitted first.
-const CROSS_PLANT_QUADS: usize = MAX_PLANT_QUADS - SHAPE_RESERVE;
+/// Quads a frame for built shapes, drops and dust, and for cross-sprite plants.
+/// Neither can use the other's: a meadow must not starve a door, and the fences
+/// round a field used to fill a pool of 128 between them and leave no wheat.
+const SHAPE_QUADS: usize = 160;
+const CROSS_PLANT_QUADS: usize = 224;
+const MAX_PLANT_QUADS: usize = SHAPE_QUADS + CROSS_PLANT_QUADS;
 /// Adaptive cross-sprite distance: when the cross-plant quads get near their
 /// budget (shaped blocks and drops do not count), shrink the far plant radius
 /// quickly; only grow it back after staying well under the budget for a while,
@@ -11021,6 +11019,9 @@ static mut PLANT_CROSS_N: usize = 0;
 static mut PLANT_QUADS: [[QuadTexturedMaterial; MAX_PLANT_QUADS]; RENDER_ARENAS] =
     [[EMPTY_QUAD; MAX_PLANT_QUADS], [EMPTY_QUAD; MAX_PLANT_QUADS]];
 static mut PLANT_N: usize = 0;
+/// Where `PLANT_N` stops for all but the plants: their share, past the plants'
+/// quads already in the pool.
+static mut SHAPE_LIMIT: usize = SHAPE_QUADS;
 
 #[inline(always)]
 fn plant_scaled_far(base_far: i32, scale_q8: u16) -> i32 {
@@ -11113,7 +11114,10 @@ fn render_plants(cam: &Camera, tick: u32) {
         return;
     }
     scene::load_translation(Vec3I32::new(0, 0, 0)); // camera-relative, like mobs
-    unsafe { PLANT_N = 0 };
+    unsafe {
+        PLANT_N = 0;
+        SHAPE_LIMIT = SHAPE_QUADS;
+    }
     render_drops(cam, tick);
     let bt = unsafe { &BLOCK_TEX };
     let tint = face_tint(2); // top-face shade -> plants track day/night light
@@ -11136,7 +11140,7 @@ fn render_plants(cam: &Camera, tick: u32) {
             // With the quads used up nothing more of a shape can be drawn, and a
             // fenced field used to work out hundreds of faces past that point.
             // A sign's words are not in that pool.
-            if unsafe { PLANT_N } >= MAX_PLANT_QUADS && !bstate::is_sign(blk) {
+            if unsafe { PLANT_N >= SHAPE_LIMIT } && !bstate::is_sign(blk) {
                 return;
             }
             if !cell_in_view(cam, wx, wy, wz) {
@@ -11177,7 +11181,7 @@ fn render_plants(cam: &Camera, tick: u32) {
         // shaving the already-tiny distant half of each cross.
         let near_enough = plant_d2 < PLANT_SINGLE_D2;
         let ncross = if near_enough { 2 } else { 1 };
-        if cross_n + 2 > CROSS_PLANT_QUADS || unsafe { PLANT_N } + 2 > MAX_PLANT_QUADS {
+        if cross_n + 2 > CROSS_PLANT_QUADS {
             return;
         }
         // Sphere-vs-frustum on the cell centre, one GTE MVMVA (the rotation is
@@ -11245,6 +11249,7 @@ fn render_plants(cam: &Camera, tick: u32) {
                         QuadTexturedMaterial::WORDS,
                     );
                     PLANT_N = n + 1;
+                    SHAPE_LIMIT += 1;
                 }
                 cross_n += 1;
             }
@@ -11358,7 +11363,7 @@ fn emit_portal(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
             while pu0 < pu1 && row < h {
                 let py0 = cy0.max(y0 + row * BLOCK);
                 let py1 = cy1.min(y0 + (row + 1) * BLOCK);
-                if py0 < py1 && unsafe { PLANT_N } < MAX_PLANT_QUADS {
+                if py0 < py1 && unsafe { PLANT_N < SHAPE_LIMIT } {
                     // The piece's texels within its cell, v down from the top.
                     let (cu, cy) = (u0 + col * BLOCK, y0 + (row + 1) * BLOCK);
                     let uv = (
@@ -11821,7 +11826,7 @@ fn push_world_quad(
     tint: (u8, u8, u8),
     bias: i32,
 ) {
-    if unsafe { PLANT_N } >= MAX_PLANT_QUADS {
+    if unsafe { PLANT_N >= SHAPE_LIMIT } {
         return;
     }
     let Some(q) = project_quad_gte(cam, verts) else {
@@ -12529,7 +12534,7 @@ fn tick_drops(player: &Player) {
 #[optimize(size)]
 fn emit_drop_sprite(cam: &Camera, item: u8, x: i32, y: i32, z: i32, tick: u32, i: usize) {
     let (cdx, cdz) = (x - cam.x, z - cam.z);
-    if cdx * cdx + cdz * cdz < 16 * 16 || unsafe { PLANT_N } >= MAX_PLANT_QUADS {
+    if cdx * cdx + cdz * cdz < 16 * 16 || unsafe { PLANT_N >= SHAPE_LIMIT } {
         return;
     }
     let phase = ((tick >> 3).wrapping_add(i as u32 * 3) & 7) as i32;
