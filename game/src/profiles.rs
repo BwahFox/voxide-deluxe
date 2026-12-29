@@ -199,7 +199,11 @@ pub fn choose(font: &FontAtlas, fb: &mut screen::Screen) -> bool {
                         } else if index(&name).is_some() {
                             notice = "THAT NAME IS TAKEN";
                         } else {
-                            let base = unsafe { SETTINGS_PROFILE };
+                            let mut base = unsafe { SETTINGS_PROFILE };
+                            // The one-player calibration is the first pad's.
+                            if s == 1 {
+                                base.game_bytes[3..8].fill(0);
+                            }
                             notice = match keep(&name, &base) {
                                 CardSave::Saved => "SAVED TO THE CARD",
                                 CardSave::BlankCard => "CARD NOT FORMATTED: NOT SAVED",

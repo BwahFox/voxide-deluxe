@@ -34,6 +34,8 @@ pub enum Kind {
     Done,
     Resume,
     Controls,
+    /// Measure this pad's sticks (calibrate.rs).
+    Calibrate,
     SaveWorld,
     /// Start recording a demo (or open the stop-recording screen while one is
     /// active; menus.rs swaps the label).
@@ -161,12 +163,13 @@ const SOUND: [Row; 3] = [
     row("SFX VOLUME", Kind::Set(S_SFX)),
     apart("DONE", Kind::Done),
 ];
-const STICKS: [Row; 6] = [
+const STICKS: [Row; 7] = [
     row("LOOK SPEED X", Kind::Set(S_LOOK_SPEED)),
     row("INVERT LOOK Y", Kind::Set(S_INVERT_Y)),
     row("LOOK DEADZONE", Kind::Set(S_LOOK_DEADZONE)),
     row("MOVE DEADZONE", Kind::Set(S_MOVE_DEADZONE)),
     row("LOOK SPEED Y", Kind::Set(S_LOOK_SPEED_Y)),
+    row("CALIBRATE STICKS...", Kind::Calibrate),
     apart("DONE", Kind::Done),
 ];
 const GAMEPLAY: [Row; 6] = [

@@ -300,7 +300,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
         _ => false,
     };
     if crate::demo_run::recording()
-        && (locked_change || kind == Kind::ResetChunk)
+        && (locked_change || kind == Kind::ResetChunk || (cross && kind == Kind::Calibrate))
     {
         unsafe { OPT_MSG = "LOCKED WHILE RECORDING" };
         sfx::blip();
@@ -371,6 +371,17 @@ pub fn input(
             controls::open();
             clear_msg();
             Out::Controls
+        }
+        Kind::Calibrate => {
+            clear_msg();
+            if let Some(cal) = calibrate::run(fb, font) {
+                unsafe {
+                    STICK_CAL = cal;
+                    SETTINGS_DIRTY = true;
+                    SETTINGS_SAVE_STATUS = "";
+                }
+            }
+            Out::None
         }
         Kind::Cheats => {
             clear_msg();

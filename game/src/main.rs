@@ -24,6 +24,7 @@ mod torchlab;
 mod blocks;
 mod bow;
 mod bstate;
+mod calibrate;
 mod cardjob;
 mod card_icon;
 mod cardhead;
@@ -98,6 +99,7 @@ mod fastlz;
 #[allow(dead_code)]
 mod fastlz_v2;
 mod sleep;
+mod stickcal;
 #[cfg_attr(not(feature = "duo"), allow(dead_code))]
 #[macro_use]
 mod duo;
@@ -2621,7 +2623,7 @@ fn seat_statics(cloning: bool) {
         SET_INVERT_Y, SET_BOBBING, SET_COORDS, SET_SPRINT_TOGGLE, SET_SNEAK_TOGGLE, SNEAK_LATCH,
         CRAFT_TAB, CRAFT_HIDE, AT_BENCH, NAV_UP_T, NAV_DOWN_T, USE_HELD_T, SELECT_HOLD_T,
         SELECT_DROPPED, JUMP_DELAY, EQUIP_MSG, EQUIP_T, LAST_DEATH, LAST_DEATH_DIM, HAS_DEATH,
-        DEATH_TOAST_T, PROMPT_SLEEP, LIVE_STICK_CENTER, LIVE_STICK_CENTER_VALID, BLAST_KICK_X,
+        DEATH_TOAST_T, PROMPT_SLEEP, LIVE_STICK_CENTER, LIVE_STICK_CENTER_VALID, STICK_CAL, BLAST_KICK_X,
         BLAST_KICK_Z, STEP_ACC, STEP_N, STEP_PX, STEP_PZ, WAS_WET, HUD_NAME_T, HUD_NAME_LAST,
         BOW_KICK, XP_PENDING, PLANT_SCALE, PLANT_RELAX, LIGHT, FOG_RGB, CAVE,
     );
@@ -6673,6 +6675,7 @@ fn load_shared_settings() {
         SET_MOVE_DZ = SETTINGS_PROFILE.move_deadzone as i16;
         SET_LOOK_DZ = SETTINGS_PROFILE.look_deadzone as i16;
         SET_LOOK_PCT = SETTINGS_PROFILE.look_speed_percent as i32;
+        STICK_CAL.copy_from_slice(&SETTINGS_PROFILE.game_bytes[3..8]);
         SET_LOOK_PCT_Y = if SETTINGS_PROFILE.game_bytes[1] == 0 {
             100
         } else {
@@ -6701,6 +6704,7 @@ fn apply_player_settings(p: &Profile<5, 0>) {
         SET_MOVE_DZ = p.move_deadzone as i16;
         SET_LOOK_DZ = p.look_deadzone as i16;
         SET_LOOK_PCT = p.look_speed_percent as i32;
+        STICK_CAL.copy_from_slice(&p.game_bytes[3..8]);
         SET_LOOK_PCT_Y = if p.game_bytes[1] == 0 { 100 } else { p.game_bytes[1] as i32 };
         SET_INVERT_Y = p.invert_y();
         SET_BOBBING = p.game_flags() & BOBBING_ON != 0;
@@ -6721,6 +6725,7 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         SETTINGS_PROFILE.look_deadzone = SET_LOOK_DZ as u8;
         SETTINGS_PROFILE.look_speed_percent = SET_LOOK_PCT as u8;
         SETTINGS_PROFILE.game_bytes[1] = SET_LOOK_PCT_Y as u8;
+        SETTINGS_PROFILE.game_bytes[3..8].copy_from_slice(&*core::ptr::addr_of!(STICK_CAL));
         SETTINGS_PROFILE.set_invert_y(SET_INVERT_Y);
         SETTINGS_PROFILE.set_game_flag(TUTORIAL_OFF, !TUT_ENABLED);
         SETTINGS_PROFILE.set_game_flag(BOBBING_ON, SET_BOBBING);
@@ -7198,6 +7203,8 @@ static mut PADS: Controllers = Controllers::new();
 /// reads as neutral before the deadzone, without changing old demo playback.
 static mut LIVE_STICK_CENTER: [u8; 4] = [128; 4];
 static mut LIVE_STICK_CENTER_VALID: bool = false;
+/// The player's own calibration (CALIBRATE STICKS), which goes before the above.
+static mut STICK_CAL: stickcal::Cal = stickcal::NONE;
 /// Movement-stick full-speed radius (centred counts). The old 127-count
 /// endpoint left a full throw short of D-pad speed on worn pads; saturate at
 /// 100 instead so a full push matches D-pad walking/sprinting.
@@ -7219,15 +7226,18 @@ fn live_sticks(state: &PadState) -> ((i16, i16), (i16, i16)) {
     }
     let s = state.sticks;
     unsafe {
+        if STICK_CAL != stickcal::NONE {
+            let c = |a: usize, raw: u8| stickcal::correct(&*core::ptr::addr_of!(STICK_CAL), a, raw);
+            return ((c(0, s.left_x), c(1, s.left_y)), (c(2, s.right_x), c(3, s.right_y)));
+        }
         if !LIVE_STICK_CENTER_VALID {
-            // Wait for a near-rest sample so a stick held at boot is not
-            // baked in as the centre; 96 counts covers worn pads.
-            let rest = |v: u8| (v as i32 - 128).abs() <= 96;
+            // Only a sample near rest is the centre. This took any within 96
+            // counts, so a stick held a little at the start turned slower to
+            // that side for the whole session. Until then it is 128.
+            let rest = |v: u8| (v as i32 - 128).abs() <= 32;
             if rest(s.left_x) && rest(s.left_y) && rest(s.right_x) && rest(s.right_y) {
                 LIVE_STICK_CENTER = [s.left_x, s.left_y, s.right_x, s.right_y];
                 LIVE_STICK_CENTER_VALID = true;
-            } else {
-                return ((0, 0), (0, 0));
             }
         }
         let c = LIVE_STICK_CENTER;
