@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.3.1
+VoXide Deluxe (PSX)  -  v1.4.0
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -10,7 +10,28 @@ non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
 native PC port ships as a separate Linux x86_64 zip with the map editor and PC
 README.
 
-New in v1.3.1 (a fix for 1.3.0):
+New in v1.4.0 (the redstone release):
+- Repeaters: L2 cycles four delays. 3 stone and 2 redstone torches.
+- Stone buttons: a second of power. 1 stone.
+- Sticky pistons: bring back the block they touch. A piston and a magma paste.
+- Pressure plates: stone (2 stone) feels you and the creatures, wood (2 planks)
+  also dropped items and arrows.
+- TUTORIAL WORLD, in the WORLDS list on the title: a fenced path with a signed
+  stop for each thing worth knowing, from jumping to minecarts. SAVE WORLD keeps
+  your copy.
+- Circuits in a chunk you walk up to work at once. They could stay dead until
+  something beside them changed.
+- Creatures wait where the ground is not loaded instead of falling out of the
+  world. A sitting dog lost that way comes back up where it sat.
+- A shut door no longer vanishes when you stand right against it, and an empty
+  bottle can no longer be placed as a block.
+- A demo recorded with nine or more card blocks can no longer outgrow its file
+  and be lost; it stops with DEMO BUFFER FULL and can be saved.
+- Saves are VOXS v30. Worlds from 1.3 and the older formats back to v25 still
+  load, but 1.3 cannot read a world once 1.4 has saved it, so keep a copy if you
+  want to go back.
+
+Includes the v1.3.1 release (a fix for 1.3.0):
 - Touching a low ceiling with your head no longer shoves you a quarter of a
   block sideways. The 1.3.0 door push-out mistook a head resting on a ceiling
   for a body stuck in a block. Doors, gates and pistons still slide you out.

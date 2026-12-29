@@ -35,6 +35,7 @@ free RAM is read from the linker map (`__bss_end` against 0x801F7F00), not from 
 | 1.3.0 work in progress (mine demo crater-log pass; one loop pass per recorded demo frame) | 46,824 B (`psoxide-pgo ram`; cache/inline gates pass) |
 | 1.3.0 (1.18-style cave chambers, drawn square/triangle badges, door push-out, Sky Citadel demo retired) | 43,560 B (`psoxide-pgo ram`; 41,672 B boot-overlay headroom; cache/inline gates pass) |
 | 1.3.1 (ceiling push-out fix; demo audit is a separate build) | 43,144 B (`psoxide-pgo ram`; cache/inline gates pass) |
+| 1.4.0 (repeaters, buttons, sticky pistons, pressure plates, cells and items as separate id spaces, tutorial world, VOXS v30) | 28,952 B (`psoxide-pgo ram`; cache/inline gates pass) |
 
 1.2.0 spends draw distance and the world-quad/AO/UI pools on the 128-tall world
 and the 20,000-record edit store, keeping most of 1.1.3's plant density (128
