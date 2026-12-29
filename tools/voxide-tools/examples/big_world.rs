@@ -7,7 +7,10 @@ use voxide_tools::edits::{pages::{Store, LIMIT}, Edits};
 fn shifted(src: &[u8], by: i32) -> Option<Vec<u8>> {
     let mut plain = Box::new(Edits::new());
     plain.read_packed_direct(src, |b| b)?;
-    let mut out = plain.shifted_x(by * 16)?;
+    let mut out = Box::new(Edits::new());
+    if !plain.shift_x_into(by * 16, &mut out) {
+        return None;
+    }
     let mut buf = vec![0; 200_000];
     let n = out.write_packed(&mut buf);
     out.clear();

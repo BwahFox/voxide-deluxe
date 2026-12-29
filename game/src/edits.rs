@@ -4994,22 +4994,22 @@ impl Edits {
         Self::walk_packed(src, Some(self), fix, true, None)
     }
 
-    /// A copy `dx` blocks along x, for building test worlds.
+    /// Put a copy `dx` blocks along x into `out`, for building test worlds. False
+    /// if it leaves the world.
     #[cfg(not(target_arch = "mips"))]
-    pub fn shifted_x(&self, dx: i32) -> Option<Box<Edits>> {
-        let mut out = Box::new(Edits::new());
+    pub fn shift_x_into(&self, dx: i32, out: &mut Edits) -> bool {
         for dim in 0..3 {
             for i in self.dim_start(dim)..self.dim_end(dim) {
                 let mut r = self.get_rec(i);
                 r.x0 += dx;
                 r.x1 += dx;
                 if !(-16_000..16_000).contains(&r.x0) {
-                    return None;
+                    return false;
                 }
                 out.insert_sorted(dim, &r);
             }
         }
-        Some(out)
+        true
     }
 
     /// `read_packed_direct` for a store with less room than the save has edits:
