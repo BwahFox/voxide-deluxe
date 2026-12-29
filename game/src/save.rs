@@ -707,6 +707,10 @@ pub fn delete_world(slot: u8) -> bool {
 /// Statics for a copy in progress, sharing the save job and its staged writer.
 static mut JOB_COPY: bool = false;
 static mut COPY_DONE: bool = false;
+/// The copy goes back over this slot, with a new name in it: a rename.
+static mut RENAME: Option<u8> = None;
+/// The renamed world is the one in memory, which takes the name when it is done.
+static mut RENAME_CUR: bool = false;
 
 /// Start copying a saved world into the first free slot. Returns None when
 /// the card job has started, otherwise the message for the refusal. The source
@@ -731,7 +735,61 @@ pub fn copy_world(slot: u8) -> Option<&'static str> {
     if len >= OFF_REGION + REGION_BYTES && buf[OFF_REGION] > 1 {
         return Some("SPLIT WORLD");
     }
+    begin_copy(len, None);
+    None
+}
+
+/// Start writing a saved world back under its own number with another name.
+/// Returns like [`copy_world`], and [`copy_poll`] finishes it. A save of an
+/// older version is stored unpacked by this, so one that would take more blocks
+/// than it has is refused; saving it in the game brings it up to date.
+#[inline(never)]
+#[optimize(size)]
+pub fn rename_world(e: &WorldEntry, name: &[u8; NAME_BYTES]) -> Option<&'static str> {
+    const FAILED: &str = "COULD NOT RENAME";
+    if crate::demo_run::playing() || busy() {
+        return Some(FAILED);
+    }
+    let src = world_name(e.slot);
+    let buf = unsafe { &mut BUF[..] };
+    let len = match card().read(world_name_str(&src), buf) {
+        Ok(len) if len <= MAX_PAYLOAD => len,
+        Err(McError::NoCard) => return Some("NO MEMORY CARD IN SLOT 1"),
+        _ => return Some(FAILED),
+    };
+    if !payload_valid(&buf[..len]) {
+        return Some(FAILED);
+    }
+    if layout(get_u16(buf, 4)).hdr < OFF_NAME + NAME_BYTES
+        || crate::demo::blocks_for_len(len) > e.blocks as usize
+    {
+        return Some("LOAD AND SAVE IT FIRST");
+    }
+    if buf[OFF_REGION] > 1 {
+        return Some("SPLIT WORLD");
+    }
+    let mut old = [b' '; NAME_BYTES];
+    old.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
+    // The list was read before the keyboard: another card may be in by now.
+    if clean_name(old) != e.name || get_i32(buf, OFF_WORLD + 12) as u32 != e.day {
+        return Some("CARD CHANGED");
+    }
     unsafe {
+        RENAME_CUR = OWNED
+            && CUR_SLOT == Some(e.slot)
+            && clean_name(old) == CUR_NAME
+            && get_i32(buf, OFF_WORLD) == crate::world::seed_extra();
+    }
+    buf[OFF_NAME..OFF_NAME + NAME_BYTES].copy_from_slice(&clean_name(*name));
+    begin_copy(len, Some(e.slot));
+    None
+}
+
+/// Hand the `len` bytes in BUF to the card job, for a free slot or for `over`.
+#[optimize(size)]
+fn begin_copy(len: usize, over: Option<u8>) {
+    unsafe {
+        RENAME = over;
         PREP = false;
         PREP_SPLIT = 0;
         PREP_DONE = 0;
@@ -743,7 +801,6 @@ pub fn copy_world(slot: u8) -> Option<&'static str> {
         FORMAT_OK = false;
         JOB.begin();
     }
-    None
 }
 
 /// One frame of a copy in progress. Some("") when it copied, Some(message)
@@ -760,7 +817,7 @@ pub fn copy_poll() -> Option<&'static str> {
             None => None,
             Some(Outcome::Full) => Some("MEMORY CARD FULL"),
             Some(Outcome::NoCard) | Some(Outcome::Removed) => Some("NO MEMORY CARD IN SLOT 1"),
-            Some(_) => Some("COPY FAILED"),
+            Some(_) => Some("COULD NOT WRITE THE CARD"),
         }
     }
 }
@@ -1726,6 +1783,9 @@ pub fn pump() -> Option<Outcome> {
                 if JOB_COPY {
                     JOB_COPY = false;
                     COPY_DONE = true;
+                    if RENAME.is_some() && RENAME_CUR {
+                        CUR_NAME.copy_from_slice(&BUF[OFF_NAME..OFF_NAME + NAME_BYTES]);
+                    }
                     return None;
                 }
                 if JOB_DEMO {
@@ -1868,6 +1928,7 @@ fn plan(card: &mut Card<Staged<'_, 'static, JOB_FRAMES>>) -> psx_mc::Result<()> 
                 }
             }
         }
+        None if copy => unsafe { RENAME },
         None => None,
     };
     let target = match own {

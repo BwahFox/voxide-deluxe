@@ -646,13 +646,18 @@ fn reload_worlds(
     }
 }
 
-/// Run a world copy to completion behind the memory-card screen. Returns
-/// None when the copy succeeded, otherwise the message to show.
+/// Run a world copy or rename to completion behind the memory-card screen.
+/// `refused` is what starting it returned. Returns None when it succeeded,
+/// otherwise the message to show.
 #[inline(never)]
 #[optimize(size)]
-fn copy_screen(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) -> Option<&'static str> {
-    if let Some(msg) = save::copy_world(slot) {
-        return Some(msg);
+fn copy_screen(
+    font: &FontAtlas,
+    fb: &mut screen::Screen,
+    refused: Option<&'static str>,
+) -> Option<&'static str> {
+    if refused.is_some() {
+        return refused;
     }
     loop {
         sfx::tick();
@@ -669,7 +674,8 @@ fn copy_screen(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) -> Option<&'
 const NEW_ROWS: usize = 2;
 
 /// Open the worlds menu. With `allow_create`, the first row creates a new
-/// world and the second opens the tutorial; saved worlds load on Cross, copy/backup on Select and delete on Square.
+/// world and the second opens the tutorial; saved worlds load on Cross, copy/backup on Select,
+/// rename on Start and delete on Square.
 #[inline(never)]
 #[optimize(size)]
 pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_create: bool) -> Action {
@@ -836,7 +842,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
         } else if pad.pressed_since(prev, button::SELECT) && sel >= create_rows {
             let slot = list.entries[sel - create_rows].slot;
             failed = false;
-            match copy_screen(font, fb, slot) {
+            match copy_screen(font, fb, save::copy_world(slot)) {
                 None => {
                     notice = "COPIED";
                     reload_worlds(font, fb, &mut list, &mut sel, create_rows);
@@ -847,6 +853,36 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     sfx::blip();
                 }
             }
+        } else if pad.pressed_since(prev, button::START) && sel >= create_rows {
+            notice = "";
+            failed = false;
+            sfx::blip();
+            let e = list.entries[sel - create_rows];
+            let mut n = NAME_BYTES;
+            while n > 0 && e.name[n - 1] == b' ' {
+                n -= 1;
+            }
+            if let Some((b, len)) =
+                edit_field(font, fb, "WORLD NAME (8 CHARS)", &e.name[..n], NAME_BYTES, allowed_name)
+            {
+                let name = crate::demo::name_field(&b[..len]);
+                if name != e.name {
+                    show_card_reading(font, fb);
+                    match copy_screen(font, fb, save::rename_world(&e, &name)) {
+                        None => {
+                            notice = "RENAMED";
+                            reload_worlds(font, fb, &mut list, &mut sel, create_rows);
+                            sfx::confirm();
+                        }
+                        Some(msg) => {
+                            notice = msg;
+                            sfx::blip();
+                        }
+                    }
+                }
+            }
+            prev = poll_pad().buttons;
+            continue;
         } else if pad.pressed_since(prev, button::SQUARE) && sel >= create_rows {
             confirm = true;
             failed = false;
@@ -935,10 +971,11 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             if list.count == 0 {
                 text(font, 100, "NO SAVE ON THIS CARD", crate::MC_INK);
             }
-            // The two secondary actions: copying a world and the demo list.
+            // The secondary actions: copying a world, the demo list, renaming.
             if list.count != 0 {
                 let x = hint(font, LIST_X + 18, LIST_FOOT_Y, "SEL", crate::PS_KEY, "COPY");
-                let _ = hint(font, x, LIST_FOOT_Y, "/\\", crate::PS_TRIANGLE, "DEMOS");
+                let x = hint(font, x, LIST_FOOT_Y, "/\\", crate::PS_TRIANGLE, "DEMOS");
+                let _ = hint(font, x, LIST_FOOT_Y, "START", crate::PS_KEY, "RENAME");
             }
         }
         draw_brightness_now();
