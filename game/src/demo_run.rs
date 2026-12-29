@@ -107,7 +107,10 @@ pub(crate) fn input_cap() -> usize {
 }
 
 pub(crate) fn input_near_full() -> bool {
-    unsafe { STATE == RECORDING && (INPUT_CAP - INPUT_LEN) < 16 }
+    unsafe {
+        STATE == RECORDING
+            && (INPUT_CAP - INPUT_LEN < 16 || ENC.len + 16 > u16::MAX as usize)
+    }
 }
 
 /// Buttons of the last recorded event state (the encoder's baseline), so a

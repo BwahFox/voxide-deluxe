@@ -426,6 +426,8 @@ container allowance) when preflighting:
 - `chosen_blocks` is in `1..=demo::MAX_BLOCKS` (14: every data block of a
   15-block card but the settings file's), clamped by the card's free blocks;
 - `audio_len <= 256 B`;
+- the event stream (`input_len`) is at most 65,535 B, its header field: the
+  encoder reports full there, whatever the block budget;
 - the file uses only the blocks its final length needs — the chosen allocation
   is a maximum budget, not zero-padded blocks.
 
