@@ -101,6 +101,8 @@ mod sleep;
 #[cfg_attr(not(feature = "duo"), allow(dead_code))]
 #[macro_use]
 mod duo;
+#[cfg(feature = "duo")]
+mod avatar;
 mod telemetry;
 mod tex;
 mod texdata;
@@ -5482,6 +5484,11 @@ pub fn main() {
             telemetry::stage_end(ST_R_WORLD);
             telemetry::stage_begin(ST_R_MOBS);
             unsafe { FullStack::run(|| render_mobs(&cam)) };
+            #[cfg(feature = "duo")]
+            {
+                avatar::publish(&player, swing);
+                avatar::render(&cam);
+            }
             telemetry::stage_end(ST_R_MOBS);
             // Spend streaming work only from the headroom left by the current world
             // pass. Heavy terrain gets no extra work this frame; moderate terrain

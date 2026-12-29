@@ -1416,6 +1416,7 @@ fn draw_slot_at(font: &FontAtlas, x: i16, y: i16, src: Option<Src>, creative: bo
 #[inline(never)]
 #[optimize(size)]
 fn draw_cursor_at(x: i16, y: i16) {
+    crate::duo::focus(x + 9, y + 9);
     frame(x, y, CURSOR);
     draw_hand_at(x, y);
 }

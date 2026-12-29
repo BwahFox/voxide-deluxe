@@ -224,7 +224,7 @@ pub fn near_pick(pick: &Pick, dim: u8) -> Option<usize> {
 }
 
 pub fn mount(i: usize, player: &mut Player) {
-    if i >= MAX_VEH || !unsafe { USED[i] } {
+    if i >= MAX_VEH || !unsafe { USED[i] } || (crate::duo::ON && riding_other() == i as i32) {
         return;
     }
     unsafe {

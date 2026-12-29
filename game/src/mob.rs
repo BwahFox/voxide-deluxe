@@ -381,7 +381,8 @@ pub fn clear_deaths() {
         DEATH_N = 0;
     }
 }
-static mut LURE: u8 = 0; // the item the player holds (animals follow their food)
+const SEATS: usize = if crate::duo::ON { 2 } else { 1 };
+static mut LURE: [u8; SEATS] = [0; SEATS]; // the item each player holds (animals follow their food)
 
 /// Take and clear accumulated XP from kills this frame.
 pub fn take_xp() -> u16 {
@@ -395,7 +396,7 @@ pub fn take_xp() -> u16 {
 /// Set each frame: passive animals follow the player while this is true.
 pub fn set_lure(item: u8) {
     unsafe {
-        LURE = item;
+        LURE[crate::duo::seat() % SEATS] = item;
     }
 }
 
@@ -2282,7 +2283,7 @@ fn step_mob(i: usize, px: i32, py: i32, pz: i32, night: bool) {
     }
     // Passive animals follow a player holding their food (reuses the chase walk).
     if !is_hostile(m.kind) && m.kind != WOLF && m.state != ST_FLEE {
-        let lure = eats(m.kind, unsafe { LURE });
+        let lure = eats(m.kind, unsafe { LURE[crate::duo::nearest(m.x, m.z) % SEATS] });
         if lure && dist2 < LURE_R * LURE_R {
             m.state = ST_CHASE;
         } else if m.state == ST_CHASE && (!lure || dist2 > LURE_R * LURE_R) {
@@ -2611,7 +2612,7 @@ pub fn contact_damage(px: i32, py: i32, pz: i32) -> i32 {
     let mut i = 0;
     while i < CAP {
         unsafe {
-            if MOBS[i].atk > 0 {
+            if MOBS[i].atk > 0 && crate::duo::first_pass() {
                 MOBS[i].atk -= 1;
             }
         }
@@ -2987,7 +2988,7 @@ pub fn reset_session() {
         DEATH_Y = [0; DEATH_CAP];
         DEATH_Z = [0; DEATH_CAP];
         DEATH_KIND = [0; DEATH_CAP];
-        LURE = 0;
+        LURE = [0; SEATS];
         SPAWN_MONSTER = false;
         BURN_TICK = 0;
         VOICE_HOLD = 0;

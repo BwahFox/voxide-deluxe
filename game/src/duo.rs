@@ -23,7 +23,7 @@ static mut VIEW: (i16, i16, i16, i16) = (0, 0, 320, 240);
 /// How far the UI is moved to show the part of it that matters.
 static mut PAN: (i16, i16) = (0, 0);
 /// Where the open menu's cursor was drawn last, in UI coordinates.
-static mut FOCUS: (i16, i16) = (160, 120);
+static mut FOCUS: [(i16, i16); 2] = [(160, 120); 2];
 /// Feet positions, for whoever asks about a player who is not this pass's.
 static mut AT: [(i32, i32, i32); 2] = [(0, 0, 0); 2];
 /// Not dead: mobs leave a player on the death screen alone.
@@ -153,13 +153,13 @@ pub fn pan_centre() {
 /// A menu's cursor is drawn at (x, y): keep that part of the menu in view.
 pub fn focus(x: i16, y: i16) {
     if ON {
-        unsafe { FOCUS = (x, y) };
+        unsafe { FOCUS[SEAT] = (x, y) };
     }
 }
 
 pub fn pan_to_focus() {
     let (_, _, w, h) = unsafe { VIEW };
-    let (fx, fy) = unsafe { FOCUS };
+    let (fx, fy) = unsafe { FOCUS[SEAT] };
     let reach_x = (296 - w).max(0) / 2;
     let reach_y = (224 - h).max(0) / 2;
     unsafe {

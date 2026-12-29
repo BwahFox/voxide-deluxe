@@ -495,6 +495,8 @@ pub fn draw_crafting(font: &FontAtlas, p: &Player) {
         ui_text(font, sx + 20, STRIP_Y + 2 * SLOT + 5, "v", MC_INK);
     }
     frame(sx, STRIP_Y, CURSOR);
+    // Low enough to show what the recipe needs, too.
+    crate::duo::focus(sx + 9, STRIP_Y + 40);
 
     // Needs: each ingredient as its icon, have/need, red when short.
     let r = crate::layout::recipe(ri);
