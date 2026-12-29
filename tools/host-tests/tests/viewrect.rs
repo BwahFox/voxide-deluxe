@@ -31,7 +31,8 @@ fn check(steps: core::ops::Range<i32>) {
             [0, 1, 2].map(|i| ((eye[i] + far * (fwd[i] + x * tx * right[i] + y * ty * up[i])) * 1024.0).round() as i32)
         };
         let c = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
-        build(&mut t, eye.map(|v| (v * 1024.0).round() as i32), &c);
+        let mut spans = [(0, 0); 3];
+        build(&mut t, &mut spans, eye.map(|v| (v * 1024.0).round() as i32), &c);
         for axis in 0..3 {
             let (a, b) = [(1, 2), (0, 2), (0, 1)][axis];
             for k in -N..=N {
@@ -50,6 +51,7 @@ fn check(steps: core::ops::Range<i32>) {
                         let z = dot(fwd);
                         if z >= 0.0 && z <= far && dot(right).abs() <= tx * z && dot(up).abs() <= ty * z {
                             seen += 1;
+                            assert!(k >= spans[axis].0 && k <= spans[axis].1);
                             let (ca, cb) = (p[a].floor() as i32, p[b].floor() as i32);
                             assert!(
                                 ca >= r.a0 as i32 && ca <= r.a1 as i32 && cb >= r.b0 as i32 && cb <= r.b1 as i32,

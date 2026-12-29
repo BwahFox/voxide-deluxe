@@ -13677,32 +13677,49 @@ fn emit_near_face(f: u32, side: u16, dir: usize) {
                 continue;
             }
             if coarse_min_z < NEAR_BLOCK_Z {
+                // The patch's grid points, a row above and a row below the cells
+                // in hand, each worked out once for the four cells it joins.
+                type Row = [(i32, i32, i32, u32); COARSE_PATCH + 1];
+                let points = |row: &mut Row, v: usize| {
+                    let mut i = 0;
+                    while i <= u1 - u {
+                        let (x, y, z) = near_pos(&grid, u + i, v);
+                        // SAFETY: a patch is at most COARSE_PATCH cells wide.
+                        unsafe { *row.get_unchecked_mut(i) = (x, y, z, clip_code(x, y, z)) };
+                        i += 1;
+                    }
+                };
+                let mut rows: [Row; 2] = [[(0, 0, 0, 0); COARSE_PATCH + 1]; 2];
+                let mut top = 0usize;
+                points(&mut rows[0], v);
                 let mut cv = v;
                 while cv < v1 {
+                    points(&mut rows[top ^ 1], cv + 1);
                     let mut cu = u;
                     while cu < u1 {
-                        let (cx0, cy0, cz0) = near_pos(&grid, cu, cv);
-                        let (cx1, cy1, cz1) = near_pos(&grid, cu + 1, cv);
-                        let (cx2, cy2, cz2) = near_pos(&grid, cu, cv + 1);
-                        let (cx3, cy3, cz3) = near_pos(&grid, cu + 1, cv + 1);
+                        let i = cu - u;
+                        // SAFETY: i + 1 <= COARSE_PATCH, top < 2.
+                        let ((cx0, cy0, cz0, j0), (cx1, cy1, cz1, j1), (cx2, cy2, cz2, j2), (cx3, cy3, cz3, j3)) = unsafe {
+                            let (t, b) = (rows.get_unchecked(top), rows.get_unchecked(top ^ 1));
+                            (
+                                *t.get_unchecked(i),
+                                *t.get_unchecked(i + 1),
+                                *b.get_unchecked(i),
+                                *b.get_unchecked(i + 1),
+                            )
+                        };
+                        let verdict = cell_verdict(j0 & j1 & j2 & j3, j0 | j1 | j2 | j3);
+                        if verdict == CELL_DROP {
+                            cu += 1;
+                            continue;
+                        }
                         let cell_min_z = cz0.min(cz1).min(cz2).min(cz3);
                         // The bounded near shell emits these opaque source
                         // cubes authoritatively as individual faces after the
                         // greedy pass. Reject them before constructing four
                         // fully shaded vertices. Transparent terrain is not
                         // part of that shell and must still be emitted here.
-                        if !blended && cell_min_z < NEAR_BLOCK_Z && near_shell_owns(cu, cv) {
-                            cu += 1;
-                            continue;
-                        }
-                        let (j0, j1, j2, j3) = (
-                            clip_code(cx0, cy0, cz0),
-                            clip_code(cx1, cy1, cz1),
-                            clip_code(cx2, cy2, cz2),
-                            clip_code(cx3, cy3, cz3),
-                        );
-                        let verdict = cell_verdict(j0 & j1 & j2 & j3, j0 | j1 | j2 | j3);
-                        if verdict != CELL_DROP {
+                        if !(!blended && cell_min_z < NEAR_BLOCK_Z && near_shell_owns(cu, cv)) {
                             near_vertex(&grid, cu, cv, cx0, cy0, cz0, 0, 0, CELL_TL);
                             near_vertex(&grid, cu + 1, cv, cx1, cy1, cz1, 16, 0, CELL_TR);
                             near_vertex(&grid, cu, cv + 1, cx2, cy2, cz2, 0, 16, CELL_BL);
@@ -13718,6 +13735,7 @@ fn emit_near_face(f: u32, side: u16, dir: usize) {
                         }
                         cu += 1;
                     }
+                    top ^= 1;
                     cv += 1;
                 }
             } else {

@@ -8,3 +8,4 @@ Mean busy cycles per rendered frame (K); 60 fps needs 565 or less.
 | + GPU crops near faces | 705 | 725 | 729 | 798 | 624 | 412 | 681 | yes |
 | wall faces sorted by height, halving search | 716 | 734 | 740 | 812 | 629 | 413 | 686 | no: planes hold ~8 faces |
 | + near faces as one quad | 681 | 699 | 697 | 762 | 596 | 379 | 653 | yes |
+| + plane spans, shared near-grid corners | 653 | 672 | 663 | 733 | 567 | 349 | 619 | yes |

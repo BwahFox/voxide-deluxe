@@ -33,12 +33,16 @@ pub type Table = [[Rect; LEN]; 3];
 
 const OTHER: [(usize, usize); 3] = [(1, 2), (0, 2), (0, 1)];
 
+/// First and last plane of each axis with anything in view, counted like `k`.
+pub type Spans = [(i32, i32); 3];
+
 /// `eye` and the far `corners` (in order around the pyramid), in ONEths of a
 /// block from the camera's block corner.
 #[inline(never)]
-pub fn build(t: &mut Table, eye: [i32; 3], corners: &[[i32; 3]; 4]) {
+pub fn build(t: &mut Table, spans: &mut Spans, eye: [i32; 3], corners: &[[i32; 3]; 4]) {
     let mut axis = 0;
     while axis < 3 {
+        let (mut first, mut end) = (i32::MAX, i32::MIN);
         let row = &mut t[axis];
         let mut i = 0;
         while i < LEN {
@@ -55,6 +59,8 @@ pub fn build(t: &mut Table, eye: [i32; 3], corners: &[[i32; 3]; 4]) {
             let last = (hi[axis] >> 10).min(N);
             // The corners never lie outside the table (N), so `k` starts in it.
             if k <= last && k >= -N {
+                first = first.min(k);
+                end = end.max(last);
                 let d = hi[axis] - lo[axis];
                 let (da, db) = (hi[a] - lo[a], hi[b] - lo[b]);
                 let (mut va, mut vb, mut sa, mut sb) = (lo[a], lo[b], 0, 0);
@@ -92,6 +98,7 @@ pub fn build(t: &mut Table, eye: [i32; 3], corners: &[[i32; 3]; 4]) {
             }
             e += 1;
         }
+        spans[axis] = (first, end);
         axis += 1;
     }
 }

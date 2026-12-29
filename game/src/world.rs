@@ -6408,6 +6408,8 @@ pub const VIEW_RECTS: bool = match option_env!("VOXIDE_VIEW_RECTS") {
 static mut VIEW_TABLE: crate::viewrect::Table =
     [[crate::viewrect::EMPTY; crate::viewrect::LEN]; 3];
 
+static mut VIEW_SPANS: crate::viewrect::Spans = [(0, 0); 3];
+
 /// Work out this frame's view rectangles from the camera's matrix (q12 rows:
 /// right, up or down, forward).
 #[inline(never)]
@@ -6440,7 +6442,12 @@ pub fn update_view_rects(cam: &Camera, rows: [[i32; 3]; 3]) {
         i += 1;
     }
     unsafe {
-        crate::viewrect::build(&mut *core::ptr::addr_of_mut!(VIEW_TABLE), eye, &c);
+        crate::viewrect::build(
+            &mut *core::ptr::addr_of_mut!(VIEW_TABLE),
+            &mut *core::ptr::addr_of_mut!(VIEW_SPANS),
+            eye,
+            &c,
+        );
     }
 }
 
@@ -7580,7 +7587,11 @@ fn plane_in_frustum(
 /// every call refilled both. Each entry's side word carries the face's
 /// direction in bits SURV_DIR_SHIFT.. (the AO and light bits are below it: AO in
 /// bits 0..=7, sky bucket and block-light tier in bits 8..=11).
-const SURV_CAP: usize = MAX_FACES;
+///
+/// One chunk's worth: 1.4 had room for a whole mesh (3,000 faces), but a frame
+/// draws at most MAX_QUADS (512) and the busiest bench frame kept under 700 of
+/// all nine chunks'. A chunk that would overflow stops at a plane's end.
+const SURV_CAP: usize = 1024;
 pub const SURV_DIR_SHIFT: u32 = 12;
 static mut SURV_F: [u32; SURV_CAP] = [0; SURV_CAP];
 static mut SURV_S: [u16; SURV_CAP] = [0; SURV_CAP];
@@ -7779,6 +7790,25 @@ fn chunk_faces(
         } else {
             ((floor_div(rel - BLOCK / 2, BLOCK) + 1).max(0), npl - 1)
         };
+        let (lo, hi) = if VIEW_RECTS {
+            // Only planes the view meets, and y-planes in visible sections.
+            let axis = dir >> 1;
+            let cam_k = match axis {
+                0 => cam_l.0,
+                1 => cam_l.1,
+                _ => cam_l.2,
+            };
+            let (first, last) = unsafe { VIEW_SPANS[axis] };
+            let side = ((dir & 1) ^ 1) as i32;
+            let (mut lo, mut hi) = (lo.max(first + cam_k - side), hi.min(last + cam_k - side));
+            if axis == 1 {
+                lo = lo.max(sec_lo);
+                hi = hi.min(sec_hi);
+            }
+            (lo, hi)
+        } else {
+            (lo, hi)
+        };
         if lo > hi {
             dir += 1;
             continue;
@@ -7823,29 +7853,24 @@ fn chunk_faces(
                 .add((dir >> 1) * crate::viewrect::LEN)
         };
         let mut plane = lo as usize;
+        // A plane's faces start where the last one's end: one load a plane.
+        let mut end = unsafe { *starts.add(off + plane) } as usize;
         while plane <= hi as usize {
-            let (start, end, bounds) = unsafe {
-                (
-                    *starts.add(off + plane) as usize,
-                    *starts.add(off + plane + 1) as usize,
-                    *bounds_row.add(off + plane),
-                )
-            };
+            let start = end;
+            end = unsafe { *starts.add(off + plane + 1) } as usize;
             // A y-plane lies in one section: a hidden one goes whole.
             if start == end || (dir & 6 == 2 && secs >> (plane >> 4) & 1 == 0) {
                 plane += 1;
                 continue;
             }
             fc!(1, 1);
+            let bounds = unsafe { *bounds_row.add(off + plane) };
             // The view's rectangle on this plane, cut to the plane's own faces
             // and the visible sections; every face tested below meets it.
             let (mut a0, mut a1, mut b0, mut b1) = (0i32, 127i32, 0i32, 127i32);
             if VIEW_RECTS {
                 let k = plane as i32 + ((dir & 1) ^ 1) as i32 - cam_k + crate::viewrect::N;
-                if k as u32 >= crate::viewrect::LEN as u32 {
-                    plane += 1;
-                    continue;
-                }
+                // SAFETY: `lo..=hi` was cut to VIEW_SPANS, inside the table.
                 let v = unsafe { *rects.add(k as usize) };
                 a0 = v.a0 as i32 + cam_a;
                 a1 = v.a1 as i32 + cam_a;
@@ -7906,6 +7931,9 @@ fn chunk_faces(
                 continue;
             }
             face_work += end - start;
+            if n + (end - start) > SURV_CAP {
+                return (face_work, n);
+            }
             // Light and AO come from the side-band word beside the
             // face. Bit 31 of the packed word used to hold light,
             // which capped it at ONE bit.
