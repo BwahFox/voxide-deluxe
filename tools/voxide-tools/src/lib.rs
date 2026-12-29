@@ -16,6 +16,12 @@ pub mod edits;
 pub mod demo;
 pub mod demo_pack;
 #[allow(missing_docs)]
+#[path = "../../../game/src/cardjob.rs"]
+pub mod cardjob;
+#[allow(missing_docs)]
+#[path = "../../../game/src/cardhead.rs"]
+pub mod cardhead;
+#[allow(missing_docs)]
 #[path = "../../../game/src/layoutfile.rs"]
 pub mod layoutfile;
 pub mod inflate;

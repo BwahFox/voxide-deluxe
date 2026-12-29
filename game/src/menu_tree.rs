@@ -95,6 +95,8 @@ pub const S_LOOK_SPEED_Y: usize = 13;
 pub const S_SPRINT_TOGGLE: usize = 14;
 /// Toggle sneak: Circle flips sneak on/off instead of holding it.
 pub const S_SNEAK_TOGGLE: usize = 15;
+/// LIMIT TO 30 FPS: an even frame rate instead of the fastest one.
+pub const S_FPS30: usize = 16;
 
 const PAUSE: [Row; 8] = [
     row("BACK TO GAME", Kind::Resume),
@@ -114,13 +116,14 @@ const OPTIONS: [Row; 6] = [
     row("SAVE SETTINGS", Kind::SaveSettings),
     apart("DONE", Kind::Done),
 ];
-const VIDEO: [Row; 7] = [
+const VIDEO: [Row; 8] = [
     row("BRIGHTNESS", Kind::Set(S_BRIGHTNESS)),
     row("SCREEN X", Kind::Set(S_SCREEN_X)),
     row("SCREEN Y", Kind::Set(S_SCREEN_Y)),
     row("UI SAFE AREA", Kind::Set(S_UI_SAFE)),
     row("VIEW BOBBING", Kind::Set(S_BOBBING)),
     row("SHOW COORDINATES", Kind::Set(S_COORDS)),
+    row("LIMIT TO 30 FPS", Kind::Set(S_FPS30)),
     apart("DONE", Kind::Done),
 ];
 const SOUND: [Row; 3] = [

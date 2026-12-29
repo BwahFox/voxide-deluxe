@@ -1,5 +1,5 @@
 //! PS1 demo glue: recording/playback state over the shared `save::BUF` and
-//! idle `save::JOB` scratch, snapshot restore/prune, block-budget prompt,
+//! `demo` streams, snapshot restore/prune, block-budget prompt,
 //! recording stop screen, and card/CD demo loading. The pure format/codec
 //! lives in `demo.rs`.
 
@@ -298,8 +298,31 @@ fn apply_cheats(player: &mut Player, flags: u16) {
     }
 }
 
-/// Start recording with the full snapshot already serialized into JOB
-/// scratch. Reserves the BUF layout and marks the starting loaded ring.
+/// Lay the world out as the snapshot a recording starts from, at the very end
+/// of BUF; returns its length, 0 if it does not fit. While recording, BUF holds
+/// (in this order) room for the header, the events growing up, the sim-tick
+/// runs growing down to meet them, the sound commands, and this.
+/// `demo::input_cap` counts all of it against the take's size, which is never
+/// more than BUF.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn take_snapshot(player: &Player, day: u32) -> usize {
+    let buf = save::card_buf();
+    let len = save::serialize_into(buf, player, day);
+    let at = buf.len() - len;
+    buf.copy_within(..len, at);
+    len
+}
+
+/// The `len` bytes `take_snapshot` left.
+pub(crate) fn snapshot(len: usize) -> &'static mut [u8] {
+    let buf = save::card_buf();
+    let at = buf.len() - len;
+    &mut buf[at..]
+}
+
+/// Start recording from the snapshot `take_snapshot` left. Reserves the BUF
+/// layout and marks the starting loaded ring.
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn begin_recording(
@@ -317,7 +340,6 @@ pub(crate) fn begin_recording(
     let total = HEADER_LEN + cap + AUDIO_CAP + snapshot_len;
     if total > demo::payload_capacity(blocks as usize)
         || total > save::card_buf().len()
-        || snapshot_len > save::demo_snapshot_scratch().len()
     {
         return false;
     }
@@ -371,7 +393,6 @@ pub(crate) fn record_frame(state: FrameState) -> bool {
     let buf = save::card_buf();
     let base = HEADER_LEN;
     let cap = unsafe { INPUT_CAP };
-    let snap_len = unsafe { SNAPSHOT_LEN };
     let event_len = unsafe { ENC.len };
     let sim_len = unsafe { SIM_LEN };
     let enc_need = unsafe { ENC.bytes_needed(state) };
@@ -389,28 +410,19 @@ pub(crate) fn record_frame(state: FrameState) -> bool {
         unsafe { FULL = true };
         return false;
     };
-    let scratch = save::demo_snapshot_scratch();
-    let Some(sim_end) = snap_len.checked_add(sim_len).and_then(|v| v.checked_add(sim_add)) else {
-        unsafe { FULL = true };
-        return false;
-    };
-    if total > cap || sim_end > scratch.len() {
+    if total > cap {
         unsafe { FULL = true };
         return false;
     }
-    // Event bytes grow up from HEADER_LEN in BUF; the sim-tick RLE grows
-    // forward after the snapshot in JOB scratch, so both streams keep their
-    // chronological order while recording.
-    let out = &mut buf[base..base + cap];
+    // Event bytes grow up from HEADER_LEN; the sim-tick RLE grows down from
+    // the end of the same room, last byte first, and is turned round when the
+    // take is assembled.
+    let (out, sims) = buf[base..base + cap].split_at_mut(cap - sim_len - sim_add);
     if !unsafe { ENC.push(out, state) } {
         unsafe { FULL = true };
         return false;
     }
-    if sim_add != 0 {
-        let scratch = save::demo_snapshot_scratch();
-        let at = snap_len + sim_len;
-        scratch[at..at + sim_add].copy_from_slice(&run_buf[..sim_add]);
-    }
+    put_sim_run(sims, &run_buf[..sim_add]);
     unsafe {
         SIM = next_sim;
         SIM_LEN = sim_len + sim_add;
@@ -419,6 +431,13 @@ pub(crate) fn record_frame(state: FrameState) -> bool {
         SIM_TICKS = SIM_TICKS.wrapping_add(state.sim_n as u32);
     }
     true
+}
+
+/// Put `run` in front of the sim-tick runs, back to front.
+fn put_sim_run(sims: &mut [u8], run: &[u8]) {
+    for (k, &b) in run.iter().enumerate() {
+        sims[run.len() - 1 - k] = b;
+    }
 }
 
 #[inline(never)]
@@ -528,7 +547,7 @@ pub(crate) fn read_demo_header(len: usize) -> Option<(Header, usize)> {
     Some((h, logical))
 }
 
-/// Prune the JOB snapshot to visited chunks, assemble one contiguous demo
+/// Prune the snapshot to visited chunks, assemble one contiguous demo
 /// file in BUF and seal its header/checksum. Recording ends on success.
 #[inline(never)]
 #[optimize(size)]
@@ -547,12 +566,8 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         if event_len + sim_len + n > cap {
             return None;
         }
-        let scratch = save::demo_snapshot_scratch();
-        let at = full_snap + sim_len;
-        if at + n > scratch.len() {
-            return None;
-        }
-        scratch[at..at + n].copy_from_slice(&run_buf[..n]);
+        let at = HEADER_LEN + cap - sim_len - n;
+        put_sim_run(&mut save::card_buf()[at..], &run_buf[..n]);
         sim_len += n;
     }
     let input_len = event_len + sim_len;
@@ -562,20 +577,12 @@ pub(crate) fn assemble_recording() -> Option<usize> {
     let audio_len = unsafe { AUDIO_LEN };
     let audio_off = HEADER_LEN + cap;
     let blocks = unsafe { CHOSEN_BLOCKS } as usize;
-    if HEADER_LEN + input_len + audio_len + full_snap > demo::payload_capacity(blocks)
-        || full_snap + sim_len > save::demo_snapshot_scratch().len()
-    {
+    if HEADER_LEN + input_len + audio_len + full_snap > demo::payload_capacity(blocks) {
         return None;
     }
-    // Prune the snapshot in place in JOB; the sim-tick stream lives right
-    // after the full snapshot there and pruning never touches it.
     let pruned_len = {
-        let scratch = save::demo_snapshot_scratch();
-        if full_snap > scratch.len() {
-            return None;
-        }
         let bits = unsafe { &*core::ptr::addr_of!(VISITED) };
-        save::prune_payload_in_place(&mut scratch[..full_snap], |dim, cx, cz| {
+        save::prune_payload_in_place(snapshot(full_snap), |dim, cx, cz| {
             demo::is_visited(bits, dim, cx, cz)
         })
         .unwrap_or(full_snap)
@@ -585,19 +592,17 @@ pub(crate) fn assemble_recording() -> Option<usize> {
         return None;
     }
     let buf = save::card_buf();
-    if sim_len != 0 {
-        let scratch = save::demo_snapshot_scratch();
-        buf[HEADER_LEN + event_len..HEADER_LEN + input_len]
-            .copy_from_slice(&scratch[full_snap..full_snap + sim_len]);
-    }
+    // Close the gaps in order, each part moving down over room already done
+    // with.
+    let sim_at = HEADER_LEN + cap - sim_len;
+    buf[sim_at..sim_at + sim_len].reverse();
+    buf.copy_within(sim_at..sim_at + sim_len, HEADER_LEN + event_len);
     if audio_len != 0 {
         buf.copy_within(audio_off..audio_off + audio_len, HEADER_LEN + input_len);
     }
     let snap_at = HEADER_LEN + input_len + audio_len;
-    {
-        let scratch = save::demo_snapshot_scratch();
-        buf[snap_at..snap_at + pruned_len].copy_from_slice(&scratch[..pruned_len]);
-    }
+    let held = buf.len() - full_snap;
+    buf.copy_within(held..held + pruned_len, snap_at);
     let mut h = Header::EMPTY;
     h.flags = (if audio_len != 0 { demo::FLAG_AUDIO } else { 0 })
         | demo::FLAG_MODAL_FRAMES
@@ -622,7 +627,7 @@ pub(crate) fn assemble_recording() -> Option<usize> {
     }
     // Then try the compressed body. It is written into BUF's own tail (the
     // file starts at 44 bytes and the largest demo is 32 KiB of a 112 KiB
-    // buffer) and proved by decoding into the idle JOB scratch, so a demo that
+    // buffer) and proved by decoding it against the original, so a demo that
     // saves card blocks can never be one that cannot replay.
     let stored = pack_demo_body(total).unwrap_or(total);
     unsafe {
@@ -663,16 +668,9 @@ fn pack_demo_body(total: usize) -> Option<usize> {
     if n >= body {
         return None;
     }
-    // Prove the stream before trusting it. JOB is idle here (the snapshot was
-    // copied into BUF above and is only cleared at the end of this function),
-    // and it is larger than any demo body.
-    let scratch = save::demo_snapshot_scratch();
-    if scratch.len() < body {
-        return None;
-    }
+    // Prove the stream before trusting it.
     let buf = save::card_buf();
-    let got = psx_mc::v2::decompress(&buf[total..total + n], &mut scratch[..body])?;
-    if got != body || scratch[..body] != buf[HEADER_LEN..total] {
+    if !fastlz_v2::v2_decodes_to(&buf[total..total + n], &buf[HEADER_LEN..total]) {
         return None;
     }
     buf.copy_within(total..total + n, HEADER_LEN);
@@ -908,7 +906,7 @@ fn block_prompt(
 }
 
 /// Pause > RECORD DEMO flow: preflight disc/card/world, serialize the full
-/// snapshot into JOB, let the player choose the block budget, clean-reload
+/// snapshot, let the player choose the block budget, clean-reload
 /// from the snapshot and start capture. Returns true when recording began.
 #[inline(never)]
 #[optimize(size)]
@@ -946,25 +944,8 @@ pub(crate) fn start_recording_flow(
     } else {
         free.saturating_sub(1)
     };
-    // The snapshot packs the edit store. A store that does not fit the packed
-    // layout would be recorded without its edits, so refuse up front the way
-    // the save path does (after the same coalescing pass).
-    {
-        let edits = unsafe { &mut *core::ptr::addr_of_mut!(EDITS) };
-        // Only a store that does not fit is worth repacking; see
-        // `Edits::compact_for_card`.
-        edits.compact_for_card();
-        if !edits.card_representable() {
-            unsafe { OPT_MSG = "WORLD TOO LARGE FOR DEMO" };
-            sfx::blip();
-            return false;
-        }
-    }
-    let snapshot_len = {
-        let scratch = save::demo_snapshot_scratch();
-        save::serialize_into(scratch, player, *day)
-    };
-    if snapshot_len > save::demo_snapshot_scratch().len() {
+    let snapshot_len = take_snapshot(player, *day);
+    if snapshot_len == 0 {
         unsafe { OPT_MSG = "WORLD TOO LARGE FOR DEMO" };
         sfx::blip();
         return false;
@@ -985,8 +966,7 @@ pub(crate) fn start_recording_flow(
         return false;
     };
     let cheats = capture_cheats(player);
-    let scratch = save::demo_snapshot_scratch();
-    let payload = &scratch[..snapshot_len];
+    let payload = snapshot(snapshot_len);
     if restore_snapshot(
         player,
         day,
@@ -1023,7 +1003,7 @@ fn result_toast(msg: &'static str) {
 #[optimize(size)]
 fn save_recording_behind_screen(fb: &mut screen::Screen, font: &FontAtlas) -> save::Outcome {
     let Some(len) = assemble_recording() else {
-        // Never leave the take half-live in BUF/JOB after the stop screen
+        // Never leave the take half-live in BUF after the stop screen
         // closes; the failed take is discarded and the caller may continue.
         cancel_recording();
         return save::Outcome::Failed;

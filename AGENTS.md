@@ -191,17 +191,20 @@ the current directory to `assets/sfx`; run from the repo root or set
 - `world.rs` + `world/rle.rs` + `world/torchlight.rs` — streaming 16x16x128
   chunks, terrain generator, meshing/render pools, edits, fluids, fire,
   blast/TNT queues, dimension transitions, lighting hooks, chunk reset.
-- `edits.rs` — world-coordinate edit store (20,000 disjoint axis-aligned boxes,
+- `edits.rs` — world-coordinate edit store (11,000 unpacked slots, disjoint axis-aligned boxes,
   straight diagonal lines and thickness-2..16 diagonal ribbons across 2,560 home
   chunks, 8 B records plus a 5-bit kind stream, up to 128 cells per horizontal
   axis; overwrite/split, cross-chunk clear/sync clipping and base-match sync;
   packed card format with chunk protection bit, save v28, y high bits for the
   128-tall range).
+- `pages.rs` + `pageodds.rs` — the whole world's edits in compressed pages, saved
+  as they are (VOXS v31); `edits.rs` holds the pages near the player. Use
+  `EDITS` through `pages::Store`. See `docs/EDIT-PAGES.md`.
 - `demo_audit.rs` — audit-only (`demo-audit` cargo feature, never shipped) demo
   state fingerprint sampler and boot driver; the host side is
   `tools/voxide-tools/src/bin/demo-audit.rs` and the tapes in
   `assets/demos/tapes`. See `docs/DEMO-SYSTEM.md`.
-- `save.rs` — PS1 memory-card files, VOXS serialization (v28; reads v26/v25),
+- `save.rs` — PS1 memory-card files, VOXS serialization (v31; reads v25, v26 and v28-v30),
   exact block preflight, settings save, in-place updates.
 - `mob.rs` — passive/hostile mobs, wolves, spawning, AI, combat, drops,
   dimensions.

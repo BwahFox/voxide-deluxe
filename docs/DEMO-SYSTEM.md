@@ -106,6 +106,15 @@ Implementation notes (0.9.0):
   clock-aware throttling. Gate journey record/playback of a night zombie attack
   matched player health at every shared sim tick.
 
+> **Where the snapshot lives (exp/save-queue).** The card job no longer holds a
+> copy of the payload (`game/src/cardjob.rs`), so there is no large idle `JOB`
+> to borrow. While recording, `BUF` holds everything: header room, the events
+> growing up, the sim-tick runs growing down to meet them (last byte first), the
+> sound commands, and the full snapshot at the very end of `BUF`. `input_cap`
+> already counted all of these against the take's size, so nothing new can run
+> out. `JOB` lends its memory only to a disc-loaded UI layout during playback.
+> Where the design below says the snapshot is in `JOB`, read the end of `BUF`.
+
 ## Summary
 
 A demo is a **deterministic replay of player input** from a saved starting world

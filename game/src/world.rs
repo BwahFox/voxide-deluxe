@@ -865,7 +865,7 @@ fn collect_torches_of(cx: i32, cz: i32, dx: i32, dz: i32) {
         return;
     }
     unsafe {
-        crate::EDITS.for_chunk(DIM, cx, cz, |lx, ly, lz, b| {
+        crate::EDITS.for_held_chunk(DIM, cx, cz, |lx, ly, lz, b| {
             if crate::kind_of(b) == TORCH {
                 let x = lx as i32 + dx * CW;
                 let z = lz as i32 + dz * CW;
@@ -6331,6 +6331,135 @@ fn clamp_plane_starts(n: usize) {
     }
 }
 
+/// Which sides of each 16-block-high section of a meshed chunk are joined
+/// through see-through cells (vis.rs), taken from the same decode as the mesh.
+static mut POOL_CONN: [[crate::vis::Conn; crate::vis::SECTIONS]; POOL] =
+    [[crate::vis::OPEN; crate::vis::SECTIONS]; POOL];
+/// The visible sections of the chunks around the camera, and what they were
+/// worked out for: the camera's chunk and section, and each chunk's slot.
+static mut VIS_MASK: [u8; crate::vis::W * crate::vis::W] = [0xFF; crate::vis::W * crate::vis::W];
+static mut VIS_KEY: (i32, i32, i32, [u8; crate::vis::W * crate::vis::W]) =
+    (0, 0, -1, [255; crate::vis::W * crate::vis::W]);
+
+#[inline(never)]
+#[optimize(size)]
+fn connect_sections(p: usize) {
+    unsafe {
+        let cols = core::ptr::addr_of!(COL_SEE) as *const [u32; 4];
+        let mut i = 0;
+        while i < crate::vis::SECTIONS {
+            POOL_CONN[p][i] = crate::vis::connect(cols, i);
+            i += 1;
+        }
+        VIS_KEY.2 = -1;
+    }
+}
+
+/// Bring VIS_MASK up to date with the camera and the ring. Nearly free unless
+/// the camera entered another section or a mesh was committed.
+#[inline(never)]
+#[optimize(size)]
+fn update_vis(cam: &Camera) {
+    use crate::vis::{R, W};
+    let (cx, cz) = (floor_div(cam.x, CW * BLOCK), floor_div(cam.z, CW * BLOCK));
+    let sec = (cam.y >> 10).clamp(0, crate::vis::SECTIONS as i32 - 1);
+    let mut slots = [255u8; W * W];
+    let mut s = 0;
+    unsafe {
+        while s < NCHUNKS {
+            let c = &CHUNKS[s];
+            let (x, z) = (c.cx - cx + R as i32, c.cz - cz + R as i32);
+            if c.loaded && c.face_slot != NO_SLOT && x as u32 <= 2 * R as u32 && z as u32 <= 2 * R as u32 {
+                slots[z as usize * W + x as usize] = c.face_slot as u8;
+            }
+            s += 1;
+        }
+        if VIS_KEY.0 != cx || VIS_KEY.1 != cz || VIS_KEY.2 != sec || VIS_KEY.3 != slots {
+            VIS_KEY = (cx, cz, sec, slots);
+            crate::vis::walk(
+                sec as usize,
+                &slots,
+                &*core::ptr::addr_of!(POOL_CONN),
+                &mut *core::ptr::addr_of_mut!(VIS_MASK),
+            );
+        }
+    }
+}
+
+/// The visible sections of chunk (cx, cz), a bit each; all of them for a chunk
+/// too far from the camera to have been worked out.
+fn vis_mask(cx: i32, cz: i32) -> u32 {
+    use crate::vis::{R, W};
+    unsafe {
+        let (x, z) = (cx - VIS_KEY.0 + R as i32, cz - VIS_KEY.1 + R as i32);
+        if !CAVE_CULL || x as u32 > 2 * R as u32 || z as u32 > 2 * R as u32 {
+            return 0xFF;
+        }
+        VIS_MASK[z as usize * W + x as usize] as u32
+    }
+}
+
+/// Lever: test faces against the view's rectangle on their plane (viewrect.rs)
+/// before the exact test. VOXIDE_VIEW_RECTS=0 goes back to 1.4's plane test.
+pub const VIEW_RECTS: bool = match option_env!("VOXIDE_VIEW_RECTS") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+};
+static mut VIEW_TABLE: crate::viewrect::Table =
+    [[crate::viewrect::EMPTY; crate::viewrect::LEN]; 3];
+
+static mut VIEW_SPANS: crate::viewrect::Spans =
+    [(-crate::viewrect::N, crate::viewrect::N); 3];
+
+/// Work out this frame's view rectangles from the camera's matrix (q12 rows:
+/// right, up or down, forward).
+#[inline(never)]
+#[optimize(size)]
+pub fn update_view_rects(cam: &Camera, rows: [[i32; 3]; 3]) {
+    use crate::viewrect::ONE;
+    let sub = ONE / BLOCK;
+    let eye = [
+        (cam.x & (BLOCK - 1)) * sub,
+        (cam.y & (BLOCK - 1)) * sub,
+        (cam.z & (BLOCK - 1)) * sub,
+    ];
+    // Tangents of the half angles, with four pixels to spare for the seam seal,
+    // and the far plane a block further than the farthest face centre drawn.
+    let tx = (crate::proj_cx() as i32 + 4) * 256 / PROJ_H;
+    let ty = 124 * 256 / PROJ_H;
+    let far = crate::DRAW_BLOCKS + 1;
+    let mut c = [[0i32; 3]; 4];
+    let mut i = 0;
+    while i < 4 {
+        let x = if i == 1 || i == 2 { tx } else { -tx };
+        let y = if i >= 2 { ty } else { -ty };
+        let mut k = 0;
+        while k < 3 {
+            // q12 * q8 * blocks -> ONEths: >> 10.
+            c[i][k] = eye[k]
+                + (((rows[2][k] << 8) + rows[0][k] * x + rows[1][k] * y) * far >> 10);
+            k += 1;
+        }
+        i += 1;
+    }
+    unsafe {
+        crate::viewrect::build(
+            &mut *core::ptr::addr_of_mut!(VIEW_TABLE),
+            &mut *core::ptr::addr_of_mut!(VIEW_SPANS),
+            eye,
+            &c,
+        );
+    }
+}
+
+/// Lever: draw only the sections the camera can see into (vis.rs).
+/// Off: with the view rectangles it wins 13-24K cycles over deep, separate caves
+/// (CAVE3, OPEN) and loses about 10K everywhere else. VOXIDE_CAVE_CULL=1.
+const CAVE_CULL: bool = match option_env!("VOXIDE_CAVE_CULL") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => false,
+};
+
 /// Copy the finished scratch mesh into chunk `s`'s pool slot (allocating one).
 #[inline(never)]
 fn commit_mesh_inner(s: usize, n: usize, scan_plants: bool) {
@@ -6371,6 +6500,9 @@ fn commit_mesh_inner(s: usize, n: usize, scan_plants: bool) {
             q += 1;
         }
         POOL_NFACE[p] = n as u16;
+        if CAVE_CULL {
+            connect_sections(p);
+        }
         #[cfg(not(target_arch = "mips"))]
         if n as u32 > FACES_PEAK {
             FACES_PEAK = n as u32;
@@ -6481,6 +6613,9 @@ fn stream_commit_tick(s: usize, n: usize) {
             q += 1;
         }
         POOL_NFACE[p] = n as u16;
+        if CAVE_CULL {
+            connect_sections(p);
+        }
         #[cfg(not(target_arch = "mips"))]
         if n as u32 > FACES_PEAK {
             FACES_PEAK = n as u32;
@@ -6805,6 +6940,12 @@ fn free_far_slots() {
             p += 1;
         }
     }
+}
+
+/// The block column the loaded ring is around.
+#[inline]
+pub fn centre() -> (i32, i32) {
+    unsafe { (PLAYER_BX, PLAYER_BZ) }
 }
 
 /// COMPILER BARRIER: every public entry point of the streaming state
@@ -7454,7 +7595,11 @@ fn plane_in_frustum(
 /// every call refilled both. Each entry's side word carries the face's
 /// direction in bits SURV_DIR_SHIFT.. (the AO and light bits are below it: AO in
 /// bits 0..=7, sky bucket and block-light tier in bits 8..=11).
-const SURV_CAP: usize = MAX_FACES;
+///
+/// One chunk's worth: 1.4 had room for a whole mesh (3,000 faces), but a frame
+/// draws at most MAX_QUADS (512) and the busiest bench frame kept under 700 of
+/// all nine chunks'. A chunk that would overflow stops at a plane's end.
+const SURV_CAP: usize = 512;
 pub const SURV_DIR_SHIFT: u32 = 12;
 static mut SURV_F: [u32; SURV_CAP] = [0; SURV_CAP];
 static mut SURV_S: [u16; SURV_CAP] = [0; SURV_CAP];
@@ -7467,12 +7612,45 @@ static mut SURV_S: [u16; SURV_CAP] = [0; SURV_CAP];
 /// each tree fits after every link.
 pub type FaceStack = psx_rt::scratchpad::ScratchpadStack<0, 1024>;
 
+/// Bench counters: frames, planes tested, faces tested, faces kept whole-plane,
+/// faces kept, faces above/below the view's height range, behind the near
+/// distance, past the far one, off the sides, chunks.
+#[cfg(feature = "face-count")]
+pub static mut FC: [u32; 10] = [0; 10];
+pub static mut SURV_PEAK: u32 = 0;
+macro_rules! fc {
+    ($i:expr, $n:expr) => {
+        #[cfg(feature = "face-count")]
+        unsafe {
+            if $i == 9 { FC[$i] += $n as u32 }
+        }
+    };
+}
+#[cfg(feature = "face-count")]
+fn fc_flush() {
+    unsafe {
+        FC[0] += 1;
+        if FC[0] % 100 == 0 {
+            let mut b = *b"FC 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000";
+            for i in 0..10 {
+                for d in 0..8 {
+                    b[3 + i * 9 + d] = b"0123456789abcdef"[(FC[i] >> (28 - d * 4) & 15) as usize];
+                }
+            }
+            crate::telemetry::debug_log(core::str::from_utf8_unchecked(&b));
+        }
+    }
+}
+
 /// Emit every cached face of every loaded chunk that passes a cheap distance
 /// + frustum cull, in mesh order, through `crate::emit_faces` (see
 /// chunk_faces). Returns the number of faces iterated.
 pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
     let mut face_work = 0usize;
     let chunk_r = 12 * BLOCK; // horizontal half-extent of a chunk, world units
+    if CAVE_CULL {
+        update_vis(cam);
+    }
     let mut s = 0;
     while s < NCHUNKS {
         let fslot = unsafe { CHUNKS[s].face_slot };
@@ -7506,17 +7684,23 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
             // by nearer terrain (don't iterate/project a hill that's hidden behind
             // another hill). Near chunks always draw -- the ray would be too short.
             let occluded = OCCLUSION_CULL && chunk_lod(s) == 1 && chunk_occluded(cam, cx, cz);
-            if visible && !occluded {
+            let secs = vis_mask(cx, cz);
+            if visible && !occluded && secs != 0 {
                 // Keep the frame clock inside its 16-bit counter's range.
                 crate::slack::mark();
+                fc!(9, 1);
                 let oxw = cx * CW * BLOCK;
                 let ozw = cz * CW * BLOCK;
                 let (work, survivors) = unsafe {
-                    FaceStack::run(|| chunk_faces(cam, p, oxw, ozw, plain_lim, side_lim))
+                    FaceStack::run(|| chunk_faces(cam, p, oxw, ozw, plain_lim, side_lim, secs))
                 };
                 face_work += work;
                 // The cull's stack frame is gone before the packet builder
                 // runs: the two together overflowed the scratchpad.
+                #[cfg(feature = "face-count")]
+                unsafe {
+                    SURV_PEAK = SURV_PEAK.max(survivors as u32);
+                }
                 if survivors != 0 {
                     unsafe {
                         FaceStack::run(|| {
@@ -7533,6 +7717,8 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
         }
         s += 1;
     }
+    #[cfg(feature = "face-count")]
+    fc_flush();
     face_work
 }
 
@@ -7556,6 +7742,7 @@ fn chunk_faces(
     ozw: i32,
     plain_lim: i32,
     side_lim: i32,
+    secs: u32,
 ) -> (usize, usize) {
     let mut face_work = 0usize;
     // Survivors waiting for emit_faces (see SURV_CAP).
@@ -7583,6 +7770,15 @@ fn chunk_faces(
             ARENA_S.as_ptr(),
         )
     };
+    // The camera's block, counted from the chunk's corner, and the heights of the
+    // lowest and highest visible sections.
+    let cam_l = (
+        floor_div(cam.x - oxw, BLOCK),
+        floor_div(cam.y, BLOCK),
+        floor_div(cam.z - ozw, BLOCK),
+    );
+    let sec_lo = secs.trailing_zeros() as i32 * 16;
+    let sec_hi = (31 - secs.leading_zeros() as i32) * 16 + 15;
     let mut dir = 0;
     while dir < 6 {
         // Sides and bottoms stop at `side_lim` (a tree's, or the far plane for a
@@ -7606,6 +7802,25 @@ fn chunk_faces(
             (0, floor_div(rel - BLOCK / 2 - 1, BLOCK).min(npl - 1))
         } else {
             ((floor_div(rel - BLOCK / 2, BLOCK) + 1).max(0), npl - 1)
+        };
+        let (lo, hi) = if VIEW_RECTS {
+            // Only planes the view meets, and y-planes in visible sections.
+            let axis = dir >> 1;
+            let cam_k = match axis {
+                0 => cam_l.0,
+                1 => cam_l.1,
+                _ => cam_l.2,
+            };
+            let (first, last) = unsafe { VIEW_SPANS[axis] };
+            let side = ((dir & 1) ^ 1) as i32;
+            let (mut lo, mut hi) = (lo.max(first + cam_k - side), hi.min(last + cam_k - side));
+            if axis == 1 {
+                lo = lo.max(sec_lo);
+                hi = hi.min(sec_hi);
+            }
+            (lo, hi)
+        } else {
+            (lo, hi)
         };
         if lo > hi {
             dir += 1;
@@ -7634,20 +7849,66 @@ fn chunk_faces(
         let y_h = crate::opaque(if dir >= 4 { !0u32 } else { 0 }) as i32;
         let z_h = !y_h;
         let off = PL_OFF[dir];
+        // Where this direction's faces keep their two in-plane coordinates, and
+        // the camera's block in them (see viewrect.rs).
+        let (a_shift, a_mask, b_shift, b_mask) = match dir >> 1 {
+            0 => (4, 127, 11, 15),
+            1 => (0, 15, 11, 15),
+            _ => (0, 15, 4, 127),
+        };
+        let (cam_a, cam_b, cam_k) = match dir >> 1 {
+            0 => (cam_l.1, cam_l.2, cam_l.0),
+            1 => (cam_l.0, cam_l.2, cam_l.1),
+            _ => (cam_l.0, cam_l.1, cam_l.2),
+        };
+        let rects = unsafe {
+            (core::ptr::addr_of!(VIEW_TABLE) as *const crate::viewrect::Rect)
+                .add((dir >> 1) * crate::viewrect::LEN)
+        };
         let mut plane = lo as usize;
+        // A plane's faces start where the last one's end: one load a plane.
+        let mut end = unsafe { *starts.add(off + plane) } as usize;
         while plane <= hi as usize {
-            let (start, end, bounds) = unsafe {
-                (
-                    *starts.add(off + plane) as usize,
-                    *starts.add(off + plane + 1) as usize,
-                    *bounds_row.add(off + plane),
-                )
-            };
-            if start == end {
+            let start = end;
+            end = unsafe { *starts.add(off + plane + 1) } as usize;
+            // A y-plane lies in one section: a hidden one goes whole.
+            if start == end || (dir & 6 == 2 && secs >> (plane >> 4) & 1 == 0) {
                 plane += 1;
                 continue;
             }
-            let mut plane_vis = if bounds == 0 {
+            fc!(1, 1);
+            let bounds = unsafe { *bounds_row.add(off + plane) };
+            // The view's rectangle on this plane, cut to the plane's own faces
+            // and the visible sections; every face tested below meets it.
+            let (mut a0, mut a1, mut b0, mut b1) = (0i32, 127i32, 0i32, 127i32);
+            if VIEW_RECTS {
+                let k = plane as i32 + ((dir & 1) ^ 1) as i32 - cam_k + crate::viewrect::N;
+                // SAFETY: `lo..=hi` was cut to VIEW_SPANS, inside the table.
+                let v = unsafe { *rects.add(k as usize) };
+                a0 = v.a0 as i32 + cam_a;
+                a1 = v.a1 as i32 + cam_a;
+                b0 = v.b0 as i32 + cam_b;
+                b1 = v.b1 as i32 + cam_b;
+                if dir < 2 {
+                    a0 = a0.max(sec_lo);
+                    a1 = a1.min(sec_hi);
+                } else if dir >= 4 {
+                    b0 = b0.max(sec_lo);
+                    b1 = b1.min(sec_hi);
+                }
+                if a0 > a1
+                    || b0 > b1
+                    || (bounds != 0
+                        && (a1 < (bounds & 255) as i32
+                            || a0 >= (bounds >> 8 & 255) as i32
+                            || b1 < (bounds >> 16 & 255) as i32
+                            || b0 >= (bounds >> 24) as i32))
+                {
+                    plane += 1;
+                    continue;
+                }
+            }
+            let mut plane_vis = if VIEW_RECTS || bounds == 0 {
                 // The face range, not this optional cache, decides
                 // whether a plane is empty.
                 1
@@ -7686,16 +7947,25 @@ fn chunk_faces(
             // Light and AO come from the side-band word beside the
             // face. Bit 31 of the packed word used to hold light,
             // which capped it at ONE bit.
-            if !FRUSTUM_CULL || plane_vis == 2 {
+            // A side plane runs the chunk's whole height: its faces in hidden
+            // sections go one by one, below.
+            let tall = !VIEW_RECTS && dir & 6 != 2 && secs != 0xFF;
+            if !FRUSTUM_CULL || (plane_vis == 2 && !tall) {
                 // The whole plane is inside the view: every face
                 // survives, straight from the pool.
                 let mut k = start;
                 while k < end {
+                    // More than one chunk's faces ever were, and as many as
+                    // the quad pool holds: the rest would not be drawn anyway.
+                    if n == SURV_CAP {
+                        return (face_work, n);
+                    }
                     unsafe {
                         *surv_f.add(n) = *fp.add(k);
                         *surv_s.add(n) = *sp.add(k) | ((dir as u16) << SURV_DIR_SHIFT);
                     }
                     n += 1;
+                    fc!(3, 1);
                     k += 1;
                 }
                 plane += 1;
@@ -7704,6 +7974,27 @@ fn chunk_faces(
             let mut k = start;
             while k < end {
                 let f = unsafe { *fp.add(k) };
+                if VIEW_RECTS {
+                    // A plane's faces are in ascending order of b.
+                    let b = (f >> b_shift) as i32 & b_mask;
+                    if b > b1 {
+                        break;
+                    }
+                    let a = (f >> a_shift) as i32 & a_mask;
+                    if b + (f >> 29) as i32 >= b0 && a <= a1 && a + (f >> 25 & 15) as i32 >= a0 {
+                    } else {
+                        k += 1;
+                        continue;
+                    }
+                }
+                if tall {
+                    let y = f >> 4 & 127;
+                    let top = y + if dir < 2 { f >> 25 & 15 } else { f >> 29 };
+                    if (secs >> (y >> 4) | secs >> (top >> 4)) & 1 == 0 {
+                        k += 1;
+                        continue;
+                    }
+                }
                 // View-frustum cull in camera space, BEFORE the costly
                 // 4-corner perspective projection in crate::emit_faces(): drop faces
                 // behind the camera, beyond far, above/below, or outside
@@ -7742,6 +8033,7 @@ fn chunk_faces(
                 ));
                 k += 1;
                 let z2 = c.z;
+                fc!(2, 1);
                 // Far cull on the sphere CENTRE, not its near point.
                 // emit_face throws a face away after full GTE
                 // projection when the average of its four projected
@@ -7752,6 +8044,7 @@ fn chunk_faces(
                 // discarded. A profiling pass counted 77 of 393 faces
                 // a frame dying exactly there.
                 if z2 + r < 0 || z2 > far_lim {
+                    fc!(if z2 > far_lim { 7 } else { 6 }, 1);
                     continue;
                 }
                 // Past the plain limit only a tree's sides are drawn.
@@ -7772,9 +8065,11 @@ fn chunk_faces(
                 let zs = z2 + r;
                 if zs > 0 {
                     if (c.y.abs() - r) * PROJ_H > zs * 200 {
+                        fc!(5, 1);
                         continue;
                     }
                     if (c.x.abs() - r) * PROJ_H > zs * crate::proj_cx() as i32 {
+                        fc!(8, 1);
                         continue;
                     }
                 }
@@ -7782,11 +8077,15 @@ fn chunk_faces(
                 // SURVIVED the cull: it is a second uncached array,
                 // so paying it per iterated face would cost on the
                 // ones we throw away.
+                if n == SURV_CAP {
+                    return (face_work, n);
+                }
                 unsafe {
                     *surv_f.add(n) = f;
                     *surv_s.add(n) = *sp.add(k - 1) | ((dir as u16) << SURV_DIR_SHIFT);
                 }
                 n += 1;
+                fc!(4, 1);
             }
             plane += 1;
         }
@@ -7804,7 +8103,20 @@ pub(crate) static mut PLANT_SPRITE_FAR_LIMIT: i32 = 11 * BLOCK;
 /// are tiny on screen, so only chunks whose centre is within PLANT_FAR are
 /// considered; the caller (render_plants) builds the X-billboard and depth-sorts
 /// it into the OT. Reuses the per-chunk plant list recorded at mesh time.
-pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, mut emit: F) {
+///
+/// `shapes` stops at each chunk's first plant: built shapes are listed first.
+pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, shapes: bool, mut emit: F) {
+    // The box around the view, in cells (viewrect.rs): what is outside it goes
+    // before the caller's transforms.
+    let spans = unsafe { VIEW_SPANS };
+    let at = [
+        floor_div(cam.x, BLOCK),
+        floor_div(cam.y, BLOCK),
+        floor_div(cam.z, BLOCK),
+    ];
+    let seen = |v: i32, axis: usize| {
+        !VIEW_RECTS || (v - at[axis] >= spans[axis].0 - 1 && v - at[axis] <= spans[axis].1)
+    };
     let sprite_far = unsafe { PLANT_SPRITE_FAR_LIMIT };
     // Built shapes (slabs, fences) have to survive as far as the terrain does;
     // cross sprites do not, and main drops those per block past PLANT_SPRITE_FAR.
@@ -7819,6 +8131,7 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, m
             if npl != 0 {
                 let cx = unsafe { CHUNKS[s].cx };
                 let cz = unsafe { CHUNKS[s].cz };
+                let secs = vis_mask(cx, cz);
                 if !crate::regions::chunk_shown(cx, cz) {
                     s += 1;
                     continue;
@@ -7845,6 +8158,16 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, m
                         let b = ((e >> 15) & 255) as u8;
                         let (wx, wz) = (ox + lx * BLOCK, oz + lz * BLOCK);
                         k += 1;
+                        if shapes && !is_small_block(b) {
+                            break;
+                        }
+                        if secs >> (ly >> 4) & 1 == 0
+                            || !seen(ly, 1)
+                            || !seen(cx * CW + lx, 0)
+                            || !seen(cz * CW + lz, 2)
+                        {
+                            continue;
+                        }
                         // A cross sprite farther than `sprite_far` on either axis is
                         // farther than that on the plane, and the caller drops it
                         // (its distance test is the circle); only built shapes and
