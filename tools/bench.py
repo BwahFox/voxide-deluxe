@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 L='/tmp/claude-1000/s/984485167918/scratchpad/'; ROOT=os.path.expanduser('~/.build/voxide-perf'); FE=os.path.expanduser('~/.build/psoxide-emu/target/release/frontend')
 VB=571236
 CAP={'DEMO2':1500,'DEMO7':4000,'DEMO8':1500}  # frames looked at
+if os.environ.get('NOCAP'): CAP={}
 exe,tag=sys.argv[1:3]; T=L+'takes/'; names=sys.argv[3:] or sorted(os.path.basename(p)[:-4] for p in glob.glob(T+'*.VXD'))
 env=dict(os.environ,RUSTUP_HOME=os.path.expanduser('~/.cache/voxide-toolchain/rustup'),CARGO_HOME=os.path.expanduser('~/.cache/voxide-toolchain/cargo')); env['PATH']=env['CARGO_HOME']+'/bin:'+env['PATH']; env.pop('LD_LIBRARY_PATH',None)
 def one(n):

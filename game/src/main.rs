@@ -12988,11 +12988,115 @@ const EDGE_Z: i32 = 3 * BLOCK / 4;
 const EDGE_X: i32 = 500;
 const EDGE_Y: i32 = 250;
 
+/// Lever: draw a close cell that needs no clipping as one shaded quad, with the
+/// diagonal the triangles would have had, through a path of its own.
+/// VOXIDE_NEAR_QUADS=0 sends every cell through the polygon clipper, as 1.4 did.
+/// PS1 only: the PC renderer matches its smooth vertices to the triangles.
+const NEAR_QUADS: bool = cfg!(target_arch = "mips")
+    && match option_env!("VOXIDE_NEAR_QUADS") {
+        Some(v) => v.as_bytes()[0] != b'0',
+        None => true,
+    };
+
+/// Draw the close cell whose corners the caller wrote with set_clip_cell or
+/// near_vertex; `inside` when all of them are on screen.
+#[inline(never)]
+#[export_name = "voxide_near_cell"]
+fn emit_clipped_cell(
+    win: u32,
+    cl_hi: u32,
+    tp_hi: u32,
+    blended: bool,
+    depth_bias: i32,
+    inside: bool,
+) {
+    // SAFETY: the caller wrote four corners.
+    let a = unsafe { &*(clip_a() as *const [ClipVert; 4]) };
+    let whole = inside
+        || (GPU_CROP && {
+            let mut i = 0;
+            while i < 4 {
+                let p = &a[i];
+                let (x, y) = (PROJ_H * p.x.abs(), PROJ_H * p.y.abs());
+                if p.z < EDGE_Z || p.z > FAR_Z || x > EDGE_X * p.z || y > EDGE_Y * p.z {
+                    break;
+                }
+                i += 1;
+            }
+            i == 4
+        });
+    if !NEAR_QUADS || !whole {
+        return clip_near_cell(win, cl_hi, tp_hi, blended, depth_bias, whole);
+    }
+    let tri_n = unsafe { NEAR_TRI_N };
+    if tri_n + 2 > MAX_NEAR_TRIS {
+        return;
+    }
+    // The fan's pivot, the corner nearest the middle depth, picked the diagonal:
+    // the GPU splits a quad between its second and third corners.
+    let (z0, z1, z2, z3) = (a[0].z, a[1].z, a[2].z, a[3].z);
+    let mid = min(min(z0, z1), min(z2, z3)) + max(max(z0, z1), max(z2, z3));
+    let off = |z: i32| (z + z - mid).abs();
+    let order: [usize; 4] = if min(off(z0), off(z2)) <= min(off(z1), off(z3)) {
+        [CELL_TR, CELL_BR, CELL_TL, CELL_BL]
+    } else {
+        [CELL_TL, CELL_TR, CELL_BL, CELL_BR]
+    };
+    let mut x = [0i32; 4];
+    let mut y = [0i32; 4];
+    let mut i = 0;
+    while i < 4 {
+        // SAFETY: order holds 0..4; EDGE_Z..=FAR_Z is inside RECIP.
+        unsafe {
+            let p = a.get_unchecked(order[i]);
+            let r = *(core::ptr::addr_of!(RECIP) as *const i32).add(p.z as usize);
+            x[i] = proj_cx() as i32 + ((p.x * r) >> 16);
+            y[i] = CY as i32 + ((p.y * r) >> 16);
+        }
+        i += 1;
+    }
+    if !blended {
+        (x, y) = seal::grow_quad(x, y);
+    }
+    let command = if blended { 0x3E00_0000 } else { 0x3C00_0000 };
+    // SAFETY: two triangles' room (88 bytes) holds the quad's 56; the pool and
+    // the ordering table are this arena's.
+    unsafe {
+        let corner = |i: usize| a.get_unchecked(order[i]);
+        let colour = |p: &ClipVert| p.r as u32 | (p.g as u32) << 8 | (p.b as u32) << 16;
+        let uv = |p: &ClipVert| (p.u >> 8) as u32 | (p.v & 0xFF00) as u32;
+        let q = &mut *((core::ptr::addr_of_mut!(NEAR_TRIS) as *mut TriTexturedGouraud)
+            .add(RENDER_ARENA * MAX_NEAR_TRIS + tri_n)
+            as *mut QuadTexturedGouraud);
+        let (c0, c1, c2, c3) = (corner(0), corner(1), corner(2), corner(3));
+        q.tex_window = win;
+        q.color0_cmd = command | colour(c0);
+        q.v0 = screen_xy(x[0], y[0]);
+        q.uv0_clut = uv(c0) | cl_hi;
+        q.color1 = colour(c1);
+        q.v1 = screen_xy(x[1], y[1]);
+        q.uv1_tpage = uv(c1) | tp_hi;
+        q.color2 = colour(c2);
+        q.v2 = screen_xy(x[2], y[2]);
+        q.uv2 = uv(c2);
+        q.color3 = colour(c3);
+        q.v3 = screen_xy(x[3], y[3]);
+        q.uv3 = uv(c3);
+        let slot = depth_slot((((z0 + z1 + z2 + z3) >> 2) - depth_bias).max(NEAR_Z));
+        OT[RENDER_ARENA].insert_unchecked(
+            slot,
+            q as *mut QuadTexturedGouraud as *mut u32,
+            QuadTexturedGouraud::WORDS,
+        );
+        NEAR_TRI_N = tri_n + 2;
+    }
+}
+
 /// Clip one block-sized terrain cell against the near/far and display planes,
 /// then fan-triangulate the surviving convex polygon. The fan pivot is the
 /// vertex whose depth is closest to the rest, matching the diagonal choice
 /// that measured best on real PS1 affine texture interpolation.
-fn emit_clipped_cell(
+fn clip_near_cell(
     win: u32,
     cl_hi: u32,
     tp_hi: u32,
@@ -13030,14 +13134,6 @@ fn emit_clipped_cell(
         FC[if inside { 2 } else if zmin < NEAR_Z { 3 } else if big { 4 } else { 5 }] += 1;
         if !inside && zmin >= 48 { FC[6] += 1; }
     }
-    let inside = inside
-        || (GPU_CROP
-            && (0..4).all(|i| {
-                // SAFETY: the caller wrote four corners.
-                let p = unsafe { a.get_unchecked(i) };
-                let (x, y) = (PROJ_H * p.x.abs(), PROJ_H * p.y.abs());
-                p.z >= EDGE_Z && p.z <= FAR_Z && x <= EDGE_X * p.z && y <= EDGE_Y * p.z
-            }));
     let mut n = 4usize;
     // Most close block cells are wholly inside five of the six planes: scan
     // first and clip only a straddled plane, so an identity clip never copies

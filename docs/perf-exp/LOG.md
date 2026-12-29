@@ -1,0 +1,10 @@
+# exp/perf log
+Mean busy cycles per rendered frame (K); 60 fps needs 565 or less.
+| step | FOREST1 | FOREST2 | CAVE1 | CAVE2 | CAVE3 | OPEN | DEMO8 | keep |
+|---|---|---|---|---|---|---|---|---|
+| 1.4.0 | 926 | 929 | 925 | 1119 | 875 | 497 | 872 | |
+| cave cull | 926 | 935 | 932 | 1123 | 804 | 459 | 854 | yes |
+| + view rectangles | 735 | 758 | 777 | 848 | 657 | 454 | 716 | yes |
+| + GPU crops near faces | 705 | 725 | 729 | 798 | 624 | 412 | 681 | yes |
+| wall faces sorted by height, halving search | 716 | 734 | 740 | 812 | 629 | 413 | 686 | no: planes hold ~8 faces |
+| + near faces as one quad | 681 | 699 | 697 | 762 | 596 | 379 | 653 | yes |
