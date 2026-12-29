@@ -804,6 +804,13 @@ pub fn payload() -> Vec<u8> {
         for (i, &(item, n)) in items.iter().enumerate() {
             slots[i * 4] = item;
             slots[i * 4 + 1] = n;
+            // Things that wear out load as nothing without the uses they have left.
+            let uses: u16 = match item {
+                BOW => 384,
+                FISHING_ROD | FLINT_STEEL => 64,
+                _ => 0,
+            };
+            slots[i * 4 + 2..i * 4 + 4].copy_from_slice(&uses.to_le_bytes());
         }
         b.extend(slots);
     }

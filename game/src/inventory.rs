@@ -1312,4 +1312,19 @@ mod tests {
         assert_eq!(inv.armor[1].item, ARMOR0 + 1);
         assert_eq!(inv.armor[1].durability, 200);
     }
+
+    /// A record the game cannot read loads as an empty slot, without a word.
+    #[test]
+    fn every_stack_in_the_tutorial_world_survives_loading() {
+        let save = std::fs::read("../../assets/worlds/TUTORIAL.VXS").expect("tools/host-tests runs this");
+        let mut stacks = 0;
+        for chest in save[497..].chunks(116).take(save[493] as usize) {
+            for b in chest[8..].chunks(4).filter(|b| b[0] != AIR) {
+                let got = ItemStack::from_chest_bytes([b[0], b[1], b[2], b[3]]);
+                assert_eq!((got.item, got.count), (b[0], b[1]), "{b:?}");
+                stacks += 1;
+            }
+        }
+        assert!(stacks > 30);
+    }
 }
