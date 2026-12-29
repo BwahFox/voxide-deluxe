@@ -43,6 +43,12 @@ const SDL_PIXELFORMAT_ARGB8888: u32 = 0x1636_2004;
 const SDL_WINDOW_FULLSCREEN_DESKTOP: u32 = 0x0000_1001;
 const SDL_WINDOWPOS_CENTERED: c_int = 0x2FFF_0000;
 
+/// SDL turns SIGTERM and SIGINT into a quit event. A run without a window reads
+/// no events, so there the signals must stop the program themselves.
+unsafe fn leave_signals_alone() {
+    SDL_SetHint(c"SDL_NO_SIGNAL_HANDLERS".as_ptr(), c"1".as_ptr());
+}
+
 #[link(name = "SDL2")]
 extern "C" {
     fn SDL_Init(flags: u32) -> c_int;
@@ -318,6 +324,9 @@ impl Sdl {
         scale: usize,
     ) -> Result<Self, String> {
         unsafe {
+            if headless {
+                leave_signals_alone();
+            }
             if SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0 {
                 let err = std::ffi::CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned();
                 // Audio/gamepad may be absent on a headless box; retry video only.
@@ -403,6 +412,9 @@ impl Sdl {
         hidden: bool,
     ) -> Result<Self, String> {
         unsafe {
+            if hidden {
+                leave_signals_alone();
+            }
             if SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0 {
                 let _ = SDL_Init(SDL_INIT_VIDEO);
             }

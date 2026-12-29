@@ -8,7 +8,7 @@ Wanted: servers that anyone can host, as in Minecraft, beside splitscreen. PC on
   (`game/src/duo.rs`). What belongs to a player is already listed (`seat_swap!`, 18 mentions of
   `seat_statics`), kept in the save by name (`guests.rs`) and drawn as a model (`avatar.rs`).
 - A demo is a world snapshot and the buttons of every tick, and it replays exactly: on 2026-12-29 the
-  PC matched the PlayStation's tapes for all 12 takes that `make pc-demo-audit` runs.
+  PC matched the PlayStation's tapes for all 16 takes that `make pc-demo-audit` runs.
 
 ## Proposal: the server is the clock
 
