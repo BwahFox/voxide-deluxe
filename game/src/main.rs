@@ -6249,12 +6249,12 @@ fn load_shared_settings() {
     if let Ok(loaded) = psx_settings::load(&mut save::card(), SETTINGS_FILE) {
         unsafe { SETTINGS_PROFILE = loaded };
     } else {
-        // Fresh card / no settings record: tutorial off, 88% UI safe area, 30
-        // fps limit on. Existing saved profiles keep their own values.
+        // Fresh card / no settings record: tutorial off, 88% UI safe area, and
+        // on the console the 30 fps limit on. Existing saved profiles keep their own values.
         unsafe {
             SETTINGS_PROFILE.game_bytes[0] = UI_SAFE_DEFAULT;
             SETTINGS_PROFILE.set_game_flag(TUTORIAL_OFF, true);
-            SETTINGS_PROFILE.set_game_flag(FPS30_ON, true);
+            SETTINGS_PROFILE.set_game_flag(FPS30_ON, cfg!(target_arch = "mips"));
             SETTINGS_PROFILE.move_deadzone = MOVE_DEADZONE as u8;
             SETTINGS_PROFILE.look_deadzone = LOOK_DEADZONE as u8;
         }
