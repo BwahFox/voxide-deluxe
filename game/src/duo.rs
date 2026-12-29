@@ -246,6 +246,7 @@ pub fn blow(seat: usize, damage: i32, dx: i32, dz: i32, push: i32) {
 /// invulnerable from the last hit, as with a mob.
 pub fn strike(damage: i32, x: i32, z: i32, sprinting: bool) -> bool {
     let to = seat() ^ 1;
+    #[cfg(feature = "duo")]
     if crate::avatar::hurt(to) || crate::mode::creative() {
         return false;
     }
