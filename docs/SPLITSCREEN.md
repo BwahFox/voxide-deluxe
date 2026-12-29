@@ -11,6 +11,17 @@ the disc beside the one-player game; the scene core switches between them (`chan
   read a settings file that has them and falls back to the default settings.
 - `guests.rs`: the players in a world's save, after its vehicles. The one-player game carries them untouched.
 
+## Two dimensions at once
+
+While two play, RAM's world is one space: the Inferno lies 24,576 blocks east of the Overworld and the
+Void as far west (`STRIP` in world.rs), so blocks, mobs, fluids and drops keep apart by distance. Such
+"placed" coordinates fit an i16. The edit store, the save and what a player reads are true ones: convert
+with `world::true_x`, `true_cx` and `off`; ask `world::dim_of(x)` for a place's dimension, and
+`world::dimension()` only for the pass's player. All of it folds away in the one-player build.
+`keep_in` stops a player 32 blocks before the end of a dimension's room: 16,384 blocks from the middle of
+the Overworld, 8,192 in the others. In an old world split into region files only one dimension fits in
+RAM, so nobody travels there in splitscreen.
+
 ## Raising the draw distance
 
 8 blocks (`DRAW_BLOCKS`). Speed is not the limit: Castle Town runs at 22-30 fps in the emulator against a
@@ -21,9 +32,12 @@ nine chunks and a longer view while the two are close together.
 
 ## Known gaps
 
-- Experience from a kill by arrow goes to player 1. Lightning only hurts player 1.
+- Lightning only hurts player 1, and storms (strikes, the sound of rain) are where player 1 is.
 - Potion effects of the second player are not saved.
 - Names are only shown on the PLAYERS screen.
 - In a wide view the crafting screen has no room for the CLOSE hint (O closes it, as everywhere).
 - Not on the PC port.
+- Not tested: sleeping with two players, and old region worlds.
 - Never run on a console.
+
+Free RAM (`psoxide-pgo ram MAP`): 78 KB here, 86 KB in the one-player game (2026-12-29).

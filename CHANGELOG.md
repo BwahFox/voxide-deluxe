@@ -7,8 +7,12 @@
   (up to 8 on a card, kept with the settings), with their own inventory,
   position, health and settings; a world remembers everyone who played it, and
   also opens in the one-player game. SPLIT in the pause menu puts the views one
-  above the other or side by side. The view reaches 8 blocks. A portal takes both
-  players along, and who dies away from the Overworld wakes beside the partner.
+  above the other or side by side. The view reaches 8 blocks. The players may
+  be in different dimensions at once, and can hurt each other with weapons and
+  arrows, except in Creative.
+- **View bobbing works.** One sway took 192 blocks of walking, so all it did was
+  tilt the view. It now has Minecraft's timing and movement, and the hand moves
+  with it. Still off by default (VIDEO SETTINGS).
 - **Much bigger builds.** A world's edits are kept compressed: about 50,000 fit
   one memory card, where 20,000 was the limit. Worlds from 1.4 load as they are;
   a world saved by this version (save format 31) does not load in 1.4.
