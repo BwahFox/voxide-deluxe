@@ -10091,14 +10091,11 @@ fn in_water_body(cx: i32, feet: i32, cz: i32) -> bool {
 
 /// True if the player is standing in a ladder block (enables climbing).
 fn at_ladder(cx: i32, feet: i32, cz: i32) -> bool {
-    let bx = world_to_block_x(cx);
-    let bz = world_to_block_z(cz);
-    kind_of(get_block_i32(bx, world_to_block_y(feet + 8), bz)) == LADDER
-        || kind_of(get_block_i32(
-            bx,
-            world_to_block_y(feet + PLAYER_HEIGHT - 8),
-            bz,
-        )) == LADDER
+    let (bx, bz) = (world_to_block_x(cx), world_to_block_z(cz));
+    let on = |y: i32| kind_of(get_block_i32(bx, world_to_block_y(y), bz)) == LADDER;
+    // The feet themselves too: a climb has to carry on until they clear the top
+    // rung, or it stalls just under the ledge the ladder leads to.
+    on(feet) || on(feet + 8) || on(feet + PLAYER_HEIGHT - 8)
 }
 
 /// True if an AABB at (centre x, feet y, centre z) with the given half-width and
