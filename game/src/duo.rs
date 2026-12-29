@@ -151,13 +151,6 @@ pub fn pan_to_top() {
     unsafe { PAN = (0, (240 - h) / 2 - margin) };
 }
 
-/// The hand comes in at the corner of the view, a little lower than on a whole
-/// screen so that the block in it leaves the crosshair clear.
-pub fn pan_to_hand() {
-    let (_, _, _, h) = unsafe { VIEW };
-    unsafe { PAN = (0, (h - 240) * 3 / 8) };
-}
-
 /// A black line along the lower or right view's edge: GP0(60h), a rectangle.
 pub fn divider() -> [u32; 3] {
     let (_, _, w, h) = unsafe { VIEW };

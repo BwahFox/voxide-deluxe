@@ -5531,9 +5531,6 @@ pub fn main() {
             // 320x240 and keeps your eye off the block.
             unsafe { FullStack::run(|| draw_break_overlay(&cam, pick, mine_progress, mine_den)) };
             swing = swing.saturating_sub(sim_n);
-            if duo::ON {
-                duo::pan_to_hand();
-            }
             if menu == 0 && !cheat::hud_hidden() {
                 draw_held_item(
                     player.selected,
@@ -5541,9 +5538,6 @@ pub fn main() {
                     unsafe { SIM_TICK },
                     (swing * 8 / SWING_TICKS) as i32,
                 );
-            }
-            if duo::ON {
-                duo::pan_centre();
             }
             if raining && under_open_sky(&player) {
                 // Over the world, UNDER the HUD (it used to fall in front of the
@@ -10018,6 +10012,17 @@ pub(crate) fn hand_dx() -> i16 {
     screen_w() - SCREEN_W as i16
 }
 
+/// The same for its bottom edge: a wide splitscreen view is half as tall. The
+/// hand sits a little lower there, so that the block in it stays small.
+#[inline]
+pub(crate) fn hand_dy() -> i16 {
+    if duo::ON && duo::height() < 240 {
+        duo::height() - 240 + 10
+    } else {
+        0
+    }
+}
+
 /// UVs for a held icon: the far edges stop one texel short of the tile
 /// boundary.
 ///
@@ -10039,7 +10044,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     let bob = (sincos::sin_q12(((tick * 18) & 0x0FFF) as u16) >> 9) as i16; // ~-8..8, 1.9 s cycle
     let dip = (swing * 3) as i16; // dips down + nudges right on a swing
     let cx = 272i16 + hand_dx() + (swing / 2) as i16;
-    let cyt = 176i16 + bob + dip; // centre of the top face
+    let cyt = 176i16 + hand_dy() + bob + dip; // centre of the top face
     let r = 22i16;
     let h = 22i16;
     // The ARM holding the block (classic first-person look): a blocky
@@ -10050,7 +10055,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     if selected == BOW {
         // The bow first, so the fist closes over its grip. It is a small 3D
         // model with a string and an arrow, not a flat icon (bow.rs).
-        bow::draw_held(al * 2, tick, unsafe { BOW_KICK }, i32::from(hand_dx()));
+        bow::draw_held(al * 2, tick, unsafe { BOW_KICK }, (i32::from(hand_dx()), i32::from(hand_dy())));
     }
     let arm = |c: u32| ((c * (48 + al * 80 / 128)) / 128).clamp(20, 255) as u8;
     // The arm used to be two flat skin quads meeting at a hard diagonal with no
