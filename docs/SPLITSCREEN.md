@@ -47,12 +47,11 @@ sign keyboards at once are the other heavy case, so look at both after adding to
 
 ## Known gaps
 
-- Lightning only hurts player 1, and storms (strikes, the sound of rain) are where player 1 is.
-- Potion effects of the second player are not saved.
+- The sound of rain is player 1's, or the other's while player 1 is in another dimension.
 - The pause menu and a portal's loading take the whole screen from both.
 - In a wide view the crafting screen has no room for the CLOSE hint (O closes it, as everywhere).
 - Not on the PC port.
-- Not tested: sleeping with two players, and old region worlds.
+- Not tested: old region worlds.
 - Never run on a console.
 
 Free RAM (`psoxide-pgo ram MAP`): 30 KB here, 87 KB in the one-player game (2026-12-29).

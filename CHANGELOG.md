@@ -9,7 +9,7 @@
   also opens in the one-player game. SPLIT in the pause menu puts the views one
   above the other or side by side. The view reaches 12 blocks. The players may
   be in different dimensions at once, and can hurt each other with weapons and
-  arrows, except in Creative. Their names show over their heads, unless they
+  arrows, except in Creative. The night passes when both are in bed. Their names show over their heads, unless they
   sneak, and SPLIT UI SIZE in VIDEO SETTINGS makes a player's own HUD smaller.
 - **View bobbing works.** One sway took 192 blocks of walking, so all it did was
   tilt the view. It now has Minecraft's timing and movement, and the hand moves

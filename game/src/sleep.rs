@@ -4,6 +4,9 @@
 //! a storm blows over) while it is dark, and it fades back in. The player cannot
 //! move while asleep, and a hit wakes them.
 //!
+//! In splitscreen the night waits, half dark, until both are in bed: whoever is
+//! dead or in another dimension does not count, as in Java. CIRCLE gets up.
+//!
 //! Java's rules (minecraft.wiki/w/Bed): sleep is allowed when it is night (the
 //! sky light is 11 or less) or in a thunderstorm, and refused while a hostile
 //! mob is within 8 blocks sideways and 5 up or down of the bed.
@@ -21,6 +24,42 @@ static mut T: u32 = 0;
 /// The clock has not been moved on yet this sleep.
 static mut SKIP_DUE: bool = false;
 
+/// Splitscreen: each seat's `T` for the other to see, and whether the other's
+/// sleep has already brought the morning.
+static mut BOTH: [u32; 2] = [0; 2];
+static mut MORNING: [bool; 2] = [false; 2];
+/// How far a sleeper gets alone.
+const HALF: u32 = FADE_OUT / 2;
+
+fn note(t: u32) {
+    if crate::duo::ON {
+        unsafe { BOTH[crate::duo::seat() & 1] = t };
+    }
+}
+
+/// Must the night wait for the other player?
+fn alone() -> bool {
+    if !crate::duo::ON {
+        return false;
+    }
+    let to = crate::duo::seat() ^ 1;
+    let x = crate::world_to_block_x(crate::duo::position(to).0);
+    let apart = unsafe { BOTH[to & 1] < HALF && !MORNING[crate::duo::seat() & 1] };
+    apart
+        && crate::duo::alive(to)
+        && crate::world::dim_of(x) == crate::world::DIM_OVERWORLD
+}
+
+/// Asleep, and waiting for the other player.
+pub fn waiting() -> bool {
+    unsafe { T == HALF && SKIP_DUE }
+}
+
+/// The other player is asleep and waits for this one.
+pub fn waited_for() -> bool {
+    unsafe { T == 0 && BOTH[(crate::duo::seat() ^ 1) & 1] == HALF }
+}
+
 pub fn active() -> bool {
     unsafe { T != 0 }
 }
@@ -29,7 +68,9 @@ pub fn begin() {
     unsafe {
         T = 1;
         SKIP_DUE = true;
+        MORNING[crate::duo::seat() & 1] = false;
     }
+    note(1);
 }
 
 /// A hit, a menu, a new world: wake at once.
@@ -38,17 +79,24 @@ pub fn cancel() {
         T = 0;
         SKIP_DUE = false;
     }
+    note(0);
 }
 
 /// Advance `ticks` sim ticks.
 pub fn tick(ticks: u32) {
     unsafe {
         if T != 0 {
-            T += ticks;
+            if crate::duo::ON && T <= HALF && T + ticks >= HALF {
+                // HALF exactly for one tick at least, for the other to see.
+                T = if T == HALF && !alone() { HALF + 1 } else { HALF };
+            } else {
+                T += ticks;
+            }
             if T >= TOTAL {
                 T = 0;
                 SKIP_DUE = false;
             }
+            note(T);
         }
     }
 }
@@ -58,6 +106,11 @@ pub fn take_skip() -> bool {
     unsafe {
         if SKIP_DUE && T >= FADE_OUT {
             SKIP_DUE = false;
+            if crate::duo::ON {
+                let me = crate::duo::seat() & 1;
+                MORNING[me ^ 1] = BOTH[me ^ 1] != 0;
+                return !core::mem::take(&mut MORNING[me]);
+            }
             return true;
         }
     }

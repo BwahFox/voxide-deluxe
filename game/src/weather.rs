@@ -358,6 +358,28 @@ fn rains_on(bx: i32, bz: i32) -> bool {
     world::precipitation(bx, bz) == world::PRECIP_RAIN
 }
 
+/// Splitscreen: the player who is not the pass's, if the rain could reach him.
+fn other_out() -> Option<(i32, i32, i32)> {
+    if !crate::duo::ON {
+        return None;
+    }
+    let to = crate::duo::seat() ^ 1;
+    let at = crate::duo::position(to);
+    let out = crate::duo::alive(to)
+        && world::dim_of(world_to_block_x(at.0)) == world::DIM_OVERWORLD;
+    if out { Some(at) } else { None }
+}
+
+/// Where the weather is heard from: the pass's player, or the other while he is
+/// in another dimension. None if nobody is under the sky.
+fn ear(p: &Player) -> Option<(i32, i32, i32)> {
+    if world::dimension() == world::DIM_OVERWORLD {
+        Some((p.x, p.y, p.z))
+    } else {
+        other_out()
+    }
+}
+
 /// One sim tick of lightning: rolls strikes and runs the bolts on the game
 /// tick (every third sim tick), as ServerLevel.tickChunk and
 /// LightningBolt.tick do.
@@ -385,14 +407,37 @@ pub fn lightning_tick(p: &mut Player) {
         }
         i += 1;
     }
-    if world::dimension() != world::DIM_OVERWORLD || !(raining() && thundering()) {
+    if !(raining() && thundering()) {
         return;
     }
+    if crate::duo::ON {
+        // Strikes fall around both. Two who are near each other share one storm,
+        // its middle now with one and now with the other.
+        let me = (p.x, p.y, p.z);
+        let far = |a: (i32, i32, i32)| (a.0 - me.0).abs().max((a.2 - me.2).abs()) > STRIKE_R * BLOCK;
+        let here = world::dimension() == world::DIM_OVERWORLD && p.health > 0;
+        match other_out() {
+            Some(o) if !here => roll_strike(o, true),
+            Some(o) if far(o) => {
+                roll_strike(me, true);
+                roll_strike(o, true);
+            }
+            Some(o) => roll_strike(if world_rand() & 1 == 0 { me } else { o }, true),
+            None if here => roll_strike(me, true),
+            None => {}
+        }
+    } else if world::dimension() == world::DIM_OVERWORLD {
+        roll_strike((p.x, p.y, p.z), p.health > 0);
+    }
+}
+
+/// Perhaps a strike in one of the chunks around a player who stands at `at`.
+fn roll_strike(at: (i32, i32, i32), alive: bool) {
     let r = below(STRIKE_DIE) as i32;
     if r >= STRIKE_SPAN * STRIKE_SPAN {
         return;
     }
-    let (pbx, pbz) = (world_to_block_x(p.x), world_to_block_z(p.z));
+    let (pbx, pbz) = (world_to_block_x(at.0), world_to_block_z(at.2));
     let cx = floor_div(pbx, 16) + r % STRIKE_SPAN - STRIKE_SPAN / 2;
     let cz = floor_div(pbz, 16) + r / STRIKE_SPAN - STRIKE_SPAN / 2;
     let (dx, dz) = (cx * 16 + 8 - pbx, cz * 16 + 8 - pbz);
@@ -400,7 +445,7 @@ pub fn lightning_tick(p: &mut Player) {
         return;
     }
     let rc = below(256) as i32;
-    strike_column(cx * 16 + (rc & 15), cz * 16 + (rc >> 4), p);
+    strike_column(cx * 16 + (rc & 15), cz * 16 + (rc >> 4), at, alive);
 }
 
 /// Aim a strike at a column, Java's findLightningTargetAround: the ground
@@ -409,26 +454,24 @@ pub fn lightning_tick(p: &mut Player) {
 /// Then the strike needs open sky and rain at the spot.
 #[inline(never)]
 #[optimize(size)] // weather changes and strikes are rare: bytes over cycles
-fn strike_column(bx: i32, bz: i32, p: &Player) {
+fn strike_column(bx: i32, bz: i32, at: (i32, i32, i32), alive: bool) {
     let by = strike_top(bx, bz);
     let (mut tx, mut ty, mut tz) = (bx * BLOCK + BLOCK / 2, by * BLOCK, bz * BLOCK + BLOCK / 2);
     let (pbx, pby, pbz) = (
-        world_to_block_x(p.x),
-        world_to_block_y(p.y),
-        world_to_block_z(p.z),
+        world_to_block_x(at.0),
+        world_to_block_y(at.1),
+        world_to_block_z(at.2),
     );
     let player_in = (pbx - bx).abs() <= 3
         && (pbz - bz).abs() <= 3
         && pby >= by - 3
         && sky_above(pbx, pby, pbz)
-        && p.health > 0;
+        && alive;
     let n = mob::thunder_candidates(bx, by, bz) + player_in as usize;
     if n > 0 {
         let k = below(n as u32) as usize;
         if player_in && k == n - 1 {
-            tx = p.x;
-            ty = p.y;
-            tz = p.z;
+            (tx, ty, tz) = at;
         } else if let Some((x, y, z)) = mob::thunder_candidate(bx, by, bz, k) {
             tx = x;
             ty = y;
@@ -494,7 +537,8 @@ fn bolt_tick(i: usize, p: &mut Player) {
         // Thunder is heard everywhere in the dimension; the impact (Java's
         // explosion sound at pitch 0.5-0.7, volume 2.0) carries 32 blocks.
         // Both come from the bolt's side of the player.
-        let (d, pan) = bearing(p, b.x - p.x, b.z - p.z);
+        let from = ear(p).unwrap_or((p.x, p.y, p.z));
+        let (d, pan) = bearing(p, b.x - from.0, b.z - from.2);
         sfx::thunder(80 + below(21), pan);
         if d < 32 {
             sfx::bolt_impact(d, 50 + below(21), pan);
@@ -566,6 +610,11 @@ fn hit_entities(b: &Bolt, p: &mut Player) {
     {
         mob::add_hazard(BOLT_DAMAGE);
         p.burn = p.burn.max(BOLT_BURN);
+    }
+    if let Some(o) = other_out() {
+        if (o.0 - b.x).abs() <= r && (o.2 - b.z).abs() <= r && o.1 >= b.y - r && o.1 <= b.y + 9 * BLOCK {
+            mob::hazard_to(crate::duo::seat() ^ 1, BOLT_DAMAGE, false);
+        }
     }
     mob::thunder_hit(b.x, b.y, b.z, BOLT_BURN as u16);
     burn_drops(b.x, b.y, b.z);
@@ -772,15 +821,16 @@ fn lab_strike(p: &Player) {
 #[inline(never)]
 fn rain_sound(p: &Player) {
     let level = rain();
-    if level == 0 || world::dimension() != world::DIM_OVERWORLD {
+    let at = if level == 0 { None } else { ear(p) };
+    let Some(at) = at else {
         unsafe { RAIN_WET = 0 };
         sfx::rain(0, false);
         return;
-    }
+    };
     let (pbx, pby, pbz) = (
-        world_to_block_x(p.x),
-        world_to_block_y(p.y + EYE_HEIGHT),
-        world_to_block_z(p.z),
+        world_to_block_x(at.0),
+        world_to_block_y(at.1 + EYE_HEIGHT),
+        world_to_block_z(at.2),
     );
     let covered = !sky_above(pbx, pby, pbz);
     let (mut hits, mut above) = (0, 0);

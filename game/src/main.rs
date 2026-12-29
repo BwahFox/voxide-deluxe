@@ -4557,6 +4557,9 @@ pub fn main() {
                     portal_travel(&mut player, day, &mut fb, &font);
                 }
                 sleep::tick(sim_n);
+                if duo::ON {
+                    bed_partner(pad.pressed_since(previous, button::CIRCLE), day);
+                }
                 if sleep::take_skip() {
                     // In the dark, the night is over: Java resets the weather cycle
                     // when a night is slept through in rain (ServerLevel.resetWeatherCycle),
@@ -18967,6 +18970,27 @@ fn java_time(t: u32) -> i32 {
 /// light is 11 or less, or in a thunderstorm: 12,542 to 23,459 in clear
 /// weather, 12,010 to 23,991 in rain (minecraft.wiki/w/Daylight_cycle,
 /// /w/Light#Internal sky light).
+/// Splitscreen's bed: getting up again, and telling both what the night waits for.
+#[inline(never)]
+#[optimize(size)]
+fn bed_partner(up: bool, day: u32) {
+    let msg = if sleep::waiting() {
+        // The morning may come by itself first.
+        if up || !bed_time(day % DAY_LEN) {
+            sleep::cancel();
+        }
+        "1/2 SLEEPING  O: GET UP"
+    } else if sleep::waited_for() {
+        "1/2 SLEEPING"
+    } else {
+        return;
+    };
+    unsafe {
+        EQUIP_MSG = msg;
+        EQUIP_T = 31;
+    }
+}
+
 fn bed_time(t: u32) -> bool {
     sky_level(t) <= 11 || is_thundering()
 }
