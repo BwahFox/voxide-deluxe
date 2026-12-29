@@ -182,7 +182,10 @@ pub(crate) fn frame(player: &Player, day: u32, dwell: u16) {
     if tick >= unsafe { NEXT_ANCHOR } {
         let at = unsafe { NEXT_ANCHOR };
         unsafe { NEXT_ANCHOR = at + STEP };
-        record_line(player, day, dwell, at);
+        // The bench times frames; hashing the world takes 5 to 14M cycles.
+        if !cfg!(feature = "perf-bench") {
+            record_line(player, day, dwell, at);
+        }
     }
 }
 

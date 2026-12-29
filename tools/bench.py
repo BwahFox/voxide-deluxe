@@ -10,13 +10,13 @@ exe,tag=sys.argv[1:3]; T=L+'takes/'; names=sys.argv[3:] or sorted(os.path.basena
 env=dict(os.environ,RUSTUP_HOME=os.path.expanduser('~/.cache/voxide-toolchain/rustup'),CARGO_HOME=os.path.expanduser('~/.cache/voxide-toolchain/cargo')); env['PATH']=env['CARGO_HOME']+'/bin:'+env['PATH']; env.pop('LD_LIBRARY_PATH',None)
 def one(n):
     d=f'{L}bn/{tag}/{n}'; shutil.rmtree(d,ignore_errors=True); os.makedirs(d+'/demos'); shutil.copy(T+n+'.VXD',d+'/demos/DEMO1.VXD')
-    r=subprocess.run(['make','--no-print-directory','pack','PACK_FLAGS=--diag','PACK_MUSIC=0','PACK_DEMOS_DIR='+d+'/demos','PACK_EXE='+exe,'PACK_OUT='+d+'/voxide.bin'],cwd=ROOT,env=env,capture_output=True,text=True)
+    r=subprocess.run(['make','--no-print-directory','pack','PACK_FLAGS=--diag',*(['PACK_MUSIC=0'] if n!='DEMO7' else []),'PACK_DEMOS_DIR='+d+'/demos','PACK_EXE='+exe,'PACK_OUT='+d+'/voxide.bin'],cwd=ROOT,env=env,capture_output=True,text=True)
     if r.returncode: return n,r.stderr[-400:]
     log=open(d+'/out.log','wb'); p=subprocess.Popen([FE,'launch','--config-dir',d+'/cfg','--no-memcard','--path',d+'/voxide.cue','--guest-debug-log','--profile-log',d+'/p.csv','--steps','900000000000'],stdout=log,stderr=log)
     t=time.time()
     while p.poll() is None and time.time()-t<float(os.environ.get('LIM','900')):
         time.sleep(.4); s=open(d+'/out.log','rb').read()
-        if b'AUDIT DONE' in s or b'panic' in s.lower(): break
+        if b'AUDIT DONE' in s or b'AUDIT STOPPED' in s or b'panic' in s.lower(): break
         if CAP.get(n) and os.path.exists(d+'/p.csv') and os.path.getsize(d+'/p.csv')>CAP[n]*400: break
     time.sleep(.2); p.send_signal(2)
     try: p.wait(8)

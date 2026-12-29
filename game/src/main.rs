@@ -1579,7 +1579,8 @@ const EMPTY_GOURAUD_TRI: TriTexturedGouraud = TriTexturedGouraud {
 /// Close greedy faces are expanded into block-sized, clipped triangle cells.
 /// Four maximum-size visible faces can all take the slow path without dropping
 /// geometry; in normal play the high-water mark is far below this.
-const MAX_NEAR_TRIS: usize = 512;
+/// The busiest recorded frame uses 174 (a cell drawn whole counts as two).
+const MAX_NEAR_TRIS: usize = 320;
 static mut NEAR_TRIS: [[TriTexturedGouraud; MAX_NEAR_TRIS]; RENDER_ARENAS] = [
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
@@ -9363,6 +9364,13 @@ fn render_world(cam: &Camera, held_torch: bool) -> (usize, usize) {
     unsafe { FullStack::run(|| render_near_block_shell(cam, held_torch)) };
     telemetry::stage_end(ST_OTCLEAR);
     let near_tris = unsafe { NEAR_TRI_N };
+    #[cfg(feature = "face-count")]
+    unsafe {
+        world::FC[1] = world::FC[1].max(count as u32);
+        world::FC[2] = world::FC[2].max(near_tris as u32);
+        world::FC[3] = world::FC[3].max(world::SURV_PEAK);
+        world::FC[4] = world::FC[4].max(PLANT_N as u32);
+    }
     (count + near_tris, face_work)
 }
 
@@ -9490,6 +9498,10 @@ fn emit_box_masked(
                 );
                 unsafe {
                     MOB_QUADS[RENDER_ARENA][*count] = packet;
+                    #[cfg(feature = "face-count")]
+                    {
+                        world::FC[5] = world::FC[5].max(*count as u32 + 1);
+                    }
                     OT[RENDER_ARENA].insert(
                         slot,
                         &mut MOB_QUADS[RENDER_ARENA][*count] as *mut QuadFlat as *mut u32,
@@ -13122,18 +13134,6 @@ fn clip_near_cell(
             &mut *(clip_b() as *mut [ClipVert; CLIP_VERT_CAP]),
         )
     };
-    #[cfg(feature = "face-count")]
-    unsafe {
-        use world::FC;
-        FC[1] += 1;
-        let zmin = a[0].z.min(a[1].z).min(a[2].z).min(a[3].z);
-        let big = a[..4].iter().any(|p| {
-            let z = p.z.max(1);
-            (p.x * PROJ_H / z).abs() > 840 || (p.y * PROJ_H / z).abs() > 440
-        });
-        FC[if inside { 2 } else if zmin < NEAR_Z { 3 } else if big { 4 } else { 5 }] += 1;
-        if !inside && zmin >= 48 { FC[6] += 1; }
-    }
     let mut n = 4usize;
     // Most close block cells are wholly inside five of the six planes: scan
     // first and clip only a straddled plane, so an identity clip never copies
@@ -14303,7 +14303,7 @@ const MID_SUBDIV_SPAN: usize = 4;
 /// Graceful degrade: leave headroom in the shared NEAR_TRIS pool so mid-band
 /// subdivision cannot exhaust the near band packet budget. Past
 /// this watermark a mid-band plate draws as the plain single quad again.
-const MID_SUBDIV_TRI_CAP: usize = MAX_NEAR_TRIS - 256;
+const MID_SUBDIV_TRI_CAP: usize = MAX_NEAR_TRIS - 64;
 
 /// TEMP A/B toggle: route project_quad_gte through the software projector
 /// instead of COP2, for profiler comparisons. Ship = true.

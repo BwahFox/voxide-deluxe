@@ -7593,7 +7593,7 @@ fn plane_in_frustum(
 /// One chunk's worth: 1.4 had room for a whole mesh (3,000 faces), but a frame
 /// draws at most MAX_QUADS (512) and the busiest bench frame kept under 700 of
 /// all nine chunks'. A chunk that would overflow stops at a plane's end.
-const SURV_CAP: usize = 1024;
+const SURV_CAP: usize = 512;
 pub const SURV_DIR_SHIFT: u32 = 12;
 static mut SURV_F: [u32; SURV_CAP] = [0; SURV_CAP];
 static mut SURV_S: [u16; SURV_CAP] = [0; SURV_CAP];
@@ -7611,6 +7611,7 @@ pub type FaceStack = psx_rt::scratchpad::ScratchpadStack<0, 1024>;
 /// distance, past the far one, off the sides, chunks.
 #[cfg(feature = "face-count")]
 pub static mut FC: [u32; 10] = [0; 10];
+pub static mut SURV_PEAK: u32 = 0;
 macro_rules! fc {
     ($i:expr, $n:expr) => {
         #[cfg(feature = "face-count")]
@@ -7690,6 +7691,10 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
                 face_work += work;
                 // The cull's stack frame is gone before the packet builder
                 // runs: the two together overflowed the scratchpad.
+                #[cfg(feature = "face-count")]
+                unsafe {
+                    SURV_PEAK = SURV_PEAK.max(survivors as u32);
+                }
                 if survivors != 0 {
                     unsafe {
                         FaceStack::run(|| {
