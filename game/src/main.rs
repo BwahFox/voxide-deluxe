@@ -3449,13 +3449,13 @@ pub fn main() {
                     play_ticks = 0;
                 }
                 let elapsed = interrupts::vblank_count().wrapping_sub(play_start_vbl);
-                if elapsed < play_ticks {
+                if elapsed < play_ticks && !cfg!(feature = "perf-bench") {
                     play_hold = true;
                     None
                 } else {
                     let f = demo_run::next_playback_frame();
                     if let Some(st) = f {
-                        if elapsed > play_ticks {
+                        if elapsed > play_ticks && !cfg!(feature = "perf-bench") {
                             play_skip_render = true;
                         }
                         play_ticks = play_ticks.wrapping_add(st.sim_n as u32);
@@ -5190,7 +5190,9 @@ pub fn main() {
             // Build only: the GPU is still rasterising the previous arena. Even GPU
             // register state such as dithering belongs in this frame's list.
             slack::idle_begin(); // the wait for the frame two back is spare time
+            telemetry::stage_begin(47); // the GPU still holds this arena
             psx_rt::present::wait_arena_free();
+            telemetry::stage_end(47);
             slack::idle_mark();
             ui_frame_begin();
             // SAFETY: slot 0 is empty right after the clear; the chain ends on the draw-done

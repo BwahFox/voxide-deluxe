@@ -111,6 +111,10 @@ music-lab = []
 # so tools/voxide-tools can diff a take against the tape it was blessed with.
 # Never ship (implies the emulator-only telemetry port; packed with --diag).
 demo-audit = ["emulator-telemetry"]
+# demo-audit that renders every recorded frame, however late it is: the same
+# frames of the same play on every build, for per-frame cycle counts
+# (tools/bench.sh). Never ship.
+perf-bench = ["demo-audit"]
 # Real-console hardware test disc (src/hwtest.rs): runs a small autonomous
 # card/disc/pad/demo-save suite and shows each result as QR text. Never ship.
 hwtest = ["dep:qrcodegen-no-heap"]
