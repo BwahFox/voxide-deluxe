@@ -15,9 +15,9 @@ free = 0x801F5F00 - __bss_end      # STACK_INIT - 32 KiB stack reserve
 `psoxide-pgo ram <map>` prints exactly that, and it is the number in
 `LIMITS.md`. At 1.3.0 (after the work below) it is **43,560 B**.
 
-The 1.4 tree is at **28,488 B** (2026-12-28, `hot=500+order`). The demo-audit
+1.4.0 is at **28,952 B** (2026-12-28, `hot=500+order`). The demo-audit
 build is the tight one: with a profile that inlined 2 KB more, its boot code no
-longer fit the memory it borrows and it did not link. The 15.1 KB since 1.3.0 went
+longer fit the memory it borrows and it did not link. The 14.6 KB since 1.3.0 went
 on code and tables for repeaters, buttons, sticky pistons and pressure plates,
 their tiles, the cell/kind split, the tutorial world (2,008 B of data) and
 drawing large near faces in quarters. No single symbol dominates; the table

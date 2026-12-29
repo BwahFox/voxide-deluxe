@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 | 2026-12-28
 
 - **A tutorial world.** TUTORIAL WORLD, the second row of WORLDS on the title,
   opens a fenced path with a signed stop for each thing worth knowing: jumping,
@@ -40,8 +40,8 @@
 - **Sticky pistons.** A piston that brings back the block it touches. Recipe: a
   piston and a magma paste (there are no slimes to give a slimeball).
 - **Pressure plates.** Stone (2 stone) feels you and the creatures, wood
-  (2 planks) also dropped items, and an arrow that lands on it. They let go within a second of
-  the last step.
+  (2 planks) also dropped items, and an arrow that lands on it. They let go
+  within a second of the last step.
 - **Room for more blocks.** The byte a cell is stored in had run out of values.
   Blocks may now use the 40 that only items had (a stick is never a block), so an
   item and a cell are two id spaces: `kind_of` takes a cell, never an item. 26
