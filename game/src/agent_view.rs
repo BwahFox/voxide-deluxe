@@ -16,7 +16,13 @@ fn add(v: &mut View, class: u8, kind: u8, count: u16, x: i32, y: i32, z: i32) {
     }
 }
 
-pub(crate) fn publish(player: &Player, pick: &Pick, target: Option<usize>) {
+pub(crate) fn publish(
+    player: &Player,
+    pick: &Pick,
+    target: Option<usize>,
+    menu: u8,
+    open: usize,
+) {
     if !psx_io::agent::active() {
         return;
     }
@@ -64,6 +70,27 @@ pub(crate) fn publish(player: &Player, pick: &Pick, target: Option<usize>) {
         let l = |i| sign::line(slot, i);
         psx_io::agent::set_sign(bstate::sign(slot), &[l(0), l(1), l(2), l(3)]);
         slot += 1;
+    }
+
+    v.recipe = if menu == 1 { craft::agent_recipe(player) } else { None };
+    v.open_count = 0;
+    let mut put = |item: u8, count: u16| {
+        v.open[v.open_count] = (item, count);
+        v.open_count += 1;
+    };
+    unsafe {
+        if menu == 2 && open < MAX_CHESTS {
+            let mut k = 0;
+            while k < inventory::CHEST_SLOTS {
+                put(CHEST_INV[open][k].item, CHEST_INV[open][k].count as u16);
+                k += 1;
+            }
+        } else if menu == 3 && open < MAX_FURNACES {
+            // Input, fuel left in half-smelts, output.
+            put(FURN_IN[open], FURN_IN_N[open]);
+            put(FURN_FUEL_KIND[open], FURN_FUEL[open]);
+            put(FURN_OUT[open], FURN_OUT_N[open]);
+        }
     }
 
     v.hit = pick.hit;

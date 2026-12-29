@@ -5277,7 +5277,7 @@ pub fn main() {
             #[cfg(not(target_arch = "mips"))]
             if !render_only {
                 agent_publish_frame(&player, frame, day, menu, menu_sel);
-                agent_view::publish(&player, &pick, target);
+                agent_view::publish(&player, &pick, target, menu, chest_idx);
             }
             frame_present(&mut fb);
             if !render_only {

@@ -127,24 +127,33 @@ class Game:
         push = min(127, 45 + abs(err) * 2.2)
         return int(C + math.copysign(push, err))
 
-    def look_at(self, x, y, z, up=0.5):
+    def look_at(self, x, y, z, up=0.5, along=(0.5, 0.5)):
         """Aim at a block, `up` of the way from its foot (a sign's board is at
-        0.75, a plate at 0). True if the crosshair is then on it."""
-        self.aim(*self.angles_to(x + 0.5, y + up, z + 0.5))
+        0.75, a plate at 0) and `along` it on x and z (a button on the wall at
+        +Z is at 0.95). True if the crosshair is then on it."""
+        self.aim(*self.angles_to(x + along[0], y + up, z + along[1]))
         t = self.look()['target']
         return bool(t) and t.get('at') == [x, y, z]
 
     def walk_to(self, x, z, near=0.3, limit=900):
-        """Walk to a point in blocks, straight, looking where it goes."""
+        """Walk to a point in blocks, straight, turning to face it. False if
+        something is in the way for half a second."""
+        was, stuck = None, 0
         for _ in range(limit):
             p = self.state['player']
             dx, dz = x - p['x'] / 64, z - p['z'] / 64
             if math.hypot(dx, dz) < near:
                 self.step(4)
                 return True
+            here = (p['x'], p['z'], p['yaw'])
+            was, stuck = here, stuck + 1 if here == was else 0
+            if stuck > 30:
+                return False
             yaw = math.atan2(dx, dz) / math.tau * TURN
             err = (yaw - p['yaw'] + TURN / 2) % TURN - TURN / 2
-            self.step(1, rx=self.stick(err), ly=0 if abs(err) < 200 else C)
+            a = err / TURN * math.tau  # the stick points there before the eyes do
+            self.step(1, rx=self.stick(err), lx=int(C + 127 * math.sin(a)),
+                      ly=int(C - 127 * math.cos(a)))
         return False
 
     # ---- Seeing.

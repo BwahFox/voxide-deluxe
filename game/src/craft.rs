@@ -192,6 +192,28 @@ pub(crate) fn agent_state() -> (u8, u8) {
     unsafe { (COL as u8, TIER as u8) }
 }
 
+/// What the recipe under the cursor makes, and whether it can be made now.
+#[cfg(not(target_arch = "mips"))]
+pub(crate) fn agent_recipe(p: &Player) -> Option<(u8, bool)> {
+    let (i, ..) = current(p)?;
+    let r = crate::layout::recipe(i);
+    let tier = r.out_qty as usize;
+    let item = if is_tool_recipe(r.out) {
+        let class = match r.out {
+            CRAFT_AXE => TOOL_AXE,
+            CRAFT_SHOVEL => TOOL_SHOVEL,
+            CRAFT_SWORD => TOOL_SWORD,
+            _ => TOOL_PICK,
+        };
+        inventory::tool_item(class, tier as u8)
+    } else if let Some(slot) = armor_recipe_slot(r.out) {
+        armor_item(tier - 1, slot)
+    } else {
+        r.out
+    };
+    Some((item, makeable(i, p)))
+}
+
 /// The recipe under the cursor, or None on an empty tab.
 #[optimize(size)]
 fn current(p: &Player) -> Option<(usize, [u8; 4], usize)> {

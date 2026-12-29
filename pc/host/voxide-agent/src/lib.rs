@@ -140,6 +140,12 @@ pub struct View {
     pub at: [i32; 3],
     pub place: [i32; 3],
     pub cell: u8,
+    /// The item the recipe under the crafting cursor makes; can it be made?
+    pub recipe: Option<(u8, bool)>,
+    /// Item and count of each slot of the open chest, or the open furnace's
+    /// input, fuel (count in half-smelts) and output.
+    pub open: [(u8, u16); 32],
+    pub open_count: usize,
     /// Index into `entities` of the creature under the crosshair, or -1.
     pub target_mob: i32,
     pub entities: [Entity; MAX_ENTITIES],
@@ -157,6 +163,9 @@ impl View {
             at: [0; 3],
             place: [0; 3],
             cell: 0,
+            recipe: None,
+            open: [(0, 0); 32],
+            open_count: 0,
             target_mob: -1,
             entities: [Entity { class: 0, kind: 0, count: 0, x: 0, y: 0, z: 0 }; MAX_ENTITIES],
             entity_count: 0,

@@ -409,6 +409,20 @@ pub fn view_json(v: &voxide_agent::View, items: &[String], cells: &[String]) -> 
     } else {
         "null".to_string()
     };
+    let recipe = match v.recipe {
+        Some((item, can)) => format!(
+            "{{\"name\":\"{}\",\"can_make\":{can}}}",
+            escape_json(&items[item as usize])
+        ),
+        None => "null".to_string(),
+    };
+    let open: Vec<String> = v.open[..v.open_count]
+        .iter()
+        .map(|&(item, count)| {
+            let name = if item == 0 { "" } else { &items[item as usize] };
+            format!("{{\"name\":\"{}\",\"count\":{count}}}", escape_json(name))
+        })
+        .collect();
     let mut seen = [false; 256];
     for &c in &v.cells {
         seen[c as usize] = true;
@@ -418,7 +432,8 @@ pub fn view_json(v: &voxide_agent::View, items: &[String], cells: &[String]) -> 
         .map(|c| format!("\"{c}\":\"{}\"", escape_json(if c == 0 { "AIR" } else { &cells[c] })))
         .collect();
     format!(
-        "{{\"type\":\"look\",\"target\":{target},\"entities\":[{}],\"origin\":{:?},\"size\":[{},{},{}],\"names\":{{{}}},\"cells\":{:?}}}",
+        "{{\"type\":\"look\",\"target\":{target},\"recipe\":{recipe},\"open\":[{}],\"entities\":[{}],\"origin\":{:?},\"size\":[{},{},{}],\"names\":{{{}}},\"cells\":{:?}}}",
+        open.join(","),
         entities.iter().map(ent).collect::<Vec<_>>().join(","),
         v.origin,
         voxide_agent::VIEW_W,
