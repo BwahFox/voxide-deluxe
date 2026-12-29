@@ -5531,6 +5531,9 @@ pub fn main() {
             // 320x240 and keeps your eye off the block.
             unsafe { FullStack::run(|| draw_break_overlay(&cam, pick, mine_progress, mine_den)) };
             swing = swing.saturating_sub(sim_n);
+            if duo::ON {
+                duo::pan_to_hand();
+            }
             if menu == 0 && !cheat::hud_hidden() {
                 draw_held_item(
                     player.selected,
@@ -5538,6 +5541,9 @@ pub fn main() {
                     unsafe { SIM_TICK },
                     (swing * 8 / SWING_TICKS) as i32,
                 );
+            }
+            if duo::ON {
+                duo::pan_centre();
             }
             if raining && under_open_sky(&player) {
                 // Over the world, UNDER the HUD (it used to fall in front of the
@@ -5949,6 +5955,46 @@ pub(crate) fn title_sky_frame() {
     ui_finish_sky(true);
 }
 
+/// The disc holds two programs, this one and its other build (duo.rs); the
+/// title's last row starts the other. The PC port has only itself.
+const PROGRAMS: bool = cfg!(target_arch = "mips");
+const TITLE_ROWS: usize = if duo::ON { 5 } else if PROGRAMS { 6 } else { 5 };
+#[cfg(feature = "duo")]
+static mut STRAIGHT: bool = true;
+/// What `change_program` leaves for the program it starts (the scene core's
+/// first argument): no intro, this is not the disc's boot.
+const FROM_TITLE: u32 = u32::from_le_bytes(*b"VXSW");
+
+/// Started by the other program rather than by the console.
+fn from_title() -> bool {
+    #[cfg(target_arch = "mips")]
+    return psx_core::link::block_valid() && psx_core::link::block_word(psx_core::abi::block::OFF_ARGS) == FROM_TITLE;
+    #[cfg(not(target_arch = "mips"))]
+    false
+}
+
+/// Start the disc's other program. Returns only if there is none to start: the
+/// disc is out, or this one is alone on it.
+#[inline(never)]
+#[optimize(size)]
+fn change_program(fb: &mut screen::Screen, font: &FontAtlas) {
+    settle_gpu();
+    title_sky_frame();
+    let line = "LOADING...";
+    text_now(font, (320 - line.len() as i16 * 8) / 2, 116, line, (0xF0, 0xF0, 0xF0));
+    gpu::draw_sync();
+    fb.swap();
+    if !music::disc_is_game() {
+        return;
+    }
+    #[cfg(target_arch = "mips")]
+    {
+        // Header, two scene rows and two image rows (scenes.manifest).
+        let mut table = [0u32; 16 + 8 * 4];
+        let _ = psx_core::link::switch(!duo::ON as u32, &[FROM_TITLE, 0, 0, 0], &mut table);
+    }
+}
+
 /// The Minecraft-style main menu: the VOXIDE mark and widgets.png-bevel
 /// buttons over the title's live sky. No world is generated, streamed or
 /// drawn here -- boot reaches this screen with no chunks at all, and NEW
@@ -6000,6 +6046,9 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
     let mut credits = 0u8; // the credits card is up, and its page (1 music, 2 the rest)
     let mut controls = false; // the controls card is up
     let mut settings = false; // the settings card is up (menus.rs holds its cursors)
+    // The splitscreen game was asked for by name: its first screen is PLAYERS.
+    #[cfg(feature = "duo")]
+    let mut straight = unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(STRAIGHT), false) };
     let mut t: u32 = 0;
     loop {
         #[cfg(not(target_arch = "mips"))]
@@ -6071,11 +6120,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             let up = pad.pressed_since(prev, button::UP);
             let down = pad.pressed_since(prev, button::DOWN);
             if up {
-                sel = (sel + 4) % 5;
+                sel = (sel + TITLE_ROWS - 1) % TITLE_ROWS;
                 sfx::blip();
             }
             if down {
-                sel = (sel + 1) % 5;
+                sel = (sel + 1) % TITLE_ROWS;
                 sfx::blip();
             }
             #[cfg(not(target_arch = "mips"))]
@@ -6139,6 +6188,10 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                 sfx::confirm();
                 return;
             }
+        }
+        #[cfg(feature = "duo")]
+        if core::mem::replace(&mut straight, false) {
+            (go, sel) = (true, 0);
         }
         #[cfg(feature = "duo")]
         if go && sel == 0 && !profiles::choose(font, fb) {
@@ -6206,6 +6259,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         } else if go && sel == 3 {
             credits = 1;
             sfx::confirm();
+        } else if go && sel == TITLE_ROWS - 1 && PROGRAMS {
+            // The other game on the disc: two players from this one, one from that.
+            sfx::confirm();
+            change_program(fb, font);
+            set_title_notice("INSERT GAME DISC");
         } else if go && sel == 4 {
             let seed = t.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
             if request_attract(seed, true, "INSERT GAME DISC") {
@@ -6243,7 +6301,13 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             menu_button_now(font, 128, "CONTROLS", sel == 1, true);
             menu_button_now(font, 148, "SETTINGS", sel == 2, true);
             menu_button_now(font, 168, "CREDITS", sel == 3, true);
-            menu_button_now(font, 188, "ATTRACT MODE", sel == 4, true);
+            if !duo::ON {
+                menu_button_now(font, 188, "ATTRACT MODE", sel == 4, true);
+            }
+            if PROGRAMS {
+                let (y, label) = if duo::ON { (188, "ONE PLAYER") } else { (208, "SPLITSCREEN") };
+                menu_button_now(font, y, label, sel == TITLE_ROWS - 1, true);
+            }
             let notice = if !probed {
                 "READING THE CARD..."
             } else if unsafe { TITLE_NOTICE_T > 0 } {
@@ -6255,7 +6319,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             };
             if !notice.is_empty() {
                 let x = ((SCREEN_W as i16 - notice.len() as i16 * 8) / 2).max(0);
-                text_now(font, x, 210, notice, (0xFF, 0xB8, 0x68));
+                text_now(font, x, if PROGRAMS { 96 } else { 210 }, notice, (0xFF, 0xB8, 0x68));
             }
             music::draw_disc_notice(font, 220);
             draw_splash_now(font, t, splash_seed);
@@ -6279,11 +6343,6 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
     }
 }
 
-/// Finish whatever generation and meshing the menu pump has not covered yet,
-/// behind the plain progress bar. Usually over in a blink; at worst (PLAY
-/// mashed at frame zero) it is the old boot bar.
-#[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
-#[inline(never)] // once, at boot: kept out of main() so the size attribute holds
 /// The players may stand far apart: load what each needs before they fall.
 #[cfg(feature = "duo")]
 fn duo_gather(a: &Player, b: &Player, fb: &mut screen::Screen, font: &FontAtlas) {
@@ -6306,6 +6365,11 @@ fn duo_gather(a: &Player, b: &Player, fb: &mut screen::Screen, font: &FontAtlas)
     finish_loading(fb, font);
 }
 
+/// Finish whatever generation and meshing the menu pump has not covered yet,
+/// behind the plain progress bar. Usually over in a blink; at worst (PLAY
+/// mashed at frame zero) it is the old boot bar.
+#[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
+#[inline(never)] // once, at boot: kept out of main() so the size attribute holds
 fn finish_world_gen(fb: &mut screen::Screen, font: &FontAtlas) {
     loading::set_kind(loading::Kind::Generate);
     let total = menu_world_pump() as usize;
@@ -7094,6 +7158,13 @@ fn wait_vblank() {
 fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
     #[cfg(not(target_arch = "mips"))]
     if psx_rt::host_skip_intro() {
+        return FontAtlas::upload(
+            &font::FONT,
+            TexturePage::new(320, 0, TextureDepth::Bit4),
+            Clut::new(320, 256),
+        );
+    }
+    if duo::ON || from_title() {
         return FontAtlas::upload(
             &font::FONT,
             TexturePage::new(320, 0, TextureDepth::Bit4),
@@ -17414,6 +17485,9 @@ fn bars_link(p: &Player, tool: (u8, u8)) {
 #[inline(never)]
 fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
     sleep_fade();
+    if duo::ON && duo::seat() == 1 {
+        ui_packet(&duo::divider());
+    }
     if duo::ON {
         duo::pan_to_top();
     }

@@ -148,6 +148,9 @@ PACK_DEMOS_DIR ?= $(ROOT)/assets/demos
 # needs the takes, the layout tables and the game code, and skipping ~92 MB of
 # XA makes packing it a few seconds instead of a minute.
 PACK_MUSIC ?= 1
+# The splitscreen game (`make compile FEATURES=duo`, an absolute path), pressed beside the one-player
+# one: the title's SPLITSCREEN starts it. Without it the disc holds the one-player game alone.
+PACK_DUO ?=
 pack:
 	@if [ -z "$(findstring --diag,$(PACK_FLAGS))" ] && grep -aq 'AUDIT POOL' "$(PACK_EXE)"; then \
 		echo "pack: $(PACK_EXE) is a demo-audit build (emulator-only telemetry);"; \
@@ -155,11 +158,13 @@ pack:
 		exit 1; \
 	fi
 	@mkdir -p "$$(dirname "$(PACK_OUT)")"
+	$(if $(PACK_DUO),@{ cat "$(ROOT)/scenes.manifest"; \
+		echo "program DUO.EXE $(PACK_DUO)"; echo "scene SPLIT DUO.EXE start"; } > "$(PACK_OUT).scenes")
 	cd "$(MKISOPSX)" && cargo run -q --release --locked -- \
 		--exe "$(PACK_EXE)" \
 		--out "$(PACK_OUT)" \
 		--volume "VOXIDE DELUXE" \
-		--scenes "$(ROOT)/scenes.manifest" \
+		--scenes "$(if $(PACK_DUO),$(PACK_OUT).scenes,$(ROOT)/scenes.manifest)" \
 		--core-image "$(PSOXIDE)/sdk/crates/psx-core/prebuilt/psx-core.bin" \
 		$(if $(strip $(SYSTEM_AREA)),--system-area "$(strip $(SYSTEM_AREA))") \
 		$(PACK_FLAGS) \
