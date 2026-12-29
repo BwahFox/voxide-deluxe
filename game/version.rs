@@ -2,7 +2,7 @@
 // game and of the PC port, so both say the same thing.
 //
 // A release says `V1.4.0`. Any other build says the commit it was made from,
-// `DEV 51c76da`, with a `+` when the tree had changes that were not committed.
+// `DEV 51C76DA` (capitals: the font's small c looks like an o), with a `+` when the tree had changes that were not committed.
 
 /// Tell cargo what `VOXIDE_VERSION` is. `repo` is the repository root,
 /// `version` the crate's.
@@ -40,7 +40,7 @@ fn emit_version(repo: &std::path::Path, version: &str) {
             if tagged && !changed {
                 release
             } else {
-                format!("DEV {}{}", &commit[..7], if changed { "+" } else { "" })
+                format!("DEV {}{}", commit[..7].to_uppercase(), if changed { "+" } else { "" })
             }
         }
         // A release, or a source archive without git.

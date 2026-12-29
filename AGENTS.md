@@ -376,7 +376,7 @@ logo and the PS1 boot intro are intentionally absent on PC.
 
 The title screen shows `V<version>` only in a release: `make release`, the
 release workflow (`VOXIDE_RELEASE=1`) or a clean checkout of the tag. Any other
-build shows its commit, `DEV 51c76da`, with a `+` if it had uncommitted changes
+build shows its commit, `DEV 51C76DA`, with a `+` if it had uncommitted changes
 (`game/version.rs`). Build test discs from a commit, so that it can be checked.
 
 ## Gotchas
