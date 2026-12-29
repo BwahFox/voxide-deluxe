@@ -374,6 +374,11 @@ logo and the PS1 boot intro are intentionally absent on PC.
    credits and `SHA256SUMS`, and publishes the GitHub release. Watch the workflow to completion and verify assets.
 6. Never reuse a published tag silently; bump the version for a new release.
 
+The title screen shows `V<version>` only in a release: `make release`, the
+release workflow (`VOXIDE_RELEASE=1`) or a clean checkout of the tag. Any other
+build shows its commit, `DEV 51c76da`, with a `+` if it had uncommitted changes
+(`game/version.rs`). Build test discs from a commit, so that it can be checked.
+
 ## Gotchas
 
 - `game/src/main.rs` is huge and line references in old docs/tests may drift;
