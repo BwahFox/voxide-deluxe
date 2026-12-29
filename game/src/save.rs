@@ -291,6 +291,9 @@ static mut OWNED: bool = false;
 static mut REGION_LEN: usize = 0;
 /// The plan refused: the card lacks regions this world has saved.
 static mut WRONG_CARD: bool = false;
+/// The save under way, or the last one, made a new file on a card that did not
+/// hold the world.
+static mut SAVED_AS_NEW: bool = false;
 
 #[optimize(size)]
 pub fn world_regions() -> u8 {
@@ -1533,6 +1536,7 @@ fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, us
         tick,
     };
     unsafe {
+        SAVED_AS_NEW = false;
         JOB_DEMO = false;
         DEMO_SLOT = 0xFF;
         DEMO_SAVED_SLOT = 0xFF;
@@ -1625,6 +1629,12 @@ pub fn load_edits(dim: u8, region: u8) -> bool {
     }
     read_region(&buf[..len]);
     true
+}
+
+/// Did the save that just finished put the world on a card that did not have it?
+#[optimize(size)]
+pub fn saved_as_new() -> bool {
+    unsafe { SAVED_AS_NEW }
 }
 
 #[optimize(size)]
@@ -1780,6 +1790,30 @@ fn listed_region(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, file: us
     listed_blocks(list, n, REGION_NAMES[file][s]) != 0
 }
 
+/// Is the world file whose first card block is `block` the world of the payload
+/// `main`: the same seed and name? Read from the card itself, between the job's
+/// directory read and its first write; three or four frames for a save of this
+/// version, nine for an old packed one.
+#[inline(never)]
+#[optimize(size)]
+fn holds_world(block: usize, main: &[u8]) -> psx_mc::Result<bool> {
+    const HEAD: usize = OFF_NAME + NAME_BYTES;
+    let mut head = [0u8; HEAD];
+    let mut dev = HardwareCard::new(Slot::One);
+    let known = crate::cardhead::read(&mut dev, block, &mut head, crate::fastlz_v2::v2_prefix)?;
+    let name = |b: &[u8]| {
+        let mut n = [b' '; NAME_BYTES];
+        n.copy_from_slice(&b[OFF_NAME..HEAD]);
+        clean_name(n)
+    };
+    Ok(known
+        && main.len() >= HEAD
+        && head[..4] == MAGIC
+        && readable(get_u16(&head, 4))
+        && get_i32(&head, OFF_WORLD) == get_i32(main, OFF_WORLD)
+        && name(&head) == name(main))
+}
+
 /// Keep the previous save until the new one is complete. A same-name
 /// replacement reuses the file's own block chain first, so only blocks beyond
 /// what the file already owns are new. Report NoSpace without retrying or
@@ -1816,30 +1850,39 @@ fn plan(card: &mut Card<Staged<'_, 'static, JOB_FRAMES>>) -> psx_mc::Result<()> 
         }
     }
     let cur = if copy { None } else { unsafe { CUR_SLOT } };
-    let target = match cur {
+    let own = match cur {
+        // A world not from a card yet (a new one, a failed first save).
+        Some(slot) if !owned => Some(slot),
         Some(slot) => {
-            if owned && !listed_name(&list, n, slot) {
-                unsafe { WRONG_CARD = true };
-                return Err(McError::NotFound);
-            }
-            slot
-        }
-        None => {
-            // A new world takes the first free world slot; it never erases
-            // another save just because the card is crowded.
-            let mut slot = 0u8;
-            let mut found = None;
-            while (slot as usize) < MAX_WORLD_SLOTS {
-                if !listed_name(&list, n, slot) {
-                    found = Some(slot);
-                    break;
+            let there = match card.find(world_name_str(&world_name(slot)).as_bytes())? {
+                None => None,
+                Some(entry) => Some(holds_world(entry + 1, main)?),
+            };
+            unsafe { SAVED_AS_NEW = there != Some(true) };
+            match crate::cardhead::place(there, regions > 1) {
+                crate::cardhead::Place::Own => Some(slot),
+                crate::cardhead::Place::Free => None,
+                crate::cardhead::Place::WrongCard => {
+                    unsafe { WRONG_CARD = true };
+                    return Err(McError::NotFound);
                 }
+            }
+        }
+        None => None,
+    };
+    let target = match own {
+        Some(slot) => slot,
+        None => {
+            // The first free world slot; a save never erases another world
+            // just because the card is crowded.
+            let mut slot = 0u8;
+            while (slot as usize) < MAX_WORLD_SLOTS && listed_name(&list, n, slot) {
                 slot += 1;
             }
-            match found {
-                Some(slot) => slot,
-                None => return Err(McError::NoSpace),
+            if slot as usize == MAX_WORLD_SLOTS {
+                return Err(McError::NoSpace);
             }
+            slot
         }
     };
     let target_name = world_name(target);

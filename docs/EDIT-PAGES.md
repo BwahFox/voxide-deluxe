@@ -69,3 +69,16 @@ icons, directory entries, the two ends of a file). Boot headroom goes from about
   payload, and for a card pulled after each write.
 * A take's compressed body is proved with `fastlz_v2::v2_decodes_to`, which
   compares while it decodes; the old proof decoded into the queue.
+
+## Saving to another card
+
+A world's number is only its place on one card. Before a save replaces a file
+it reads the seed and name out of it (`game/src/cardhead.rs`; three to nine
+frames, whichever codec the file uses):
+
+* no file with that number: the world is saved there under its own number;
+* the same world, in any state: replaced in place;
+* another world: left alone, and this one takes the first free number.
+
+A world of regions, from the versions that made them, is still refused on a card
+without its other files.

@@ -26,6 +26,8 @@ mod bow;
 mod bstate;
 mod cardjob;
 mod card_icon;
+mod cardhead;
+mod font;
 mod cheat;
 mod controls;
 mod craft;
@@ -1374,7 +1376,7 @@ fn msg_code(m: &str) -> u32 {
     match m {
         "" => 0,
         "SAVING - DO NOT REMOVE THE CARD" => 1,
-        "SAVED" => 2,
+        "SAVED" | SAVED_NEW => 2,
         "BLANK CARD: SAVE AGAIN TO FORMAT" | "BLANK CARD: X AGAIN TO FORMAT" => 3,
         "NO MEMORY CARD IN SLOT 1" => 4,
         "MEMORY CARD FULL" => 5,
@@ -6793,7 +6795,7 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
     #[cfg(not(target_arch = "mips"))]
     if psx_rt::host_skip_intro() {
         return FontAtlas::upload(
-            &psx_font::fonts::BASIC,
+            &font::FONT,
             TexturePage::new(320, 0, TextureDepth::Bit4),
             Clut::new(320, 256),
         );
@@ -6818,7 +6820,7 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
     // The game's own buffer tracking follows the splash's last swap.
     fb.follow(buffers);
     FontAtlas::upload(
-        &psx_font::fonts::BASIC,
+        &font::FONT,
         TexturePage::new(320, 0, TextureDepth::Bit4),
         Clut::new(320, 256),
     )
@@ -6835,7 +6837,7 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
 #[inline(never)]
 fn show_intro(_fb: &mut screen::Screen) -> FontAtlas {
     FontAtlas::upload(
-        &psx_font::fonts::BASIC,
+        &font::FONT,
         TexturePage::new(320, 0, TextureDepth::Bit4),
         Clut::new(320, 256),
     )
@@ -7273,6 +7275,9 @@ fn enchant_next(p: &Player) -> u8 {
     }
 }
 
+/// The card did not hold this world, so the save made a file of its own there.
+const SAVED_NEW: &str = "SAVED AS A NEW WORLD";
+
 /// One frame of a save in progress (save.rs writes a card frame a game frame
 /// so the menu keeps drawing). The menu takes no new presses until it ends,
 /// so it cannot be closed, or a load started, under a half-written card.
@@ -7290,6 +7295,7 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
                 WORLD_DIRTY = false;
             }
             OPT_MSG = match &o {
+                save::Outcome::Saved if save::saved_as_new() => SAVED_NEW,
                 save::Outcome::Saved => "SAVED",
                 save::Outcome::DemoSaved => "DEMO SAVED",
                 save::Outcome::NeedFormat => "BLANK CARD: SAVE AGAIN TO FORMAT",
@@ -16435,12 +16441,47 @@ pub(crate) fn rect_now(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
     gpu::draw_rect_flat(x0, y0, w1, h1, r, g, b);
 }
 
-/// Immediate-mode text with the UI safe-area transform; fractional scaling
-/// keeps the 8px atlas crisp enough at the 90/80/75% steps.
+/// The UI SAFE AREA step (88%) whose letters have an alphabet of their own.
+const UI_NARROW: u16 = 224;
+
+/// Text at 88%, a packet at a time: the narrow alphabet (see `font`), pixel for
+/// pixel. `x` and `y` are unscaled.
+#[inline(never)]
+#[optimize(size)]
+fn text_narrow(
+    font: &FontAtlas,
+    x: i16,
+    y: i16,
+    text: &str,
+    tint: (u8, u8, u8),
+    mut emit: impl FnMut(&[u32]) -> bool,
+) {
+    let (left, y) = (ui_map_x(x), ui_map_y(y));
+    let _ = font.emit_text_packets(0, y, text, tint, |w: &[u32]| {
+        if w.len() != 4 {
+            return emit(w);
+        }
+        // The packet's x is eight pixels a letter from 0, spaces included.
+        let at = left + (w[1] as u16 / 8 * font::NARROW_W) as i16;
+        emit(&[
+            w[0],
+            xy(at, y),
+            w[2] + ((font::NARROW_V as u32) << 8),
+            (w[3] & 0xFFFF_0000) | font::NARROW_W as u32,
+        ])
+    });
+}
+
+/// Immediate-mode text with the UI safe-area transform.
 pub(crate) fn text_now(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
     let s = unsafe { UI_SCALE_Q8 };
     if s == 256 {
         font.draw_text(x.wrapping_add(ui_offset_x()), y, text, tint);
+    } else if s == UI_NARROW {
+        text_narrow(font, x, y, text, tint, |w| {
+            psx_io::gpu::write_commands_when_ready(w);
+            true
+        });
     } else {
         font.draw_text_scaled_q8(ui_map_x(x), ui_map_y(y), text, s, s, tint);
     }
@@ -16531,6 +16572,9 @@ fn text_run(
     tint: (u8, u8, u8),
     board: Option<&[Proj; 4]>,
 ) {
+    if board.is_none() && unsafe { UI_SCALE_Q8 } == UI_NARROW {
+        return text_narrow(font, x, y, text, tint, ui_packet);
+    }
     let plain = unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0;
     let n = text.len() as i32;
     let mut mode = 0;
