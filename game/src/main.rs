@@ -5528,6 +5528,7 @@ pub fn main() {
             if duo::ON {
                 ui_packet(&duo::env(screen::draw_row()));
             }
+            let cam = bob_view(&cam, &player);
             queue_dither();
             // SAFETY: nothing else is live in the scratchpad between phases, and
             // the SDK's stack-guard proves each tree fits (see FullStack).
@@ -8991,24 +8992,6 @@ fn update_survival(player: &mut Player) {
 #[inline(never)]
 fn camera_from_player(p: Player) -> Camera {
     let pitch_angle = (p.pitch as i32 & 0x0FFF) as u16;
-    // Two peaks per stride: the vertical bob runs at twice the sway's rate, as
-    // in Java. 26 world units of travel is roughly one step.
-    let ph = ((p.bob / 3) & 0x0FFF) as u16;
-    let bob_on = if demo_run::input_semantic() {
-        demo_run::bobbing()
-    } else {
-        unsafe { SET_BOBBING }
-    };
-    let amp = if bob_on {
-        p.bob_amp.min(256) as i32
-    } else {
-        0
-    };
-    let sway = (sincos::sin_q12(ph) * amp) >> 8; // Q12, -4096..4096
-    let lift = (sincos::sin_q12(ph.wrapping_mul(2) & 0x0FFF) * amp) >> 8;
-    // 3 degrees of roll is 34 Q12 units; the vertical throw is ~3 world units.
-    let roll = (sway * 34) >> 12;
-    let bob_y = (lift * 3) >> 12;
     // Hurt tilt decays over its countdown and leans much harder than the bob.
     let hurt = (p.hurt_tilt as i32 * 160) / HURT_TILT_FRAMES as i32;
     Camera {
@@ -9020,15 +9003,53 @@ fn camera_from_player(p: Player) -> Camera {
                 EYE_HEIGHT - 8
             } else {
                 EYE_HEIGHT
-            }
-            + bob_y,
+            },
         z: p.z,
         sy: sincos::sin_q12(p.yaw),
         cy: sincos::cos_q12(p.yaw),
         sp: sincos::sin_q12(pitch_angle),
         cp: sincos::cos_q12(pitch_angle),
-        roll: roll + hurt,
+        roll: hurt,
     }
+}
+
+/// Where the bob has the hand on the screen, in pixels right and down.
+static mut HAND_BOB: (i16, i16) = (0, 0);
+
+/// The view `cam` as a walk shakes it: Java's bobView. The eye sways 0.05 of a
+/// block to each side and rises 0.1 twice a cycle, nods half a degree and rolls a
+/// third of one, over a cycle of 3.3 blocks walked. It is for drawing only: what
+/// the player aims at comes from the steady view.
+#[inline(never)]
+#[optimize(size)]
+fn bob_view(cam: &Camera, p: &Player) -> Camera {
+    let mut c = *cam;
+    let on = if demo_run::input_semantic() {
+        demo_run::bobbing()
+    } else {
+        unsafe { SET_BOBBING }
+    };
+    let amp = if on { p.bob_amp.min(256) as i32 } else { 0 };
+    if amp == 0 {
+        unsafe { HAND_BOB = (0, 0) };
+        return c;
+    }
+    // 213 units a cycle: 0.6 of a half turn a block.
+    let ph = p.bob.wrapping_mul(19);
+    let sway = (sincos::sin_q12((ph & 0x0FFF) as u16) * amp) >> 8; // Q12
+    let lift = (sincos::cos_q12((ph & 0x0FFF) as u16).abs() * amp) >> 8;
+    let nod = (sincos::cos_q12((ph.wrapping_sub(130) & 0x0FFF) as u16).abs() * amp) >> 8;
+    let side = (sway * 16 / 5 + 2048) >> 12; // 0.05 of a block, to the nearest unit
+    c.x -= (cam.cy * side + 2048) >> 12;
+    c.z += (cam.sy * side + 2048) >> 12;
+    c.y += (lift * 32 / 5 + 2048) >> 12; // 0.1
+    // Half a degree is 36/4096 of a radian: small enough to turn by its tangent.
+    let d = (nod * 36) >> 12;
+    c.sp = cam.sp - ((cam.cp * d) >> 12);
+    c.cp = cam.cp + ((cam.sp * d) >> 12);
+    c.roll += (sway * 4) >> 12;
+    unsafe { HAND_BOB = (((sway * 6) >> 12) as i16, ((lift * 8) >> 12) as i16) };
+    c
 }
 
 #[cfg(not(target_arch = "mips"))]
@@ -10144,17 +10165,18 @@ fn emit_box_masked(
 /// centred 320px HUD; in widescreen/PC mode it must stay at the right edge.
 #[inline]
 pub(crate) fn hand_dx() -> i16 {
-    screen_w() - SCREEN_W as i16
+    screen_w() - SCREEN_W as i16 + unsafe { HAND_BOB.0 }
 }
 
 /// The same for its bottom edge: a wide splitscreen view is half as tall. The
 /// hand sits a little lower there, so that the block in it stays small.
 #[inline]
 pub(crate) fn hand_dy() -> i16 {
+    let bob = unsafe { HAND_BOB.1 };
     if duo::ON && duo::height() < 240 {
-        duo::height() - 240 + 10
+        duo::height() - 240 + 10 + bob
     } else {
-        0
+        bob
     }
 }
 
