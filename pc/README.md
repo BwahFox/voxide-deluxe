@@ -102,6 +102,14 @@ An SDL gamepad is also supported: `A` = Cross, `B` = Circle, `X` = Square,
 `Y` = Triangle, Back = Select, Start = Start, stick clicks = L3/R3, bumpers =
 L1/R1, triggers = L2/R2, D-pad and both sticks map to the DualShock controls.
 
+### Splitscreen
+
+SPLITSCREEN on the title starts `voxide-pc-split`, which `make pc` puts beside
+`voxide-pc`; ONE PLAYER goes back. Player 1 has the keyboard and mouse, player 2
+the gamepad. With two gamepads, player 1 can use the first as well. SPLIT in the
+pause menu puts the views one above the other or side by side, and both fill a
+window of any shape. For tests, `--script2` is `--script` for player 2.
+
 Window and display options:
 
 - **F2 in-game PC settings menu**: a host-rendered overlay (pauses the game

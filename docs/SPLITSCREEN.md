@@ -53,7 +53,6 @@ sign keyboards at once are the other heavy case, so look at both after adding to
 - The sound of rain is player 1's, or the other's while player 1 is in another dimension.
 - The pause menu and a portal's loading take the whole screen from both.
 - In a wide view the crafting screen has no room for the CLOSE hint (O closes it, as everywhere).
-- Not on the PC port.
 - Old worlds of several regions: neither portals nor region edges can be crossed in splitscreen.
 - Test disc 8 runs on a console; what was added after it has only run in the emulator.
 

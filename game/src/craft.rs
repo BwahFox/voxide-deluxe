@@ -251,8 +251,9 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
     }
     #[cfg(not(target_arch = "mips"))]
     if let Some((mx, my)) = ui.logical() {
-        // Clickable category tabs at y=20 (same layout as inv::tabs()).
-        if my >= 18 && my < 40 {
+        // Clickable category tabs (same layout as inv::tabs()).
+        let (_, _, tabs_y) = places();
+        if my >= tabs_y - 2 && my < tabs_y + 20 {
             let tiles = crate::layout::craft_tabs();
             let n = tiles.len() as i16;
             let total = n * 24 - 2;
@@ -305,12 +306,13 @@ pub fn craft_input(pad: ButtonState, previous: ButtonState, p: &mut Player) {
         }
         if let Some((mx, my)) = ui.logical() {
             // Click/hover the 9-column recipe strip.
-            if my >= STRIP_Y
-                && my < STRIP_Y + SLOT
-                && mx >= X0
-                && mx < X0 + COLS as i16 * SLOT
+            let (x0, strip_y, _) = places();
+            if my >= strip_y
+                && my < strip_y + SLOT
+                && mx >= x0
+                && mx < x0 + COLS as i16 * SLOT
             {
-                let q = ((mx - X0) / SLOT) as usize;
+                let q = ((mx - x0) / SLOT) as usize;
                 let start = list_window(n, COLS, unsafe { COL });
                 let c = start + q;
                 if c < n {
@@ -440,13 +442,19 @@ fn draw_output(x: i16, y: i16, i: usize, lum: u8) {
 
 const TIER_WORD: [&str; 5] = ["NONE", "WOOD", "STONE", "IRON", "DIAMOND"];
 
+/// The strip's corner and the tabs' row.
+#[inline(always)]
+fn places() -> (i16, i16, i16) {
+    if crate::duo::wide() { (24, 106, 66) } else { (X0, STRIP_Y, 20) }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub fn draw_crafting(font: &FontAtlas, p: &Player) {
     let tab = unsafe { CRAFT_TAB };
     let (wide, tall) = (crate::duo::wide(), crate::duo::tall());
     // A wide view: the strip at the left, what it takes and makes at its right.
-    let (x0, strip_y, tabs_y) = if wide { (24, 106, 66) } else { (X0, STRIP_Y, 20) };
+    let (x0, strip_y, tabs_y) = places();
     inv::window(
         font,
         if unsafe { AT_BENCH } {

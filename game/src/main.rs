@@ -226,6 +226,12 @@ pub(crate) fn screen_w() -> i16 {
     if duo::ON {
         return duo::width();
     }
+    frame_w()
+}
+
+/// The frame's width, whatever part of it is being drawn.
+#[inline(always)]
+pub(crate) fn frame_w() -> i16 {
     #[cfg(not(target_arch = "mips"))]
     unsafe {
         SCREEN_W_CUR
@@ -3918,7 +3924,8 @@ pub fn main() {
             let mouse_look = {
                 let direct = !demo_run::recording() && !demo_run::playing();
                 psx_io::ui::set_mouse_look_direct(direct);
-                if render_only {
+                // The mouse is player 1's.
+                if render_only || duo::seat() != 0 {
                     (0, 0)
                 } else {
                     let d = psx_io::ui::take_mouse_look();
@@ -17128,6 +17135,11 @@ static mut UI_MOUSE: UiMouse = UiMouse {
 
 #[cfg(not(target_arch = "mips"))]
 pub(crate) fn ui_poll_mouse(active: bool) {
+    if duo::seat() != 0 {
+        // The mouse is player 1's; the next pass is theirs again.
+        unsafe { UI_MOUSE = UiMouse { pos: None, moved: false, left: false, right: false, wheel: 0 } };
+        return;
+    }
     let (pos, moved, left, right, wheel) = psx_io::ui::poll_mouse(active);
     unsafe {
         UI_MOUSE = UiMouse {
@@ -17157,8 +17169,11 @@ impl UiMouse {
             let r = if d >= 0 { (d + s / 2) / s } else { (d - s / 2) / s };
             (i32::from(logical_center) + r).clamp(-2048, 4095) as i16
         };
-        let off = ui_offset_x();
-        Some((inv(mx, 160 + off, 160), inv(my, 120, 120)))
+        // The UI's middle, in the view and then in the frame.
+        let (vx, vy) = if duo::ON { duo::corner() } else { (0, 0) };
+        let cx = vx + 160 + ui_offset_x();
+        let cy = vy + 120 + if duo::ON { (duo::height() - 240) / 2 + duo::menu_pan() } else { 0 };
+        Some((inv(mx, cx, 160), inv(my, cy, 120)))
     }
 }
 

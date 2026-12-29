@@ -113,7 +113,8 @@ fn half_scale(narrow: bool) {
 pub fn half_view() {
     unsafe {
         let s = SEAT as i16;
-        VIEW = if SIDE_BY_SIDE { (s * 160, 0, 160, 240) } else { (0, s * 120, 320, 120) };
+        let w = crate::frame_w();
+        VIEW = if SIDE_BY_SIDE { (s * (w / 2), 0, w / 2, 240) } else { (0, s * 120, w, 120) };
         PAN = (0, 0);
     }
     half_scale(side_by_side());
@@ -122,8 +123,12 @@ pub fn half_view() {
 /// Draw over the whole frame (the title, the pause menu).
 pub fn full_view() {
     unsafe {
-        VIEW = (0, 0, 320, 240);
+        VIEW = (0, 0, crate::frame_w(), 240);
         PAN = (0, 0);
+        #[cfg(not(target_arch = "mips"))]
+        {
+            MENU_PAN = 0;
+        }
     }
     crate::ui_scale_cap(256);
 }
@@ -141,7 +146,7 @@ pub fn whole() -> (i16, i16, i16, i16) {
 pub fn put_back(view: (i16, i16, i16, i16)) {
     if ON {
         unsafe { VIEW = view };
-        if view.2 < 320 || view.3 < 240 {
+        if view.2 < crate::frame_w() || view.3 < 240 {
             half_scale(view.2 < 320);
         } else {
             crate::ui_scale_cap(256);
@@ -157,6 +162,21 @@ pub fn width() -> i16 {
 #[inline(always)]
 pub fn height() -> i16 {
     unsafe { VIEW.3 }
+}
+
+/// How far player 1's menu was slid down when it was last drawn: the mouse is
+/// read before this frame's is.
+#[cfg(not(target_arch = "mips"))]
+static mut MENU_PAN: i16 = 0;
+#[cfg(not(target_arch = "mips"))]
+pub fn menu_pan() -> i16 {
+    unsafe { MENU_PAN }
+}
+
+/// Where the view starts in the frame. Only the PC's mouse asks.
+#[cfg(not(target_arch = "mips"))]
+pub fn corner() -> (i16, i16) {
+    unsafe { (VIEW.0, VIEW.1) }
 }
 
 #[inline(always)]
@@ -206,7 +226,7 @@ pub fn pan_to_top() {
 /// A black line along the lower or right view's edge: GP0(60h), a rectangle.
 pub fn divider() -> [u32; 3] {
     let (_, _, w, h) = unsafe { VIEW };
-    let (w, h) = if w < 320 { (1, h) } else { (w, 1) };
+    let (w, h) = if w < crate::frame_w() { (1, h) } else { (w, 1) };
     [0x6000_0000, 0, w as u32 | (h as u32) << 16]
 }
 
@@ -221,6 +241,10 @@ pub fn pan_to_middle() {
     let tall = 116 * unsafe { crate::UI_SCALE_Q8 } as i32 >> 8;
     let room = if h < 240 { (h - tall as i16).max(2) / 2 - 1 } else { 0 };
     unsafe { PAN = (0, if y == 0 { room } else { -room }) };
+    #[cfg(not(target_arch = "mips"))]
+    if seat() == 0 {
+        unsafe { MENU_PAN = PAN.1 };
+    }
 }
 
 /// One view above the other: menus lie on their side.

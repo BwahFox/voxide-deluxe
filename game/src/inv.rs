@@ -855,11 +855,12 @@ fn mouse_inv_hover(ui: crate::UiMouse) -> Option<(usize, usize)> {
     let (mx, my) = ui.logical()?;
     let page = unsafe { PAGE };
     let rows = if page == 1 { 2 } else { 4 };
-    if mx < GRID_X || my < GRID_Y {
+    let top = grid_top(page);
+    if mx < GRID_X || my < top {
         return None;
     }
     let cx = ((mx - GRID_X) / SLOT) as usize;
-    let cy = ((my - GRID_Y) / SLOT) as usize;
+    let cy = ((my - top) / SLOT) as usize;
     if cx >= COLS || cy >= rows {
         return None;
     }
@@ -886,14 +887,16 @@ fn mouse_chest_hover(ui: crate::UiMouse) -> Option<(usize, usize)> {
     }
     let mut cy = 0usize;
     while cy < 7 {
-        let y = if cy < 3 {
-            CHEST_Y + cy as i16 * SLOT
+        let (y, h) = if crate::duo::wide() {
+            (64 + cy as i16 * 16, 16) // `draw_chest`'s
+        } else if cy < 3 {
+            (CHEST_Y + cy as i16 * SLOT, SLOT)
         } else if cy < 6 {
-            MAIN_Y + (cy as i16 - 3) * SLOT
+            (MAIN_Y + (cy as i16 - 3) * SLOT, SLOT)
         } else {
-            HOT_Y
+            (HOT_Y, SLOT)
         };
-        if my >= y && my < y + SLOT && chest_loc(cx, cy).is_some() {
+        if my >= y && my < y + h && chest_loc(cx, cy).is_some() {
             return Some((cx, cy));
         }
         cy += 1;
@@ -904,9 +907,7 @@ fn mouse_chest_hover(ui: crate::UiMouse) -> Option<(usize, usize)> {
 #[cfg(not(target_arch = "mips"))]
 fn mouse_furn_hover(ui: crate::UiMouse) -> Option<(usize, usize)> {
     let (mx, my) = ui.logical()?;
-    const TOP_Y: i16 = 48;
-    const MAIN_Y: i16 = 94;
-    const HOT_Y: i16 = 154;
+    let (top_y, main_y, hot_y) = furnace_rows();
     if mx < GRID_X {
         return None;
     }
@@ -917,11 +918,11 @@ fn mouse_furn_hover(ui: crate::UiMouse) -> Option<(usize, usize)> {
     let mut cy = 0usize;
     while cy < 5 {
         let y = if cy == 0 {
-            TOP_Y
+            top_y
         } else if cy <= 3 {
-            MAIN_Y + (cy as i16 - 1) * SLOT
+            main_y + (cy as i16 - 1) * SLOT
         } else {
-            HOT_Y
+            hot_y
         };
         if my >= y && my < y + SLOT && furn_loc(cx, cy).is_some() {
             return Some((cx, cy));
@@ -1536,6 +1537,18 @@ fn cursor_item_name(page: u8) -> &'static str {
     }
 }
 
+/// Where an inventory page's slots, and the rest of the player page, start.
+#[inline(always)]
+fn grid_top(page: u8) -> i16 {
+    if !crate::duo::wide() {
+        GRID_Y
+    } else if page == 1 {
+        66
+    } else {
+        84
+    }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
@@ -1543,14 +1556,7 @@ pub fn draw_inventory(font: &FontAtlas, _player: &Player) {
     let page = unsafe { PAGE };
     let wide = crate::duo::wide();
     window(font, "INVENTORY");
-    // Where the slots, and the rest of the player page, start.
-    let grid_y = if !wide {
-        GRID_Y
-    } else if page == 1 {
-        66
-    } else {
-        84
-    };
+    let grid_y = grid_top(page);
     let below = if wide { 12 } else { 0 };
     // page tabs hint
     let mut pb = [0u8; 5];
@@ -1755,18 +1761,22 @@ pub fn draw_chest(font: &FontAtlas, idx: usize, _player: &Player) {
     slot_prompt(font);
 }
 
+/// The furnace's row, the pack's first and the hotbar's.
+#[inline(always)]
+fn furnace_rows() -> (i16, i16, i16) {
+    if crate::duo::wide() { (76, 101, 157) } else { (48, 94, 154) }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub fn draw_furnace(font: &FontAtlas, idx: usize, _player: &Player) {
     unsafe { OPEN_IDX = idx };
     let creative = crate::mode::creative();
     window(font, "FURNACE");
-    let (top_y, main_y, hot_y) = if crate::duo::wide() {
+    let (top_y, main_y, hot_y) = furnace_rows();
+    if crate::duo::wide() {
         side(font, 68, "FURNACE");
-        (76, 101, 157)
-    } else {
-        (48, 94, 154)
-    };
+    }
     let mut cy = 0;
     while cy < 5 {
         let y = if cy == 0 {

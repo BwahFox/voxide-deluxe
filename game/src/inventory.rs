@@ -1332,7 +1332,9 @@ mod tests {
 
     #[test]
     fn every_stack_in_the_tutorial_world_survives_loading() {
-        let save = std::fs::read("../../assets/worlds/TUTORIAL.VXS").expect("tools/host-tests runs this");
+        let save = std::fs::read("../../assets/worlds/TUTORIAL.VXS")
+            .or_else(|_| std::fs::read("../assets/worlds/TUTORIAL.VXS")) // from pc/
+            .unwrap();
         let mut stacks = 0;
         for chest in save[497..].chunks(116).take(save[493] as usize) {
             for b in chest[8..].chunks(4).filter(|b| b[0] != AIR) {
