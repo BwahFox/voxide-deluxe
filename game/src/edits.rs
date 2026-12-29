@@ -4979,6 +4979,24 @@ impl Edits {
         Self::walk_packed(src, Some(self), fix, true, None)
     }
 
+    /// A copy `dx` blocks along x, for building test worlds.
+    #[cfg(not(target_arch = "mips"))]
+    pub fn shifted_x(&self, dx: i32) -> Option<Box<Edits>> {
+        let mut out = Box::new(Edits::new());
+        for dim in 0..3 {
+            for i in self.dim_start(dim)..self.dim_end(dim) {
+                let mut r = self.get_rec(i);
+                r.x0 += dx;
+                r.x1 += dx;
+                if !(-16_000..16_000).contains(&r.x0) {
+                    return None;
+                }
+                out.insert_sorted(dim, &r);
+            }
+        }
+        Some(out)
+    }
+
     /// `read_packed_direct` for a store with less room than the save has edits:
     /// stops before a chunk that does not fit, with `part.more` set, and goes on
     /// from there at the next call. The caller empties the store in between.

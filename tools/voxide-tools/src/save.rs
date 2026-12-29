@@ -1724,6 +1724,24 @@ fn vacuum_file(
     }
 }
 
+/// The card with a world's edits replaced by a format 31 section.
+pub fn with_pages(image: &[u8], name: &str, section: &[u8], records: usize) -> Result<Vec<u8>, String> {
+    let mut dev = RamCard::from_image(image).map_err(mc_err)?;
+    let payload = read_file(&mut dev, name)?;
+    let version = get_u16(&payload, 4).ok_or("short version")?;
+    if !(28..=31).contains(&version) {
+        return Err(format!("{name} is v{version}; load and save it in the game first"));
+    }
+    let l = layout(version)?;
+    let at = edits_offset(&payload, &l).ok_or("malformed chest/furnace section")?;
+    let (_, len) = parse_packed(&payload[at..])?;
+    let count = records.min(u16::MAX as usize);
+    let mut out = replace_main_edits(&payload, &l, at, len, section, count)?;
+    put_u16(&mut out, 4, 31);
+    write_file(&mut dev, name, &out)?;
+    Ok(dev.image().to_vec())
+}
+
 /// Vacuum every (or one named) world's edit section in a raw card image,
 /// keeping the stored bytes unless the repack is strictly smaller. Returns
 /// the new card image and per-file reports.

@@ -1468,6 +1468,12 @@ impl Store {
     #[optimize(size)]
     pub fn read_old(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
         self.clear();
+        self.append_old(src, fix)
+    }
+
+    /// `read_old` on top of what is there; the two may not overlap.
+    #[optimize(size)]
+    pub fn append_old(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
         let mut part = super::Part::default();
         loop {
             let Some(n) = self.hot.read_packed_part(src, fix, &mut part) else {
