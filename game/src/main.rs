@@ -3539,12 +3539,17 @@ pub fn main() {
         if unsafe { TITLE_LOAD } {
             unsafe { TITLE_LOAD = false };
             let slot = unsafe { TITLE_LOAD_SLOT };
-            if load_game(&mut player, &mut day, &mut fb, &font, slot).is_ok() {
+            let loaded = load_game(&mut player, &mut day, &mut fb, &font, slot);
+            if loaded.is_ok() {
                 portal_dwell = PORTAL_IMMUNE;
                 previous = poll_pad().buttons;
                 real_prev = previous;
             } else {
-                unsafe { TITLE_UNREADABLE = true };
+                if matches!(loaded, Err(save::LoadError::NoDisc)) {
+                    set_title_notice("INSERT GAME DISC");
+                } else {
+                    unsafe { TITLE_UNREADABLE = true };
+                }
                 quit_to_title(&mut fb, &font, frame);
                 continue;
             }
@@ -8283,15 +8288,7 @@ fn load_game(
 ) -> Result<(), save::LoadError> {
     if slot == save::TUTORIAL {
         // Not on the card: a new world as far as SAVE WORLD is concerned.
-        return demo_run::restore_snapshot(
-            player,
-            day,
-            fb,
-            font,
-            save::TUTORIAL_WORLD,
-            loading::Kind::Generate,
-        )
-        .map(|_| ());
+        return demo_run::load_tutorial(player, day, fb, font);
     }
     settle_gpu();
     music::jukebox_stop();

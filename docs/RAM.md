@@ -19,7 +19,7 @@ free = 0x801F5F00 - __bss_end      # STACK_INIT - 32 KiB stack reserve
 build is the tight one: with a profile that inlined 2 KB more, its boot code no
 longer fit the memory it borrows and it did not link. The 14.6 KB since 1.3.0 went
 on code and tables for repeaters, buttons, sticky pistons and pressure plates,
-their tiles, the cell/kind split, the tutorial world (2,008 B of data) and
+their tiles, the cell/kind split, the tutorial world (2,008 B of data then; a file on the disc since) and
 drawing large near faces in quarters. No single symbol dominates; the table
 below is still 1.3.0's.
 

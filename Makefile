@@ -171,6 +171,7 @@ pack:
 		--world-pack-extra-dir "$(ROOT)/assets/sfx/pak" \
 		$(foreach demo,$(sort $(wildcard $(PACK_DEMOS_DIR)/DEMO*.VXD)),--file "$(demo)") \
 		$(foreach lay,$(sort $(wildcard $(ROOT)/assets/layouts/LAYOUT*.DAT)),--file "$(lay)") \
+		--file "$(ROOT)/assets/worlds/TUTORIAL.VXS" \
 		$(if $(filter 1,$(PACK_MUSIC)),$(foreach xa,$(sort $(wildcard $(ROOT)/assets/music/MUSIC*.XA) $(wildcard $(ROOT)/assets/intro/*.XA)),--xa-file "$(xa)"))
 
 # The songs: assets/music/tracks.txt lists them (file, pools, loops, credit).
@@ -197,8 +198,8 @@ layout-check:
 		(cd "$(ROOT)/tools/voxide-tools" && cargo run -q --release --locked --bin convert-layout -- --src "$$src" --out "$$out" --check) || exit 1; \
 	done
 
-# The tutorial world is built by tools/voxide-tools/src/tutorial.rs and compiled
-# into the game.
+# The tutorial world is built by tools/voxide-tools/src/tutorial.rs and goes on
+# the disc as a file (`pack`).
 tutorial-world:
 	@cd tools/voxide-tools && cargo run -q --release --locked --bin make-tutorial
 

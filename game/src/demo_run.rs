@@ -1414,6 +1414,55 @@ pub(crate) fn load_card_demo(
     r
 }
 
+/// Read a file of `size` bytes at `lba` into the front of `buf`.
+#[inline(never)]
+#[optimize(size)]
+fn read_file(lba: u32, buf: &mut [u8], size: usize) -> bool {
+    // SAFETY: a logic guard; the callers have parked the music.
+    let mut reader = psx_pack::cd::SectorReader::with_cd(unsafe { psx_io::periph::Cd::steal() });
+    if !reader.prepare() || !reader.start_read(lba) {
+        let _ = reader.stop_proved();
+        return false;
+    }
+    let mut sector = [0u32; psx_pack::cd::SECTOR_WORDS];
+    let mut at = 0usize;
+    while at < size {
+        if !reader.read_sector(&mut sector) {
+            let _ = reader.stop_proved();
+            return false;
+        }
+        let take = (size - at).min(2048);
+        buf[at..at + take].copy_from_slice(&psx_io::iso::as_bytes(&sector)[..take]);
+        at += take;
+    }
+    let _ = reader.stop_proved();
+    true
+}
+
+/// Load the tutorial world from the game disc.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn load_tutorial(
+    player: &mut Player,
+    day: &mut u32,
+    fb: &mut screen::Screen,
+    font: &FontAtlas,
+) -> Result<(), save::LoadError> {
+    settle_gpu();
+    music::park_for_disc_read();
+    loading::set_kind(loading::Kind::Generate);
+    present_loading(fb, font, 0, 1);
+    let file = music::find_file(save::TUTORIAL_FILE);
+    let buf = save::card_buf();
+    let size = file.map_or(0, |(_, size)| size as usize);
+    let read = size != 0 && size <= buf.len() && file.is_some_and(|(lba, _)| read_file(lba, buf, size));
+    music::enter_world();
+    if !read {
+        return Err(save::LoadError::NoDisc);
+    }
+    restore_snapshot(player, day, fb, font, &buf[..size], loading::Kind::Generate).map(|_| ())
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn load_cd_demo(
@@ -1435,26 +1484,9 @@ pub(crate) fn load_cd_demo(
     music::park_for_disc_read();
     loading::set_kind(loading::Kind::DemoCD);
     present_loading(fb, font, 0, 1);
-    let mut reader = psx_pack::cd::SectorReader::with_cd(unsafe { psx_io::periph::Cd::steal() });
-    if !reader.prepare() || !reader.start_read(lba) {
-        let _ = reader.stop_proved();
+    if !read_file(lba, buf, size) {
         return Err(LoadFailure::DiscRemoved);
     }
-    let mut sector = [0u32; psx_pack::cd::SECTOR_WORDS];
-    let sectors = (size + 2047) / 2048;
-    let mut s = 0usize;
-    while s < sectors {
-        if !reader.read_sector(&mut sector) {
-            let _ = reader.stop_proved();
-            return Err(LoadFailure::DiscRemoved);
-        }
-        let bytes = psx_io::iso::as_bytes(&sector);
-        let at = s * 2048;
-        let take = (size - at).min(2048);
-        buf[at..at + take].copy_from_slice(&bytes[..take]);
-        s += 1;
-    }
-    let _ = reader.stop_proved();
     let r = finish_demo_load(size, loading::Kind::DemoCD, true, None, player, day, fb, font);
     if r.is_ok() {
         note_attract(AttractDemo::Cd(index));

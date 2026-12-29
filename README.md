@@ -301,8 +301,11 @@ move, jump, chop a tree, craft planks, craft a table, place it, open it, then
 make a pickaxe. The tutorial starts off on a fresh settings record; OPTIONS >
 GAMEPLAY > TUTORIAL turns it on.
 
-For the whole tour, pick TUTORIAL WORLD in the title's WORLDS list: a path with
-a sign at each stop, from walking to sticky pistons. SAVE WORLD keeps your copy.
+For the whole tour, pick TUTORIAL WORLD in the title's WORLDS list. A signed path
+teaches the basics, up the cable of a giant controller; past it are a console to
+walk into (redstone lessons inside, a cart ride on its disc), a television, a
+memory card full of chests, a lake and four hidden colours to find. It is an
+ordinary world: SAVE WORLD keeps your copy. It is read from the game disc.
 
 Fresh settings also start UI SAFE AREA at 88% for TV overscan; existing saved
 settings keep their stored values. The four steps (100/88/75/63%) are picked so

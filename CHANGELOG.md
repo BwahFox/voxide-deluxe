@@ -29,6 +29,15 @@
 - **One portal, not one per trip.** Every journey built a new portal at the
   other end, on top of or beside the last. A portal within 16 blocks is now
   used again, as in Minecraft. Extra ones already in a world stay until broken.
+- **A new tutorial world: THE BIG CONSOLE.** The first lessons run up the cable
+  of a giant controller, and from there the world is open. Inside the console
+  the redstone lessons are on its board; on top a cart rides round the disc
+  under the open lid. The AV cable goes under a couch to a television with a
+  splitscreen game on it, and its door goes into that game. There are also a
+  memory card of fifteen chests, a boating lake, stacks of disc cases to climb
+  and a button that says DO NOT PRESS. Four coloured blocks are hidden about it,
+  for the holes in the controller's buttons. The world is a file on the disc now,
+  so its size costs no RAM; with the disc out the title asks for it.
 - **Mobs call out when they are hurt**, whatever hurt them. Those without a
   voice of their own grunt.
 - **Rename worlds**: START on a saved world in WORLDS.
