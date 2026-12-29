@@ -1755,6 +1755,8 @@ fn arrow_damage(a: &Arrow) -> i16 {
 fn arrow_landed(x: i32, y: i32, z: i32) {
     let (bx, by, bz) = (world_to_block_x(x), world_to_block_y(y), world_to_block_z(z));
     if crate::kind_of(world::get(bx, by, bz)) == crate::PLATE_W {
+        // The live net is not built for the host tests (redstone.rs).
+        #[cfg(not(test))]
         crate::redstone::press_button(bx, by, bz);
     }
 }
