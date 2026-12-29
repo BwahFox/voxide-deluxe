@@ -24,6 +24,7 @@ Mean busy cycles per rendered frame (K); 60 fps needs 565 or less.
 | lever: VOXIDE_WARP=2 through the software near path | 759 | 789 | 736 | 813 | 630 | 417 | 604 | off: +100-150K a frame |
 | near grid points prepared once, clipper out of line | 617 | 635 | 636 | 685 | 545 | 360 | 518 | yes, pictures identical |
 | lever: VOXIDE_WARP=3 through the software near path | 906 | 977 | 896 | 1036 | 743 | 518 | 730 | off: +150-350K a frame |
+| lever: VOXIDE_PLANTS=0 (no grass, flowers or shaped blocks) | 584 | 606 | 624 | 670 | 536 | 359 | 513 | off removes them all; compare with the near-path row |
 
 Shaped blocks (fences, doors, beds), take SLEEP (a fenced bedroom at night), mean busy:
 1338K before; 826K once shapes stop being worked out after the 128-quad pool is full
@@ -34,3 +35,12 @@ DEMO7 whole take (24,085 frames, fire in the trees), near-path build: mean 795K,
 p50 661K, p99 2074K, 12% of frames over two vblanks. Not directly comparable with the
 1.4.0 run of the same take (1209K, 919K, 5257K, 32.9%): that bench still ran the audit
 hash every 60 ticks, which made some of its slowest frames.
+
+Edit list: with the memory freed so far 22,000 records link and 23,000 do not (.bss over
+by 2,264 bytes). RAM is not the only wall: a record costs 9 bytes in the list, about 5 in
+the card job, and 5 in a worst-case save, and a save has to fit the 14 card blocks left
+beside the settings file (114,416 bytes). CAP stays at 20,000. Going well past that needs
+a card job that plans in windows and saves that span cards or are always compressed.
+
+Open: with the camera against a log, the log's top edge flips between a slanted and a
+dead flat line on neighbouring frames (FOREST1, polls 852-874). 1.4.0 does it too.
