@@ -1748,6 +1748,17 @@ fn arrow_damage(a: &Arrow) -> i16 {
     crate::bow::damage_for(v) as i16
 }
 
+/// An arrow's last free place, before the block it hit. It does not stay stuck
+/// there as Java's does, so a wooden plate feels it now or never.
+#[inline(never)]
+#[optimize(size)]
+fn arrow_landed(x: i32, y: i32, z: i32) {
+    let (bx, by, bz) = (world_to_block_x(x), world_to_block_y(y), world_to_block_z(z));
+    if crate::kind_of(world::get(bx, by, bz)) == crate::PLATE_W {
+        crate::redstone::press_button(bx, by, bz);
+    }
+}
+
 fn update_arrows(px: i32, py: i32, pz: i32) {
     let mut i = 0;
     while i < ARROW_CAP {
@@ -1770,6 +1781,7 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
                 let (ax, ay, az) = (a.x >> 8, a.y >> 8, a.z >> 8);
                 if solid(ax, ay, az) {
                     dead = true;
+                    arrow_landed((a.x - a.vx / n) >> 8, (a.y - a.vy / n) >> 8, (a.z - a.vz / n) >> 8);
                     if a.from_player {
                         crate::sfx::arrow_hit(((ax - px).abs() + (az - pz).abs()) / BLOCK);
                     }

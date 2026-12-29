@@ -11967,7 +11967,7 @@ fn spawn_drop(wx: i32, wy: i32, wz: i32, cell: u8, seed: u32) {
     give_drop(wx, wy, wz, item, seed);
 }
 
-/// Does any drop or arrow pass `on(x, y, z, half width, height)`? What a wooden
+/// Does any drop pass `on(x, y, z, half width, height)`? What a wooden
 /// pressure plate feels besides the creatures.
 #[inline(never)]
 #[optimize(size)]
@@ -11981,14 +11981,6 @@ fn drop_on(on: &dyn Fn(i32, i32, i32, i32, i32) -> bool) -> bool {
             {
                 return true;
             }
-        }
-        i += 1;
-    }
-    let mut i = 0;
-    while i < mob::arrow_cap() {
-        let (alive, x, y, z) = mob::arrow_view(i);
-        if alive && on(x, y, z, BLOCK / 4, BLOCK / 2) {
-            return true;
         }
         i += 1;
     }
