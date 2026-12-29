@@ -2013,6 +2013,19 @@ mod tests {
         }
     }
 
+    /// The tutorial is a console save with signs that face every way.
+    #[test]
+    fn the_tutorial_world_reads_and_writes_back() {
+        let src = include_bytes!("../../assets/worlds/TUTORIAL.VXS");
+        let ws = deserialize(src).expect("the PC tools read the tutorial");
+        let again = deserialize(&serialize(&ws)).unwrap();
+        let (mut a, mut b) = ([0u8; 2048], [0u8; 2048]);
+        let (n, m) = (ws.signs.encode(&mut a), again.signs.encode(&mut b));
+        assert_eq!(a[..n], b[..m]);
+        // Byte for byte what the console wrote.
+        assert!(src.windows(n).any(|w| w == &a[..n]));
+    }
+
     #[test]
     fn world_titles_are_the_world_name_and_file_number() {
         assert_eq!(world_title(b"MYWORLD1", 0), "MYWORLD1 01");
