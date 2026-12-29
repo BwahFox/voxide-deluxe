@@ -24,6 +24,6 @@ nine chunks and a longer view while the two are close together.
 - Experience from a kill by arrow goes to player 1. Lightning only hurts player 1.
 - Potion effects of the second player are not saved.
 - Names are only shown on the PLAYERS screen.
-- Side by side, wide menus are cut at the view's edge and slide with the cursor.
+- In a wide view the crafting screen has no room for the CLOSE hint (O closes it, as everywhere).
 - Not on the PC port.
 - Never run on a console.
