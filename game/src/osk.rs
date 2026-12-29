@@ -60,7 +60,7 @@ const ROWS: usize = 5;
 const X0: i16 = 8;
 const UW: i16 = 30;
 const KH: i16 = 18;
-const HINT_BAND: i16 = 22;
+const HINT_BAND: i16 = 25;
 const BOTTOM_MARGIN: i16 = 14;
 const PANEL_HEIGHT: i16 = HINT_BAND + ROWS as i16 * KH + BOTTOM_MARGIN;
 const PANEL_TOP: i16 = 240 - PANEL_HEIGHT;
@@ -282,7 +282,7 @@ impl Keyboard {
         crate::text_now(
             font,
             6,
-            PANEL_TOP + 11,
+            PANEL_TOP + 14,
             "L3:SHIFT R3:SYM /\\:SPACE START:OK",
             DIM,
         );

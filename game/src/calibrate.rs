@@ -10,11 +10,8 @@ const INK: (u8, u8, u8) = MC_INK;
 const BOX: i16 = 40;
 const BOX_Y: i16 = 112;
 
-fn say(font: &FontAtlas, y: i16, s: &str, c: (u8, u8, u8)) {
-    text_now(font, (320 - s.len() as i16 * 8) / 2, y, s, c);
-}
-
 /// One stick's box: how far it has been, and where it is.
+#[inline(never)]
 #[optimize(size)]
 fn stick(font: &FontAtlas, x: i16, name: &str, at: (i16, i16), been: Option<[i16; 4]>) {
     rect_now(x - BOX - 1, BOX_Y - BOX - 1, BOX * 2 + 3, BOX * 2 + 3, 0x22, 0x22, 0x22);
@@ -100,8 +97,8 @@ pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<Cal> {
         } else {
             ("LET GO OF BOTH STICKS", "", "NEXT")
         };
-        say(font, 34, one, INK);
-        say(font, 46, two, INK);
+        text_centred_now(font, 34, one, INK);
+        text_centred_now(font, 46, two, INK);
         for (i, x, name) in [(0, 96, "LEFT"), (2, 224, "RIGHT")] {
             let at = |a: usize| match &cal {
                 Some(c) => stickcal::correct(c, a, raw[a]),
@@ -114,7 +111,7 @@ pub fn run(fb: &mut screen::Screen, font: &FontAtlas) -> Option<Cal> {
             let at = if on { (at(i), at(i + 1)) } else { (0, 0) };
             stick(font, x, name, at, been);
         }
-        say(font, 178, notice, WARN_INK);
+        text_centred_now(font, 178, notice, WARN_INK);
         let mut x = 40;
         if !key.is_empty() {
             x = hint_now(font, x, 198, "X", PS_CROSS, key);

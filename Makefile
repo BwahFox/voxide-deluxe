@@ -282,10 +282,20 @@ gate-labs:
 	@$(MAKE) --no-print-directory gate-disc FEATURES=save-pull GATE_PGO_VARIANT=off \
 		GATE_DIR="$(ROOT)/build/gate-pull" GATE_SYMBOLS="$(ROOT)/build/gate-pull-symbols.txt"
 
+# The splitscreen program for the disc. It has no function order of its own (the
+# layout is the one-player game's). Both builds share game/target, so it is
+# copied out, and `disc` builds the one-player game after it.
+DUO_EXE ?= $(DIST)/voxide-duo.exe
+duo-exe:
+	@$(MAKE) --no-print-directory compile FEATURES=duo PGO_VARIANT=hot=500
+	@mkdir -p "$(dir $(DUO_EXE))"
+	@cp "$(EXE)" "$(DUO_EXE)"
+
 # disc always installs into the game library too, so EVERY build (disc, smoke,
 # install, default) lands in $(GAMES_DIR) and the latest is always testable there.
-disc: compile
-	@$(MAKE) --no-print-directory pack PACK_EXE="$(EXE)" PACK_OUT="$(DIST)/voxide.bin"
+disc: duo-exe
+	@$(MAKE) --no-print-directory compile
+	@$(MAKE) --no-print-directory pack PACK_EXE="$(EXE)" PACK_DUO="$(DUO_EXE)" PACK_OUT="$(DIST)/voxide.bin"
 	@echo "DISC -> $(DIST)/voxide.cue"
 	@mkdir -p "$(GAMES_DIR)/$(GAME_NAME)"
 	@cp "$(DIST)/voxide.bin" "$(GAMES_DIR)/$(GAME_NAME)/$(GAME_NAME).bin"

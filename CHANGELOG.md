@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0-pre1 (not published)
 
 - **Splitscreen for two players** (experimental). SPLITSCREEN on the title starts
   it, ONE PLAYER goes back. Each player uses their own pad and a player profile
@@ -60,17 +60,17 @@
 - **Rename worlds**: START on a saved world in WORLDS.
 - **A world can be saved to any card.** The same world there is replaced;
   another world under the same number is left alone and yours takes a free one.
-- **Text at the default 88% UI size** has letters drawn for it.
+- **Text at the default 88% UI size** has letters drawn for it, and the
+  keyboard's two hint lines no longer overlap.
 - **Wheat inside a fence no longer disappears**: plants and fences do not share
   one limit any more.
 - Blasts, and shapes joined by an edit, no longer change blocks they should not.
 
-Before this is released:
+Before 1.5.0 is released:
 
 - [ ] Play it on a real console: Castle Town, a long save, renaming, swapping
       cards between saves, and pulling the card in the middle of a save (it must
       say CARD REMOVED, keep the world, and save when tried again).
-- [ ] Load a 1.4 world, save it, load it again.
 - [ ] Push `main` and `pc-port`; GitHub's demo audit must pass with DEMO8's new
       tape.
 

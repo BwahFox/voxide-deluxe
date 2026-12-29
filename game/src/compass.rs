@@ -37,6 +37,8 @@ pub fn bind(x: i32, y: i32, z: i32) {
 }
 
 /// The tag of the compass in hand, else of the first on the hotbar.
+#[inline(never)]
+#[optimize(size)]
 fn carried() -> Option<u16> {
     let stock = unsafe { &*core::ptr::addr_of!(STOCK) };
     let held = [stock.selected_stack(), stock.offhand];
@@ -79,6 +81,7 @@ pub fn tick() {
 /// Where a mark goes: along the bar (see `bearing::along`), blocks up, near.
 pub type Mark = (i32, i32, bool);
 
+#[optimize(size)]
 fn compass_mark(p: &Player) -> Option<(Mark, (u8, u8, u8))> {
     let tag = carried()?;
     let (dim, px) = world::true_x(world_to_block_x(p.x));
@@ -110,6 +113,7 @@ pub const NEAR: i32 = 48 * BLOCK;
 
 /// Both marks, over the kept bars: they move every frame.
 #[inline(never)]
+#[optimize(size)]
 pub fn draw(p: &Player) {
     let mine = compass_mark(p);
     #[cfg(feature = "duo")]

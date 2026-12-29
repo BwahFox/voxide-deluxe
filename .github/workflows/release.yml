@@ -84,11 +84,15 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} does not match VERSION ${version}" >&2
             exit 1
           fi
+          # A version with a hyphen (1.5.0-pre1) is a prerelease: GitHub does not
+          # offer it as the latest release.
+          pre=()
+          case "$version" in *-*) pre=(--prerelease) ;; esac
           if ! gh release view "$tag" >/dev/null 2>&1; then
             if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-              gh release create "$tag" --title "VoXide Deluxe ${tag}" --generate-notes
+              gh release create "$tag" "${pre[@]}" --title "VoXide Deluxe ${tag}" --generate-notes
             else
-              gh release create "$tag" --target "$GITHUB_SHA" --title "VoXide Deluxe ${tag}" --generate-notes
+              gh release create "$tag" "${pre[@]}" --target "$GITHUB_SHA" --title "VoXide Deluxe ${tag}" --generate-notes
             fi
           fi
           gh release upload "$tag" dist-release/* --clobber

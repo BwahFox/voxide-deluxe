@@ -1,6 +1,6 @@
 # Splitscreen
 
-A program of its own from the same source (`make compile FEATURES=duo PGO_VARIANT=hot=500`,
+A program of its own from the same source (`make duo-exe`; `make disc` and `make release` do it too;
 `duo::ON`), so that the one-player game pays nothing for it. `make pack PACK_DUO=<abs path>` puts it on
 the disc beside the one-player game; the scene core switches between them (`change_program` in main.rs).
 
@@ -55,6 +55,8 @@ sign keyboards at once are the other heavy case, so look at both after adding to
 - In a wide view the crafting screen has no room for the CLOSE hint (O closes it, as everywhere).
 - Not on the PC port.
 - Old worlds of several regions: neither portals nor region edges can be crossed in splitscreen.
-- Never run on a console.
+- Test disc 8 runs on a console; what was added after it has only run in the emulator.
 
-Free RAM (`psoxide-pgo ram MAP`): 30 KB here, 87 KB in the one-player game (2026-12-29).
+`hot=300` would free 5 KB more but costs 3 to 7 fps in Castle Town.
+
+Free RAM (`psoxide-pgo ram MAP`): 18 KB here, 75 KB in the one-player game (2026-12-29).
