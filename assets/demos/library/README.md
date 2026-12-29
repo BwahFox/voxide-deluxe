@@ -34,7 +34,7 @@ committed with them.
 
 ## Takes
 
-All start in the Harbor Lighthouse world on open sand with what they need in
+DEMO1 to DEMO6 start in the Harbor Lighthouse world on open sand with what they need in
 the hotbar. They are scripted pad input built with `make-demo`, not a recording.
 
 - `DEMO1.VXD`: place a door, open it, stand in the doorway and shut it on
@@ -54,3 +54,12 @@ Without `push_out_sideways` the player stays stuck in the door in both.
 - `DEMO6.VXD`: a wooden pressure plate before a door. The door opens when the
   player steps on, stays open while they stand there, and shuts after they back
   off.
+- `DEMO7.VXD`: the whole tutorial world, start to finish, doing what each sign
+  says: jump, dig, bridge, chop, craft, smelt, eat, then every circuit and the
+  cart. The circuits stream in on the way, so a chunk that loses its redstone
+  leaves the player in front of a shut door.
+- `DEMO8.VXD`: a dog told to sit, left 21 blocks behind on ground that unloads,
+  and visited again. It must still be there.
+
+DEMO7 and DEMO8 were played by a script in the PC port (`tools/agent-play.py` on
+the `pc-agent-view` branch); DEMO7 starts in the tutorial and DEMO8 beside it.
