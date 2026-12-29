@@ -392,8 +392,8 @@ input by returning to the title without saving. Sign reading and the sign editor
 modal input frames (so the popup/typing UI and text play back automatically),
 but sign edits stay in RAM and nothing is written to the memory card. When the title song ends naturally, the game checks
 the memory card and picks one demo at random from every valid recorded card
-demo plus the disc's `DEMO1.VXD` through `DEMO8.VXD` files in the root (DEMO5,
-Sky Citadel, was retired in 1.3); CD
+demo plus the disc's `DEMO1.VXD` through `DEMO8.VXD` files in the root (DEMO5
+is a tour of the tutorial world); CD
 demos load behind `Loading world from CD...` and `Do not remove the CD from
 the drive!`.
 

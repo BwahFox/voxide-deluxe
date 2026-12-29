@@ -12197,6 +12197,16 @@ fn emit_shape(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
         }
         let fp = unsafe { &mut *(&raw mut FENCE_SHAPE_PARTS) };
         let n = shape::fence_parts(mask, fp);
+        // From a way off and not from above, the tops and undersides are less
+        // than a pixel high.
+        let (dx, dy, dz) = (cam.x - wx, cam.y - wy, cam.z - wz);
+        let d2 = dx * dx + dz * dz;
+        if d2 > NEAR_SHAPE * NEAR_SHAPE && dy * dy * 9 < d2 {
+            for p in fp[..n].iter_mut() {
+                p.tile[2] = shape::NO_TILE;
+                p.tile[3] = shape::NO_TILE;
+            }
+        }
         (fp, n)
     } else {
         let sp = unsafe { &mut *(&raw mut SHAPE_PARTS) };
@@ -17849,6 +17859,8 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
     }
     if menu == 0 {
         bars_link(&player, tool);
+        #[cfg(feature = "duo")]
+        avatar::draw_locator();
     } else {
         // These menus draw the hotbar over their dimming.
         bars_build(&player, tool, menu != MENU_INV && menu != MENU_WRITE && !(1..=3).contains(&menu));

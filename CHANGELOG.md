@@ -11,6 +11,10 @@
   be in different dimensions at once, and can hurt each other with weapons and
   arrows, except in Creative. The night passes when both are in bed. Their names show over their heads, unless they
   sneak, and SPLIT UI SIZE in VIDEO SETTINGS makes a player's own HUD smaller.
+- **A locator bar in splitscreen**, as in Minecraft 1.21.6: the other player's
+  mark on the experience bar, in the colour of their shirt. It is at one end
+  when they are beside or behind you, smaller past 48 blocks, and an arrow when
+  they are well above or below. Sneaking hides it, and so does another dimension.
 - **View bobbing works.** One sway took 192 blocks of walking, so all it did was
   tilt the view. It now has Minecraft's timing and movement, and the hand moves
   with it. Still off by default (VIDEO SETTINGS).
@@ -24,6 +28,7 @@
   a world saved by this version (save format 31) does not load in 1.4.
 - **Faster**, most of all in towns, forests and caves, with less texture warping
   up close.
+- **Fences are cheaper to draw**: 2 to 3 fps in splitscreen beside a long one.
 - **LIMIT TO 30 FPS** in VIDEO SETTINGS, for an even frame rate. On for new
   players on the console; saved settings keep their own value.
 - **One portal, not one per trip.** Every journey built a new portal at the
@@ -38,6 +43,7 @@
   and a button that says DO NOT PRESS. Four coloured blocks are hidden about it,
   for the holes in the controller's buttons. The world is a file on the disc now,
   so its size costs no RAM; with the disc out the title asks for it.
+- **A tour of the tutorial world in ATTRACT MODE** (DEMO5, empty since 1.3).
 - **Mobs call out when they are hurt**, whatever hurt them. Those without a
   voice of their own grunt.
 - **Rename worlds**: START on a saved world in WORLDS.

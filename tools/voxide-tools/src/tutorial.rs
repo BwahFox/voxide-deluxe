@@ -168,16 +168,16 @@ fn build() -> World {
         rides: Vec::new(),
     };
 
-    // The path and the fence that keeps it.
+    // The path, with an edge to it. A fence there cost two players 8 fps.
     for z in 0..=LAST {
         for x in MID - 1..=MID + 1 {
             w.set(x, Y - 1, z, if x == MID { GRAY_WOOL } else { BLACK_WOOL });
         }
-        w.set(LEFT - 1, Y, z, FENCE);
-        w.set(RIGHT + 1, Y, z, FENCE);
+        w.set(LEFT - 1, Y, z, GRAY_WOOL);
+        w.set(RIGHT + 1, Y, z, GRAY_WOOL);
     }
     for x in LEFT..=RIGHT {
-        w.set(x, Y, 0, FENCE);
+        w.set(x, Y, 0, GRAY_WOOL);
     }
     // The plug the cable starts from.
     w.fill((LEFT, RIGHT), (Y - 1, Y - 1), (0, 4), LIGHT_GRAY_WOOL);
