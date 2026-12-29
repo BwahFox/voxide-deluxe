@@ -2045,7 +2045,14 @@ impl Edits {
                     let u = if along {
                         if o.kind == KIND_BOX {
                             if volume(&o) == 1 {
-                                extend_line_with_cell(&r, o.x0, o.y0, o.z0, r.blk)
+                                // One cell is a step of a line, not of a thicker
+                                // ribbon: joined to that, it claimed the cells
+                                // beside it as well.
+                                if r.kind == KIND_LINE {
+                                    extend_line_with_cell(&r, o.x0, o.y0, o.z0, r.blk)
+                                } else {
+                                    None
+                                }
                             } else {
                                 union_box_ribbon(&r, &o)
                             }
@@ -2484,7 +2491,8 @@ impl Edits {
             i += 1;
         }
         let (lo_hcx, hi_hcx) = ((minx - MAX_EXT) >> 4, maxx >> 4);
-        let (lo_hcz, hi_hcz) = ((minz - MAX_EXT) >> 4, maxz >> 4);
+        // A diagonal may start past the batch and run back towards -z into it.
+        let (lo_hcz, hi_hcz) = ((minz - MAX_EXT) >> 4, (maxz + MAX_EXT) >> 4);
         let end = self.dim_end(dim);
         let mut left = k;
         let mut hcx = lo_hcx;
@@ -2614,10 +2622,13 @@ impl Edits {
         let mut dst = start;
         let mut src = start + k;
         let src_end = end + k;
+        // Only this dimension's records are in the runs' order: the next one's
+        // start over, and a run must not sort in among them.
+        let dim_end = self.dim_end(dim) + k;
         i = 0;
         while i < k {
             let r = runs[i].rec(blk);
-            while src < src_end {
+            while src < dim_end {
                 let o = self.get_rec(src);
                 if key(&o) > key(&r) {
                     break;
@@ -4918,6 +4929,51 @@ mod tests {
         assert_eq!(e.get(0, 5, 10, 7), Some(9));
         assert_eq!(e.get(1, 5, 10, 7), None);
         assert_eq!(e.get(0, 5, 11, 7), None);
+    }
+
+    #[test]
+    fn a_crater_stays_out_of_the_other_dimensions_edits() {
+        let mut e = Box::new(Edits::new());
+        assert!(e.record(0, 500, 5, 500, 3));
+        assert!(e.record(1, -500, 9, 7, 4));
+        let run = Run { x: 600, z: 600, y0: 10, y1: 12, dz: 3 };
+        assert!(e.record_runs(0, &[run], 0));
+        assert_eq!(e.get(0, 600, 11, 601), Some(0));
+        assert_eq!(e.get(1, 600, 11, 601), None);
+        assert_eq!(e.get(1, -500, 9, 7), Some(4));
+        assert_eq!(e.get(0, -500, 9, 7), None);
+    }
+
+    #[test]
+    fn a_crater_sees_a_diagonal_that_starts_in_a_chunk_past_it() {
+        let mut e = Box::new(Edits::new());
+        // Starts in chunk z 2 and runs back through chunk z 0.
+        for t in 0..40 {
+            assert!(e.record(0, t, 5, 40 - t, 3));
+        }
+        let run = Run { x: 35, z: 3, y0: 4, y1: 6, dz: 4 };
+        let mut hit = [false];
+        e.runs_overlap_flags(0, &[run], 0, &mut hit);
+        assert_eq!(hit, [true]);
+    }
+
+    #[test]
+    fn a_cell_between_two_ribbons_does_not_take_the_cell_beside_it() {
+        let mut e = Box::new(Edits::new());
+        // Two ribbons two cells thick with one step between them, half of it
+        // the same block and half another.
+        let ribbon = |x0: i32, y0: i32, n: i32| Rec { x0, y0, z0: 0, x1: x0 + n, y1: y0 + n, z1: 0, blk: 1, kind: 2 };
+        e.insert_sorted(0, &ribbon(0, 5, 9));
+        e.insert_sorted(0, &ribbon(11, 16, 9));
+        let (x, y, z) = (10, 15, 0);
+        assert!(e.record_plain(0, x, y, z, 1));
+        assert!(e.record_plain(0, x, y, z + 1, 9));
+        let at = e.lower_bound_rec(0, &ribbon(0, 5, 9));
+        e.merge_at(0, at);
+        let mut n = 0;
+        e.for_each(|_, _, _, _, _| n += 1);
+        assert_eq!(n, 42);
+        assert_eq!(e.get(0, x, y, z + 1), Some(9));
     }
 
     #[test]
