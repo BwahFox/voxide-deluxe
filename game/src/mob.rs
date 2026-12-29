@@ -386,6 +386,11 @@ static mut LURE: [u8; SEATS] = [0; SEATS]; // the item each player holds (animal
 
 /// Take and clear accumulated XP from kills this frame.
 pub fn take_xp() -> u16 {
+    #[cfg(feature = "duo")]
+    if crate::duo::seat() == 1 {
+        // What this pass's own hits dropped, and what its arrows did.
+        return unsafe { core::mem::take(&mut XP_2) + core::mem::take(&mut XP_DROPS) };
+    }
     unsafe {
         let d = XP_DROPS;
         XP_DROPS = 0;
@@ -1610,6 +1615,10 @@ pub fn player_shoot(ex: i32, ey: i32, ez: i32, dx: i32, dy: i32, dz: i32, power:
             from_player: true,
             crit: power >= 4096,
         };
+        #[cfg(feature = "duo")]
+        {
+            ARROW_SEAT[a] = crate::duo::seat() as u8;
+        }
     }
 }
 
@@ -1813,7 +1822,21 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
                     } else {
                         base
                     };
-                    if arrow_hit_mob(ax, ay, az, dmg) {
+                    #[cfg(feature = "duo")]
+                    let xp_was = unsafe { XP_DROPS };
+                    let landed = arrow_hit_mob(ax, ay, az, dmg);
+                    #[cfg(feature = "duo")]
+                    let landed = {
+                        let from = unsafe { ARROW_SEAT[i] } as usize;
+                        if from == 1 {
+                            unsafe {
+                                XP_2 += XP_DROPS - xp_was;
+                                XP_DROPS = xp_was;
+                            }
+                        }
+                        landed || crate::duo::arrow_hits(from, (ax, ay, az), (a.vx, a.vz), dmg as i32)
+                    };
+                    if landed {
                         dead = true;
                         crate::sfx::arrow_hit(((ax - px).abs() + (az - pz).abs()) / BLOCK);
                     }
@@ -2757,8 +2780,37 @@ pub fn ray_pick(ox: i32, oy: i32, oz: i32, dx: i32, dy: i32, dz: i32, max_t: i32
         }
         i += 1;
     }
+    #[cfg(feature = "duo")]
+    {
+        // The other player takes the crosshair as a mob does.
+        let to = crate::duo::seat() ^ 1;
+        let p = crate::duo::position(to);
+        if crate::duo::alive(to)
+            && (p.0 - ox).abs() < max_t + 6 * BLOCK
+            && (p.2 - oz).abs() < max_t + 6 * BLOCK
+            && (p.1 - oy).abs() < max_t + 6 * BLOCK
+        {
+            let (mut t0, mut t1) = (0, best_t);
+            if slab(ox, dx, p.0 - PLAYER_HALF_W, p.0 + PLAYER_HALF_W, &mut t0, &mut t1)
+                && slab(oy, dy, p.1, p.1 + PLAYER_HEIGHT, &mut t0, &mut t1)
+                && slab(oz, dz, p.2 - PLAYER_HALF_W, p.2 + PLAYER_HALF_W, &mut t0, &mut t1)
+                && t0 < best_t
+            {
+                best = Some(PARTNER);
+            }
+        }
+    }
     best
 }
+
+/// `ray_pick`'s answer for the other player in splitscreen: no mob's index.
+pub const PARTNER: usize = CAP;
+/// Whose each player arrow is.
+#[cfg(feature = "duo")]
+static mut ARROW_SEAT: [u8; ARROW_CAP] = [0; ARROW_CAP];
+/// Seat 1's share of `XP_DROPS`: its arrows land in seat 0's pass.
+#[cfg(feature = "duo")]
+static mut XP_2: u16 = 0;
 
 /// Player melee on mob `best` (the crosshair target from ray_pick): damage
 /// and knockback away from the player at (px, pz). True on a hit; false while

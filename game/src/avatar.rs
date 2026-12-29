@@ -92,6 +92,11 @@ pub fn publish(p: &Player, swing: u32) {
     }
 }
 
+/// Still flinching from the last hit, as of that seat's last pass.
+pub fn hurt(seat: usize) -> bool {
+    unsafe { LOOKS[seat & 1].hurt }
+}
+
 /// A part's place: the joint it turns about, and by how much.
 #[derive(Copy, Clone)]
 struct Joint {

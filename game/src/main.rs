@@ -4460,6 +4460,14 @@ pub fn main() {
                     }
                     let raw_hit =
                         mob::contact_damage(player.x, player.y, player.z) + mob::hazard_damage();
+                    // The other player's blow or arrow, in Peaceful too.
+                    if duo::ON {
+                        let (dmg, kx, kz) = duo::take_blow();
+                        if take_hit(&mut player, dmg, true) > 0 {
+                            player.hurt_tilt = HURT_TILT_FRAMES;
+                            shove(&mut player, kx, duo::BLOW_LIFT, kz);
+                        }
+                    }
                     // Mob contact, arrows and sapper blasts, through Java's
                     // invulnerability rule (take_hit): a stronger hit inside the
                     // i-frames deals the difference instead of nothing.
@@ -4509,6 +4517,9 @@ pub fn main() {
                     }
                     let _ =
                         mob::contact_damage(player.x, player.y, player.z) + mob::hazard_damage();
+                    if duo::ON {
+                        duo::take_blow();
+                    }
                     st += 1;
                 }
             }
@@ -4919,7 +4930,13 @@ pub fn main() {
                     player.attack_t = 0;
                 }
                 if let (true, Some(t)) = (swung, target) {
-                    if dmg > 0 && mob::strike(t, cam.x, cam.z, dmg) {
+                    let landed = if duo::ON && t == mob::PARTNER {
+                        // A sprinting hit throws farther (Java's extra knockback level).
+                        dmg > 0 && duo::strike(dmg as i32, cam.x, cam.z, player.sprint_latch)
+                    } else {
+                        dmg > 0 && mob::strike(t, cam.x, cam.z, dmg)
+                    };
+                    if landed {
                         player.sprint_latch = false; // a hit ends a sprint (Sprinting)
                         sfx::hit_mob();
                         player.exhaustion += EXH_ATTACK;
@@ -5076,7 +5093,7 @@ pub fn main() {
 
                 // Feed: L2 on the animal under the crosshair with its food puts it
                 // in love mode (two fed animals breed); meat heals a tamed wolf.
-                if let (false, true, Some(t)) = (used, use_pressed, target) {
+                if let (false, true, Some(t)) = (used, use_pressed, target.filter(|&t| !duo::ON || t != mob::PARTNER)) {
                     let item = player.selected;
                     if inv_count(item) > 0 && mob::feed(t, item) {
                         inv_take(item);
@@ -6010,11 +6027,10 @@ fn from_title() -> bool {
 #[optimize(size)]
 fn change_program(fb: &mut screen::Screen, font: &FontAtlas) {
     settle_gpu();
-    title_sky_frame();
-    let line = "LOADING...";
-    text_now(font, (320 - line.len() as i16 * 8) / 2, 116, line, (0xF0, 0xF0, 0xF0));
-    gpu::draw_sync();
-    fb.swap();
+    // The other loading screens' look. The block holds still: the program that
+    // would turn it is being replaced.
+    loading::set_kind(loading::Kind::Program);
+    present_loading(fb, font, 0, 1);
     if !music::disc_is_game() {
         return;
     }
@@ -8675,6 +8691,12 @@ fn apply_blast_kick(player: &mut Player) {
     if kx == 0 && ky == 0 && kz == 0 {
         return;
     }
+    shove(player, kx, ky, kz);
+}
+
+/// Throw the player: Q8 blocks a Java tick on each axis.
+#[inline(always)]
+fn shove(player: &mut Player, kx: i32, ky: i32, kz: i32) {
     // Q8 blocks a Java tick to Q8 units a sim tick: x 64 / 3.
     unsafe {
         BLAST_KICK_X = (BLAST_KICK_X + kx * 64 / 3).clamp(-9000, 9000);
@@ -17695,6 +17717,9 @@ fn mob_interact(target: Option<usize>, held: u8) -> bool {
     let Some(t) = target else {
         return false;
     };
+    if duo::ON && t == mob::PARTNER {
+        return false;
+    }
     let wheat = inv_count(WHEAT_ITEM);
     match mob::interact(t, held, wheat) {
         mob::Interact::Tamed => {

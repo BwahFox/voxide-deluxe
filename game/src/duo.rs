@@ -48,6 +48,7 @@ pub fn begin() {
         SEAT = 1;
         PASS = 1;
         ALIVE = [true; 2];
+        BLOW = [(0, 0, 0); 2];
     }
 }
 
@@ -221,6 +222,57 @@ pub fn position(seat: usize) -> (i32, i32, i32) {
 
 pub fn alive(seat: usize) -> bool {
     unsafe { ALIVE[seat & 1] }
+}
+
+/// Damage and sideways push (Q8 blocks a Java tick) on its way to each seat from
+/// the other player.
+static mut BLOW: [(i32, i32, i32); 2] = [(0, 0, 0); 2];
+/// Java's knockback: 0.4 blocks a tick away from the attacker and up.
+const BLOW_PUSH: i32 = 102;
+pub const BLOW_LIFT: i32 = 102;
+
+/// Hurt `seat`, pushing along (dx, dz). The heavier of two at once counts.
+pub fn blow(seat: usize, damage: i32, dx: i32, dz: i32, push: i32) {
+    let (dx, dz) = (dx >> 4, dz >> 4);
+    let far = psx_math::int32::isqrt_i32(dx * dx + dz * dz).max(1);
+    unsafe {
+        if damage > BLOW[seat & 1].0 {
+            BLOW[seat & 1] = (damage, dx * push / far, dz * push / far);
+        }
+    }
+}
+
+/// This seat's player hits the other from (x, z). False while the other is still
+/// invulnerable from the last hit, as with a mob.
+pub fn strike(damage: i32, x: i32, z: i32, sprinting: bool) -> bool {
+    let to = seat() ^ 1;
+    if crate::avatar::hurt(to) || crate::mode::creative() {
+        return false;
+    }
+    let at = position(to);
+    let push = if sprinting { 2 * BLOW_PUSH } else { BLOW_PUSH };
+    blow(to, damage, (at.0 - x) * 16, (at.2 - z) * 16, push);
+    true
+}
+
+/// An arrow of `from`'s in the other player: (x, y, z) and its velocity.
+pub fn arrow_hits(from: usize, at: (i32, i32, i32), v: (i32, i32), damage: i32) -> bool {
+    let to = from ^ 1;
+    let p = position(to);
+    let reach = crate::PLAYER_HALF_W + 8;
+    let hit = alive(to)
+        && (at.0 - p.0).abs() < reach
+        && (at.2 - p.2).abs() < reach
+        && at.1 > p.1
+        && at.1 < p.1 + crate::PLAYER_HEIGHT;
+    if hit {
+        blow(to, damage, v.0, v.1, BLOW_PUSH / 2);
+    }
+    hit
+}
+
+pub fn take_blow() -> (i32, i32, i32) {
+    unsafe { core::mem::take(&mut BLOW[SEAT]) }
 }
 
 /// The seat nearest to (x, z) among those alive.
