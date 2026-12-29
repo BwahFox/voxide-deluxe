@@ -3613,7 +3613,7 @@ pub fn main() {
             }
         };
         #[cfg(feature = "duo")]
-        let (mut frame_sim_n, mut dim_was) = (1u32, world::dimension());
+        let (mut frame_sim_n, mut dim_was, mut get_off) = (1u32, world::dimension(), false);
         loop {
             #[cfg(feature = "duo")]
             {
@@ -3623,6 +3623,8 @@ pub fn main() {
                     let p = &mut other.player;
                     (p.x, p.y, p.z, p.vy, p.fall_peak) = (player.x, player.y, player.z, 0, player.y);
                     other.portal_dwell = PORTAL_IMMUNE;
+                    // His seat's turn to get off what he rode there.
+                    get_off = true;
                     world::gather(world_to_block_x(p.x), world_to_block_z(p.z));
                 }
                 duo::note_position(duo::seat(), (player.x, player.y, player.z), menu != MENU_DEAD);
@@ -3649,6 +3651,9 @@ pub fn main() {
                     core::mem::swap(&mut mine_x, &mut other.mine_at.0);
                     core::mem::swap(&mut mine_y, &mut other.mine_at.1);
                     core::mem::swap(&mut mine_z, &mut other.mine_at.2);
+                    if core::mem::take(&mut get_off) {
+                        vehicle::leave();
+                    }
                 }
                 duo::half_view();
             }
@@ -4045,6 +4050,11 @@ pub fn main() {
                         // overworld, as Java's does, not at the overworld spawn's
                         // coordinates inside the other dimension.
                         let away = world::dimension() != world::DIM_OVERWORLD;
+                        // Two players share the one dimension in RAM: who dies
+                        // away from home wakes beside a partner still standing,
+                        // rather than taking him along.
+                        let beside = duo::ON && away && duo::alive(duo::seat() ^ 1);
+                        let away = away && !beside;
                         // Without the overworld's file there is nowhere to wake
                         // up: the death screen waits for the card.
                         if away
@@ -4074,6 +4084,11 @@ pub fn main() {
                         // respawn, so a piece the pack has no room for drops
                         // beside the new spawn rather than where you died.
                         player = spawn_player();
+                        if beside {
+                            (player.x, player.y, player.z) = duo::position(duo::seat() ^ 1);
+                            player.fall_peak = player.y;
+                            portal_dwell = PORTAL_IMMUNE; // he may stand in one
+                        }
                         unstuck_player(&mut player);
                         equip::take_all_off(&mut player);
                         unsafe {
@@ -8183,6 +8198,7 @@ fn load_game(
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 fn enter_dimension(dim: u8, bx: i32, bz: i32, fb: &mut screen::Screen, font: &FontAtlas) {
     settle_gpu();
+    let view = duo::whole();
     music::jukebox_stop();
     vehicle::leave(); // it stays behind in its own dimension
     loading::set_kind(match dim {
@@ -8195,6 +8211,7 @@ fn enter_dimension(dim: u8, bx: i32, bz: i32, fb: &mut screen::Screen, font: &Fo
         draw_loading(fb, font, done, total)
     });
     finish_loading(fb, font);
+    duo::put_back(view);
 }
 
 /// Sim ticks since the world opened: the one game clock (see units.rs).

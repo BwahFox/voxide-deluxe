@@ -108,6 +108,22 @@ pub fn full_view() {
     }
 }
 
+/// The whole screen for a loading bar in the middle of a pass; `put_back` with
+/// what this returns when it is done.
+pub fn whole() -> (i16, i16, i16, i16) {
+    let was = unsafe { VIEW };
+    if ON {
+        full_view();
+    }
+    was
+}
+
+pub fn put_back(view: (i16, i16, i16, i16)) {
+    if ON {
+        unsafe { VIEW = view };
+    }
+}
+
 #[inline(always)]
 pub fn width() -> i16 {
     unsafe { VIEW.2 }

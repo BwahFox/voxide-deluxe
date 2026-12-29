@@ -330,7 +330,7 @@ static mut ARROWS: [Arrow; ARROW_CAP] = [NO_ARROW; ARROW_CAP];
 static mut HAZARD_DMG: i32 = 0;
 /// The same for seat 1 (the duo build).
 static mut HAZARD_2: i32 = 0;
-// // arrow hits + blast damage to the player this frame
+// arrow hits + blast damage to the player this frame
 static mut SPAWN_TIMER: u16 = secs(2) as u16;
 static mut RNG: LcgRng = LcgRng::new(0x1234_5678);
 static mut XP_DROPS: u16 = 0; // experience from kills, drained by main
