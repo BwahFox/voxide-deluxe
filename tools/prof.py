@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """prof.py ELF TAG NAME: where the cycles of one bench take go, by function (uses the disc files bench.py left)."""
 import sys,os,subprocess,csv,bisect,time,collections
-L='/tmp/claude-1000/s/984485167918/scratchpad/'; FE=os.path.expanduser('~/.build/psoxide-emu/target/release/frontend')
+L=os.path.join(os.environ.get('VOXIDE_BENCH',os.path.expanduser('~/.cache/voxide-bench')),''); FE=os.path.expanduser('~/.build/psoxide-emu/target/release/frontend')
 elf,tag,n=sys.argv[1:4]; TOP=int(sys.argv[4]) if len(sys.argv)>4 else 22; d=f'{L}bn/{tag}/{n}'
 START='1100'
 logs=[('--pc-line-log','pc'),('--ram-load-stall-line-log','ram'),('--icache-stall-line-log','ic')]

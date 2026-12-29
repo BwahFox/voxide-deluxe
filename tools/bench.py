@@ -2,7 +2,7 @@
 """bench.py EXE TAG [NAME...]: render every frame of the bench takes, report cycles per frame."""
 import sys,os,subprocess,csv,shutil,glob,statistics as st,time
 from concurrent.futures import ThreadPoolExecutor
-L='/tmp/claude-1000/s/984485167918/scratchpad/'; ROOT=os.path.expanduser('~/.build/voxide-perf'); FE=os.path.expanduser('~/.build/psoxide-emu/target/release/frontend')
+L=os.path.join(os.environ.get('VOXIDE_BENCH',os.path.expanduser('~/.cache/voxide-bench')),''); ROOT=os.path.expanduser('~/.build/voxide-perf'); FE=os.path.expanduser('~/.build/psoxide-emu/target/release/frontend')
 VB=571236
 CAP={'DEMO2':1500,'DEMO7':4000,'DEMO8':1500}  # frames looked at
 if os.environ.get('NOCAP'): CAP={}

@@ -2,7 +2,7 @@
 """overdraw.py TAG NAME POLL...: how many of one frame's textured polygons end up hidden behind later ones."""
 import sys,os,subprocess
 from concurrent.futures import ThreadPoolExecutor
-L='/tmp/claude-1000/s/984485167918/scratchpad/'; FE=os.path.expanduser('~/.build/psoxide-emu/target/release/frontend')
+L=os.path.join(os.environ.get('VOXIDE_BENCH',os.path.expanduser('~/.cache/voxide-bench')),''); FE=os.path.expanduser('~/.build/psoxide-emu/target/release/frontend')
 t,n=sys.argv[1:3]; d=f'{L}bn/{t}/{n}'
 def s16(v): return v-65536 if v&32768 else v
 def pt(w): return ((w&0x7ff)-2048 if w&0x400 else w&0x7ff, ((w>>16)&0x7ff)-2048 if w>>16&0x400 else w>>16&0x7ff)

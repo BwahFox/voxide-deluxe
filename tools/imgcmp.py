@@ -2,7 +2,7 @@
 """imgcmp.py TAG_A TAG_B NAME...: the same demo frames from two bench builds, pixel by pixel."""
 import sys,os,subprocess
 from concurrent.futures import ThreadPoolExecutor
-L='/tmp/claude-1000/s/984485167918/scratchpad/'; FE=os.path.expanduser('~/.build/psoxide-emu/target/release/frontend')
+L=os.path.join(os.environ.get('VOXIDE_BENCH',os.path.expanduser('~/.cache/voxide-bench')),''); FE=os.path.expanduser('~/.build/psoxide-emu/target/release/frontend')
 A,B=sys.argv[1:3]; P=[int(x) for x in os.environ.get('POLLS','120,240,360,480,600,720,840,960').split(',')]
 def shot(j):
     t,n,p=j; d=f'{L}bn/{t}/{n}'; o=f'{d}/f{p}.ppm'
