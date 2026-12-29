@@ -197,8 +197,15 @@ pub fn fence_parts(mask: u8, out: &mut [Part; FENCE_PARTS]) -> usize {
     let mut i = 0;
     while i < 4 {
         if mask & SIDE[i].0 != 0 {
-            push(out, &mut n, part(SIDE[i].1, all(tex::T_WOOD_SIDE)));
-            push(out, &mut n, part(SIDE[i].2, all(tex::T_WOOD_SIDE)));
+            // A rail's ends touch its post and the next cell's rail or gate post,
+            // which cover them, so they are not drawn. The exception is a gate
+            // turned side-on to the fence, where the outer end is open.
+            let mut tiles = all(tex::T_WOOD_SIDE);
+            let end = if i < 2 { 0 } else { 4 };
+            tiles[end] = NO_TILE;
+            tiles[end + 1] = NO_TILE;
+            push(out, &mut n, part(SIDE[i].1, tiles));
+            push(out, &mut n, part(SIDE[i].2, tiles));
         }
         i += 1;
     }

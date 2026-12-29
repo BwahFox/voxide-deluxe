@@ -878,11 +878,11 @@ mod tests {
     use super::*;
     use crate::save::WorldSave;
     use crate::world::DIM_OVERWORLD;
-    use crate::{bstate, edits::Edits, STONE, AIR, WATER};
+    use crate::{bstate, store::EditStore, STONE, AIR, WATER};
 
     fn test_world() -> (World, WorldSave) {
         let mut w = World::new(0, DIM_OVERWORLD);
-        let edits = Edits::new();
+        let edits = EditStore::new();
         w.ensure_chunk(0, 0, &edits);
         // Build above the generated terrain so the test is deterministic.
         for z in 0..=8 {

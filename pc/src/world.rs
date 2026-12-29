@@ -3,7 +3,7 @@
 //! player edits are stored in the shared `edits::Edits` store (and replayed
 //! whenever a chunk is (re)generated).
 
-use crate::edits::Edits;
+use crate::store::EditStore;
 pub use crate::terrain::CH;
 use crate::terrain::{self, CHUNK_VOL, CW, CWU};
 use crate::{
@@ -56,7 +56,7 @@ impl World {
     }
 
     /// Generate one chunk if missing, then replay the edit store onto it.
-    pub fn ensure_chunk(&mut self, cx: i32, cz: i32, edits: &Edits) {
+    pub fn ensure_chunk(&mut self, cx: i32, cz: i32, edits: &EditStore) {
         let k = (self.dim, cx, cz);
         if self.chunks.contains_key(&k) {
             return;
@@ -89,7 +89,7 @@ impl World {
     }
 
     /// Ensure all chunks in a square ring around block column (bx, bz).
-    pub fn ensure_around(&mut self, bx: i32, bz: i32, edits: &Edits, radius: i32) {
+    pub fn ensure_around(&mut self, bx: i32, bz: i32, edits: &EditStore, radius: i32) {
         let pcx = floor_div(bx, CW);
         let pcz = floor_div(bz, CW);
         for dz in -radius..=radius {
@@ -101,7 +101,7 @@ impl World {
 
     /// Same as ensure_around but in the PS1 sync_init order (row by row) for
     /// matching decoration edge cases on a freshly generated ring.
-    pub fn ensure_ring_order(&mut self, bx: i32, bz: i32, edits: &Edits, radius: i32) {
+    pub fn ensure_ring_order(&mut self, bx: i32, bz: i32, edits: &EditStore, radius: i32) {
         let pcx = floor_div(bx, CW);
         let pcz = floor_div(bz, CW);
         for dz in -radius..=radius {

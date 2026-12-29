@@ -26,6 +26,11 @@ pub fn set_render_pacing(on: bool) {
     voxide_host::set_render_pacing(on);
 }
 
+/// The clock moves only when an agent steps it.
+pub fn agent_stepped() -> bool {
+    voxide_host::agent_stepped()
+}
+
 pub fn frame_rate_unlocked() -> bool {
     voxide_host::frame_rate_unlocked()
 }

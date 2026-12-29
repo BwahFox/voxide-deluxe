@@ -1,0 +1,843 @@
+diff --git a/game/src/vis.rs b/game/src/vis.rs
+index 1196c3e..8751415 100644
+--- a/game/src/vis.rs
++++ b/game/src/vis.rs
+@@ -1,132 +1,92 @@
+-//! Which 16-block-high sections of the loaded chunks can be seen from the
+-//! camera's, by following openings (cave culling). Pure data and no game state,
+-//! so the host tests walk it with rustc.
++//! Which 8x8x8 cells of the loaded chunks can be seen from the camera's, by
++//! following openings (cave culling). Pure data and no game state, so the host
++//! tests walk it with rustc.
+ //!
+-//! A face is only ever meshed next to a cell that can be seen through, so a
+-//! straight line from the eye to a visible face crosses see-through cells only.
+-//! `connect` notes, for one section, which of its six sides are joined through
+-//! such cells; `walk` follows those joints outward. A straight line never turns
++//! A face is only ever meshed next to a block that can be seen through, so a
++//! straight line from the eye to a visible face crosses see-through blocks only.
++//! `connect` notes, for one cell, which of its six sides are joined through
++//! such blocks; `walk` follows those joints outward. A straight line never turns
+ //! back on an axis, so each octant is walked on its own, away from the camera:
+-//! every section a line could reach is marked (nothing visible is ever dropped),
++//! every cell a line could reach is marked (nothing visible is ever dropped),
+ //! and a cave that would need a U-turn is not.
+ 
+-pub const SECTIONS: usize = 8;
+-/// Chunks each way from the camera's that `walk` covers.
+-pub const R: usize = 2;
++/// Cells up a chunk, and in all (four columns of them: `(z * 2 + x) * UP + y`).
++pub const UP: usize = 16;
++pub const CELLS: usize = 4 * UP;
++/// Cells each way from the camera's that `walk` covers: the far corners of the
++/// view are less than 7/5 of the draw distance away along any axis (8/5 in the
++/// PC port's widescreen).
++pub const R: usize = (crate::DRAW_BLOCKS as usize + 1)
++    * if cfg!(target_arch = "mips") { 7 } else { 8 }
++    / 5
++    / 8
++    + 1;
+ pub const W: usize = 2 * R + 1;
+ 
+ /// Sides as the mesher numbers directions: +x, -x, +y, -y, +z, -z.
+ /// `Conn[side]` is the set of sides joined to it.
+ pub type Conn = [u8; 6];
+ pub const OPEN: Conn = [0x3F; 6];
++const SHUT: Conn = [0; 6];
+ 
+-/// Columns `lx + lz * 16`: the section's 16 cells, bit 0 lowest.
+-static mut SEE: [u16; 256] = [0; 256];
+-static mut FILL: [u16; 256] = [0; 256];
+-static mut QUEUE: [u8; 256] = [0; 256];
+-
+-/// Every cell of `see` joined to `c` up and down the column.
++/// Every block of `see` joined to `c` up and down an eight-block column.
+ #[inline(always)]
+ fn column(see: u32, c: u32) -> u32 {
+-    if see == 0xFFFF {
+-        return see;
+-    }
+     let (mut g, mut p) = (c, see);
+     g |= p & (g << 1);
+     p &= p << 1;
+     g |= p & (g << 2);
+     p &= p << 2;
+     g |= p & (g << 4);
+-    p &= p << 4;
+-    g |= p & (g << 8);
+     p = see;
+     g |= p & (g >> 1);
+     p &= p >> 1;
+     g |= p & (g >> 2);
+     p &= p >> 2;
+-    g |= p & (g >> 4);
+-    p &= p >> 4;
+-    g | p & (g >> 8)
++    g | p & (g >> 4)
+ }
+ 
+-/// The joints of section `sec` of a chunk given its columns' see-through cells
+-/// (`lx + lz * 16`, bit = y).
+-///
+-/// # Safety
+-/// Uses module statics: one call at a time.
+-#[inline(never)]
+-#[optimize(size)]
+-pub unsafe fn connect(cols: *const [u32; 4], sec: usize) -> Conn {
+-    let see = core::ptr::addr_of_mut!(SEE) as *mut u16;
+-    let fill = core::ptr::addr_of_mut!(FILL) as *mut u16;
+-    let queue = core::ptr::addr_of_mut!(QUEUE) as *mut u8;
+-    let (mut all, mut any) = (0xFFFFu16, 0u16);
+-    let mut i = 0;
+-    while i < 256 {
+-        let v = ((*cols.add(i))[sec >> 1] >> ((sec & 1) * 16)) as u16;
+-        *see.add(i) = v;
+-        *fill.add(i) = 0;
+-        all &= v;
+-        any |= v;
+-        i += 1;
+-    }
+-    if all == 0xFFFF {
+-        return OPEN;
+-    }
+-    let mut out: Conn = [0; 6];
+-    if any == 0 {
+-        return out;
+-    }
++/// The joints of one cell from its 64 columns' see-through blocks
++/// (`x + z * 8`, bit = y).
++fn flood(see: &[u8; 64]) -> Conn {
++    let mut out = SHUT;
++    let mut fill = [0u8; 64];
++    let mut queue = [0u8; 64];
+     let mut seed = 0;
+-    while seed < 256 {
+-        let left = *see.add(seed) & !*fill.add(seed);
++    while seed < 64 {
++        let left = see[seed] & !fill[seed];
+         if left == 0 {
+             seed += 1;
+             continue;
+         }
+-        // One pocket: its lowest unfilled cell, then outward a column at a time.
++        // One pocket: its lowest unfilled block, then outward a column at a time.
+         let mut sides = 0u8;
+-        let first = column(*see.add(seed) as u32, (left & left.wrapping_neg()) as u32) as u16;
+-        *fill.add(seed) |= first;
+-        *queue = seed as u8;
+-        // A column waits in the ring at most once per gain, and gains are
+-        // whole runs of cells: 255 waiting at once cannot happen before the
+-        // front has moved on (at most eight runs fit a column, and a column is
+-        // queued again only for a new one).
+-        let (mut head, mut len) = (0usize, 1usize);
++        fill[seed] |= column(see[seed] as u32, (left & left.wrapping_neg()) as u32) as u8;
++        queue[0] = seed as u8;
++        let (mut at, mut len) = (0usize, 1usize);
+         while len != 0 {
+-            let c = *queue.add(head) as usize;
+-            head = (head + 1) & 255;
++            let c = queue[at] as usize;
++            at = (at + 1) & 63;
+             len -= 1;
+-            let f = *fill.add(c);
+-            let (x, z) = (c & 15, c >> 4);
+-            if f & 0x8000 != 0 {
+-                sides |= 1 << 2;
+-            }
+-            if f & 1 != 0 {
+-                sides |= 1 << 3;
+-            }
++            let f = fill[c];
++            sides |= (f >> 7) << 2 | (f & 1) << 3;
+             let mut d = 0;
+             while d < 4 {
+                 let (edge, side, n) = match d {
+-                    0 => (x == 15, 0, c + 1),
+-                    1 => (x == 0, 1, c.wrapping_sub(1)),
+-                    2 => (z == 15, 4, c + 16),
+-                    _ => (z == 0, 5, c.wrapping_sub(16)),
++                    0 => (c & 7 == 7, 0, c + 1),
++                    1 => (c & 7 == 0, 1, c.wrapping_sub(1)),
++                    2 => (c >> 3 == 7, 4, c + 8),
++                    _ => (c >> 3 == 0, 5, c.wrapping_sub(8)),
+                 };
+                 if edge {
+-                    sides |= 1 << side;
+-                } else {
+-                    let s = *see.add(n);
+-                    let old = *fill.add(n);
+-                    if f & s & !old != 0 {
+-                        *fill.add(n) = old | column(s as u32, (f & s) as u32) as u16;
+-                        if len == 256 {
+-                            return OPEN; // no room: claim nothing is hidden
+-                        }
+-                        *queue.add((head + len) & 255) = n as u8;
+-                        len += 1;
++                    sides |= ((f != 0) as u8) << side;
++                } else if f & see[n] & !fill[n] != 0 {
++                    fill[n] |= column(see[n] as u32, (f & see[n]) as u32) as u8;
++                    if len == 64 {
++                        return OPEN; // no room: claim nothing is hidden
+                     }
++                    queue[(at + len) & 63] = n as u8;
++                    len += 1;
+                 }
+                 d += 1;
+             }
+@@ -142,64 +102,111 @@ pub unsafe fn connect(cols: *const [u32; 4], sec: usize) -> Conn {
+     out
+ }
+ 
+-/// Mark in `out` (`(cz + R) * W + cx + R`, a bit per section) what the camera in
+-/// section `sec` of the middle chunk can see. `slot` names each chunk's row of
+-/// `conn`; 255 is a chunk without one, which hides nothing.
++/// The joints of the cells `(quarter, any height)` whose bit is set in `which`,
++/// given the chunk's columns (`lx + lz * 16`, bit = y).
++///
++/// # Safety
++/// `cols` holds 256 columns, `out` a chunk's CELLS.
+ #[inline(never)]
+ #[optimize(size)]
+-pub fn walk(sec: usize, slot: &[u8; W * W], conn: &[[Conn; SECTIONS]], out: &mut [u8; W * W]) {
++pub unsafe fn connect(cols: *const [u32; 4], quarter: usize, which: u32, out: *mut Conn) {
++    let first = (quarter & 1) * 8 + (quarter >> 1) * 128;
++    let col = |i: usize| cols.add(first + (i & 7) + (i >> 3) * 16);
++    // Four cells at a time: most are all rock or all air.
++    let mut word = 0;
++    while word < 4 {
++        let (mut all, mut any) = (!0u32, 0u32);
++        let mut i = 0;
++        while i < 64 {
++            let v = (*col(i))[word];
++            all &= v;
++            any |= v;
++            i += 1;
++        }
++        let mut b = 0;
++        while b < 4 {
++            let y = word * 4 + b;
++            let sh = b * 8;
++            if which >> y & 1 != 0 {
++                *out.add(quarter * UP + y) = if any >> sh & 255 == 0 {
++                    SHUT
++                } else if all >> sh & 255 == 255 {
++                    OPEN
++                } else {
++                    let mut see = [0u8; 64];
++                    i = 0;
++                    while i < 64 {
++                        see[i] = ((*col(i))[word] >> sh) as u8;
++                        i += 1;
++                    }
++                    flood(&see)
++                };
++            }
++            b += 1;
++        }
++        word += 1;
++    }
++}
++
++/// Mark in `out` (`(z + R) * W + x + R`, cells from the camera's; a bit per cell
++/// up) what the camera in cell `y0` of the middle column can see. `slot` is each
++/// column's chunk row of `conn` times four plus its quarter; 255 is a column
++/// without one, which hides nothing.
++#[inline(never)]
++#[optimize(size)]
++pub fn walk(y0: usize, slot: &[u8; W * W], conn: &[[Conn; CELLS]], out: &mut [u16; W * W]) {
+     *out = [0; W * W];
+     let mut oct = 0;
+     while oct < 8 {
+-        // The three ways out of a section in this octant, and the side of the
+-        // next one each comes in by.
++        // The three ways out of a cell in this octant; the next one is entered
++        // by the opposite side.
+         let (ox, oy, oz) = (oct & 1, 2 + (oct >> 1 & 1), 4 + (oct >> 2));
+         // Sides entered by, one bit each: x, y, z.
+-        let mut came = [[0u8; SECTIONS]; (R + 1) * (R + 1)];
+-        came[0][sec] = 8;
+-        let mut dz = 0;
+-        while dz <= R {
+-            let mut dx = 0;
+-            while dx <= R {
+-                let k = dz * (R + 1) + dx;
+-                let cx = if ox == 0 { R + dx } else { R - dx };
+-                let cz = if oz == 4 { R + dz } else { R - dz };
+-                let at = cz * W + cx;
+-                let mut y = sec as i32;
+-                while y >= 0 && y < SECTIONS as i32 {
+-                    let e = came[k][y as usize];
+-                    if e != 0 {
+-                        out[at] |= 1 << y;
+-                        let mut exits = 0x3F;
+-                        if e & 8 == 0 && slot[at] != 255 {
+-                            let c = &conn[slot[at] as usize][y as usize];
+-                            exits = 0;
+-                            if e & 1 != 0 {
+-                                exits |= c[ox ^ 1];
+-                            }
+-                            if e & 2 != 0 {
+-                                exits |= c[oy ^ 1];
+-                            }
+-                            if e & 4 != 0 {
+-                                exits |= c[oz ^ 1];
+-                            }
+-                        }
+-                        if exits >> ox & 1 != 0 && dx < R {
+-                            came[k + 1][y as usize] |= 1;
++        let mut came = [[0u8; R + 1]; (R + 1) * (R + 1)];
++        came[0][0] = 8;
++        let mut k = 0;
++        while k < (R + 1) * (R + 1) {
++            let (dx, dz) = (k % (R + 1), k / (R + 1));
++            let cx = if ox == 0 { R + dx } else { R - dx };
++            let cz = if oz == 4 { R + dz } else { R - dz };
++            let at = cz * W + cx;
++            let mut dy = 0;
++            while dy <= R {
++                let y = if oy == 2 { y0 + dy } else { y0.wrapping_sub(dy) };
++                if y >= UP {
++                    break;
++                }
++                let e = came[k][dy];
++                if e != 0 {
++                    out[at] |= 1 << y;
++                    let mut exits = 0x3F;
++                    let row = slot[at] as usize;
++                    if e & 8 == 0 && row != 255 {
++                        let c = &conn[row >> 2][(row & 3) * UP + y];
++                        exits = 0;
++                        if e & 1 != 0 {
++                            exits |= c[ox ^ 1];
+                         }
+-                        if exits >> oz & 1 != 0 && dz < R {
+-                            came[k + R + 1][y as usize] |= 4;
++                        if e & 2 != 0 {
++                            exits |= c[oy ^ 1];
+                         }
+-                        let ny = y + if oy == 2 { 1 } else { -1 };
+-                        if exits >> oy & 1 != 0 && ny >= 0 && ny < SECTIONS as i32 {
+-                            came[k][ny as usize] |= 2;
++                        if e & 4 != 0 {
++                            exits |= c[oz ^ 1];
+                         }
+                     }
+-                    y += if oy == 2 { 1 } else { -1 };
++                    if exits >> ox & 1 != 0 && dx < R {
++                        came[k + 1][dy] |= 1;
++                    }
++                    if exits >> oz & 1 != 0 && dz < R {
++                        came[k + R + 1][dy] |= 4;
++                    }
++                    if exits >> oy & 1 != 0 && dy < R {
++                        came[k][dy + 1] |= 2;
++                    }
+                 }
+-                dx += 1;
++                dy += 1;
+             }
+-            dz += 1;
++            k += 1;
+         }
+         oct += 1;
+     }
+diff --git a/game/src/world.rs b/game/src/world.rs
+index 64b3136..b69e681 100644
+--- a/game/src/world.rs
++++ b/game/src/world.rs
+@@ -1111,6 +1111,8 @@ static mut MESH_DECODE: usize = 0;
+ static mut MESH_DECODE_TOP: usize = 0;
+ static mut MESH_COMMIT_SLOT: u16 = NO_SLOT;
+ static mut MESH_COMMIT_I: usize = 0;
++/// Quarters of the committing chunk whose cells are joined up (connect_cells).
++static mut MESH_COMMIT_Q: usize = 0;
+ static mut MESH_LIGHT_SOURCES: [(usize, usize, usize); MAX_SOURCES] = [(0, 0, 0); MAX_SOURCES];
+ static mut MESH_NLIGHT: usize = 0;
+ static mut MESH_LIGHT_I: usize = 0;
+@@ -6331,53 +6333,60 @@ fn clamp_plane_starts(n: usize) {
+     }
+ }
+ 
+-/// Which sides of each 16-block-high section of a meshed chunk are joined
+-/// through see-through cells (vis.rs), taken from the same decode as the mesh.
+-static mut POOL_CONN: [[crate::vis::Conn; crate::vis::SECTIONS]; POOL] =
+-    [[crate::vis::OPEN; crate::vis::SECTIONS]; POOL];
+-/// The visible sections of the chunks around the camera, and what they were
+-/// worked out for: the camera's chunk and section, and each chunk's slot.
+-static mut VIS_MASK: [u8; crate::vis::W * crate::vis::W] = [0xFF; crate::vis::W * crate::vis::W];
+-static mut VIS_KEY: (i32, i32, i32, [u8; crate::vis::W * crate::vis::W]) =
+-    (0, 0, -1, [255; crate::vis::W * crate::vis::W]);
++/// Which sides of each 8x8x8 cell of a meshed chunk are joined through
++/// see-through blocks (vis.rs), taken from the same decode as the mesh.
++static mut POOL_CONN: [[crate::vis::Conn; crate::vis::CELLS]; POOL] =
++    [[crate::vis::OPEN; crate::vis::CELLS]; POOL];
++/// The visible cells of the columns around the camera, and what they were
++/// worked out for: the camera's cell, and each column's chunk slot and quarter.
++static mut VIS_MASK: [u16; crate::vis::W * crate::vis::W] = [0; crate::vis::W * crate::vis::W];
++static mut VIS_AT: (i32, i32, i32) = (0, 0, -1);
++static mut VIS_SLOT: [u8; crate::vis::W * crate::vis::W] = [255; crate::vis::W * crate::vis::W];
+ 
+-#[inline(never)]
+-#[optimize(size)]
+-fn connect_sections(p: usize) {
++/// Work out the joints of the cells in `which` (a bit per cell up) of a quarter
++/// of the chunk in MESH_SCRATCH, for pool slot `p`.
++fn connect_cells(p: usize, quarter: usize, which: u32) {
+     unsafe {
+-        let cols = core::ptr::addr_of!(COL_SEE) as *const [u32; 4];
+-        let mut i = 0;
+-        while i < crate::vis::SECTIONS {
+-            POOL_CONN[p][i] = crate::vis::connect(cols, i);
+-            i += 1;
+-        }
+-        VIS_KEY.2 = -1;
++        crate::vis::connect(
++            core::ptr::addr_of!(COL_SEE) as *const [u32; 4],
++            quarter,
++            which,
++            core::ptr::addr_of_mut!(POOL_CONN[p]) as *mut crate::vis::Conn,
++        );
++        VIS_AT.2 = -1;
+     }
+ }
+ 
+ /// Bring VIS_MASK up to date with the camera and the ring. Nearly free unless
+-/// the camera entered another section or a mesh was committed.
++/// the camera entered another cell or a mesh was committed.
+ #[inline(never)]
+ #[optimize(size)]
+ fn update_vis(cam: &Camera) {
+     use crate::vis::{R, W};
+-    let (cx, cz) = (floor_div(cam.x, CW * BLOCK), floor_div(cam.z, CW * BLOCK));
+-    let sec = (cam.y >> 10).clamp(0, crate::vis::SECTIONS as i32 - 1);
++    let at = (cam.x >> 9, cam.z >> 9, (cam.y >> 9).clamp(0, crate::vis::UP as i32 - 1));
+     let mut slots = [255u8; W * W];
+-    let mut s = 0;
+     unsafe {
++        let mut s = 0;
+         while s < NCHUNKS {
+             let c = &CHUNKS[s];
+-            let (x, z) = (c.cx - cx + R as i32, c.cz - cz + R as i32);
+-            if c.loaded && c.face_slot != NO_SLOT && x as u32 <= 2 * R as u32 && z as u32 <= 2 * R as u32 {
+-                slots[z as usize * W + x as usize] = c.face_slot as u8;
++            if c.loaded && c.face_slot != NO_SLOT {
++                let mut q = 0;
++                while q < 4 {
++                    let x = c.cx * 2 + (q & 1) - at.0 + R as i32;
++                    let z = c.cz * 2 + (q >> 1) - at.1 + R as i32;
++                    if (x as u32) < W as u32 && (z as u32) < W as u32 {
++                        slots[z as usize * W + x as usize] = (c.face_slot as u8) << 2 | q as u8;
++                    }
++                    q += 1;
++                }
+             }
+             s += 1;
+         }
+-        if VIS_KEY.0 != cx || VIS_KEY.1 != cz || VIS_KEY.2 != sec || VIS_KEY.3 != slots {
+-            VIS_KEY = (cx, cz, sec, slots);
++        if VIS_AT != at || VIS_SLOT != slots {
++            VIS_AT = at;
++            VIS_SLOT = slots;
+             crate::vis::walk(
+-                sec as usize,
++                at.2 as usize,
+                 &slots,
+                 &*core::ptr::addr_of!(POOL_CONN),
+                 &mut *core::ptr::addr_of_mut!(VIS_MASK),
+@@ -6386,16 +6395,74 @@ fn update_vis(cam: &Camera) {
+     }
+ }
+ 
+-/// The visible sections of chunk (cx, cz), a bit each; all of them for a chunk
+-/// too far from the camera to have been worked out.
+-fn vis_mask(cx: i32, cz: i32) -> u32 {
++/// The visible cells of chunk (cx, cz): a mask up each quarter (x + z * 2). A
++/// column past the walked ones is out of the camera's reach.
++fn vis_mask(cx: i32, cz: i32) -> [u16; 4] {
+     use crate::vis::{R, W};
+-    unsafe {
+-        let (x, z) = (cx - VIS_KEY.0 + R as i32, cz - VIS_KEY.1 + R as i32);
+-        if !CAVE_CULL || x as u32 > 2 * R as u32 || z as u32 > 2 * R as u32 {
+-            return 0xFF;
++    let mut m = [if CAVE_CULL { 0 } else { 0xFFFF }; 4];
++    let mut q = 0;
++    while CAVE_CULL && q < 4 {
++        unsafe {
++            let x = cx * 2 + (q & 1) as i32 - VIS_AT.0 + R as i32;
++            let z = cz * 2 + (q >> 1) as i32 - VIS_AT.1 + R as i32;
++            if (x as u32) < W as u32 && (z as u32) < W as u32 {
++                m[q] = VIS_MASK[z as usize * W + x as usize];
++            }
++        }
++        q += 1;
++    }
++    m
++}
++
++/// The visible part of the chunk as seen by its walls: for the x-planes 0..8 and
++/// 8..16, then the z-planes likewise, the lowest and highest visible block, the
++/// first and last along the other axis, and the two columns' masks.
++#[derive(Copy, Clone)]
++struct Half {
++    lo: i32,
++    hi: i32,
++    b0: i32,
++    b1: i32,
++    cols: [u32; 2],
++    holes: bool,
++}
++static mut HALVES: [Half; 4] = [Half {
++    lo: 0,
++    hi: 127,
++    b0: 0,
++    b1: 15,
++    cols: [0; 2],
++    holes: false,
++}; 4];
++
++#[inline(never)]
++#[optimize(size)]
++fn set_halves(m: &[u16; 4]) {
++    let mut h = 0;
++    while h < 4 {
++        // x-planes keep x and join z; z-planes the other way round.
++        let (i, step) = if h < 2 { (h, 2) } else { ((h - 2) * 2, 1) };
++        let cols = [m[i] as u32, m[i + step] as u32];
++        let any = cols[0] | cols[1];
++        let (mut lo, mut hi) = (0, 15);
++        while lo < 16 && any >> lo & 1 == 0 {
++            lo += 1;
++        }
++        while hi > 0 && any >> hi & 1 == 0 {
++            hi -= 1;
++        }
++        let full = if any == 0 { 0 } else { (2u32 << hi) - (1 << lo) };
++        unsafe {
++            HALVES[h] = Half {
++                lo: lo * 8,
++                hi: hi * 8 + 7,
++                b0: if cols[0] == 0 { 8 } else { 0 },
++                b1: if cols[1] == 0 { 7 } else { 15 },
++                cols,
++                holes: (cols[0] != 0 && cols[0] != full) || (cols[1] != 0 && cols[1] != full),
++            };
+         }
+-        VIS_MASK[z as usize * W + x as usize] as u32
++        h += 1;
+     }
+ }
+ 
+@@ -6451,7 +6518,7 @@ pub fn update_view_rects(cam: &Camera, rows: [[i32; 3]; 3]) {
+     }
+ }
+ 
+-/// Lever: draw only the sections the camera can see into (vis.rs).
++/// Lever: draw only the 8x8x8 cells the camera can see into (vis.rs).
+ /// VOXIDE_CAVE_CULL=0 draws them all, as 1.4 did.
+ const CAVE_CULL: bool = match option_env!("VOXIDE_CAVE_CULL") {
+     Some(v) => v.as_bytes()[0] != b'0',
+@@ -6479,6 +6546,22 @@ fn commit_mesh_inner(s: usize, n: usize, scan_plants: bool) {
+             clamp_plane_starts(got);
+         }
+         let n = got;
++        if CAVE_CULL {
++            if EDIT_MESH_S == s && EDIT_MESH_PHASE == 3 {
++                // One block changed: only its own cell can join differently.
++                if p != EDIT_MESH_POOL {
++                    POOL_CONN[p] = POOL_CONN[EDIT_MESH_POOL];
++                }
++                let q = EDIT_MESH_LX >> 3 | EDIT_MESH_LZ >> 3 << 1;
++                connect_cells(p, q, 1 << (EDIT_MESH_LY >> 3));
++            } else {
++                let mut q = 0;
++                while q < 4 {
++                    connect_cells(p, q, !0);
++                    q += 1;
++                }
++            }
++        }
+         let base = POOL_BASE[p] as usize;
+         let mut i = 0;
+         while i < n {
+@@ -6498,9 +6581,6 @@ fn commit_mesh_inner(s: usize, n: usize, scan_plants: bool) {
+             q += 1;
+         }
+         POOL_NFACE[p] = n as u16;
+-        if CAVE_CULL {
+-            connect_sections(p);
+-        }
+         #[cfg(not(target_arch = "mips"))]
+         if n as u32 > FACES_PEAK {
+             FACES_PEAK = n as u32;
+@@ -6570,6 +6650,7 @@ fn begin_stream_commit(s: usize) -> bool {
+         }
+         MESH_COMMIT_SLOT = slot;
+         MESH_COMMIT_I = 0;
++        MESH_COMMIT_Q = 0;
+         MESH_PREP = 3;
+     }
+     true
+@@ -6586,6 +6667,12 @@ fn stream_commit_tick(s: usize, n: usize) {
+             return;
+         }
+         let p = MESH_COMMIT_SLOT as usize;
++        if CAVE_CULL && MESH_COMMIT_Q < 4 {
++            // The slot is not on screen yet: a quarter of its cells a slice.
++            connect_cells(p, MESH_COMMIT_Q, !0);
++            MESH_COMMIT_Q += 1;
++            return;
++        }
+         let base = POOL_BASE[p] as usize;
+         let end = (MESH_COMMIT_I + STREAM_COMMIT_BATCH).min(n);
+         let mut i = MESH_COMMIT_I;
+@@ -6611,9 +6698,6 @@ fn stream_commit_tick(s: usize, n: usize) {
+             q += 1;
+         }
+         POOL_NFACE[p] = n as u16;
+-        if CAVE_CULL {
+-            connect_sections(p);
+-        }
+         #[cfg(not(target_arch = "mips"))]
+         if n as u32 > FACES_PEAK {
+             FACES_PEAK = n as u32;
+@@ -7675,15 +7759,16 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
+             // by nearer terrain (don't iterate/project a hill that's hidden behind
+             // another hill). Near chunks always draw -- the ray would be too short.
+             let occluded = OCCLUSION_CULL && chunk_lod(s) == 1 && chunk_occluded(cam, cx, cz);
+-            let secs = vis_mask(cx, cz);
+-            if visible && !occluded && secs != 0 {
++            let cells = vis_mask(cx, cz);
++            if visible && !occluded && cells != [0; 4] {
++                set_halves(&cells);
+                 // Keep the frame clock inside its 16-bit counter's range.
+                 crate::slack::mark();
+                 fc!(9, 1);
+                 let oxw = cx * CW * BLOCK;
+                 let ozw = cz * CW * BLOCK;
+                 let (work, survivors) = unsafe {
+-                    FaceStack::run(|| chunk_faces(cam, p, oxw, ozw, plain_lim, side_lim, secs))
++                    FaceStack::run(|| chunk_faces(cam, p, oxw, ozw, plain_lim, side_lim, &cells))
+                 };
+                 face_work += work;
+                 // The cull's stack frame is gone before the packet builder
+@@ -7729,7 +7814,7 @@ fn chunk_faces(
+     ozw: i32,
+     plain_lim: i32,
+     side_lim: i32,
+-    secs: u32,
++    cells: &[u16; 4],
+ ) -> (usize, usize) {
+     let mut face_work = 0usize;
+     // Survivors waiting for emit_faces (see SURV_CAP).
+@@ -7764,8 +7849,9 @@ fn chunk_faces(
+         floor_div(cam.y, BLOCK),
+         floor_div(cam.z - ozw, BLOCK),
+     );
+-    let sec_lo = secs.trailing_zeros() as i32 * 16;
+-    let sec_hi = (31 - secs.leading_zeros() as i32) * 16 + 15;
++    let halves = unsafe { &*core::ptr::addr_of!(HALVES) };
++    let sec_lo = halves[0].lo.min(halves[1].lo);
++    let sec_hi = halves[0].hi.max(halves[1].hi);
+     let mut dir = 0;
+     while dir < 6 {
+         // Sides and bottoms stop at `side_lim` (a tree's, or the far plane for a
+@@ -7858,8 +7944,7 @@ fn chunk_faces(
+         while plane <= hi as usize {
+             let start = end;
+             end = unsafe { *starts.add(off + plane + 1) } as usize;
+-            // A y-plane lies in one section: a hidden one goes whole.
+-            if start == end || (dir & 6 == 2 && secs >> (plane >> 4) & 1 == 0) {
++            if start == end {
+                 plane += 1;
+                 continue;
+             }
+@@ -7868,6 +7953,8 @@ fn chunk_faces(
+             // The view's rectangle on this plane, cut to the plane's own faces
+             // and the visible sections; every face tested below meets it.
+             let (mut a0, mut a1, mut b0, mut b1) = (0i32, 127i32, 0i32, 127i32);
++            let (mut cols, mut holes) = ([0u32; 2], false);
++            let axis_y = dir & 6 == 2;
+             if VIEW_RECTS {
+                 let k = plane as i32 + ((dir & 1) ^ 1) as i32 - cam_k + crate::viewrect::N;
+                 // SAFETY: `lo..=hi` was cut to VIEW_SPANS, inside the table.
+@@ -7876,12 +7963,37 @@ fn chunk_faces(
+                 a1 = v.a1 as i32 + cam_a;
+                 b0 = v.b0 as i32 + cam_b;
+                 b1 = v.b1 as i32 + cam_b;
+-                if dir < 2 {
+-                    a0 = a0.max(sec_lo);
+-                    a1 = a1.min(sec_hi);
+-                } else if dir >= 4 {
+-                    b0 = b0.max(sec_lo);
+-                    b1 = b1.min(sec_hi);
++                if axis_y {
++                    // The quarters visible at this height.
++                    let at = |q: usize| cells[q] >> (plane >> 3) & 1 != 0;
++                    let (nw, ne, sw, se) = (at(0), at(1), at(2), at(3));
++                    if !(nw | sw) {
++                        a0 = a0.max(8);
++                    }
++                    if !(ne | se) {
++                        a1 = a1.min(7);
++                    }
++                    if !(nw | ne) {
++                        b0 = b0.max(8);
++                    }
++                    if !(sw | se) {
++                        b1 = b1.min(7);
++                    }
++                } else {
++                    let h = unsafe { halves.get_unchecked((dir >> 2) * 2 + (plane >> 3)) };
++                    cols = h.cols;
++                    holes = h.holes;
++                    if dir < 2 {
++                        a0 = a0.max(h.lo);
++                        a1 = a1.min(h.hi);
++                        b0 = b0.max(h.b0);
++                        b1 = b1.min(h.b1);
++                    } else {
++                        a0 = a0.max(h.b0);
++                        a1 = a1.min(h.b1);
++                        b0 = b0.max(h.lo);
++                        b1 = b1.min(h.hi);
++                    }
+                 }
+                 if a0 > a1
+                     || b0 > b1
+@@ -7937,10 +8049,7 @@ fn chunk_faces(
+             // Light and AO come from the side-band word beside the
+             // face. Bit 31 of the packed word used to hold light,
+             // which capped it at ONE bit.
+-            // A side plane runs the chunk's whole height: its faces in hidden
+-            // sections go one by one, below.
+-            let tall = !VIEW_RECTS && dir & 6 != 2 && secs != 0xFF;
+-            if !FRUSTUM_CULL || (plane_vis == 2 && !tall) {
++            if !FRUSTUM_CULL || (plane_vis == 2 && !holes) {
+                 // The whole plane is inside the view: every face
+                 // survives, straight from the pool.
+                 let mut k = start;
+@@ -7972,10 +8081,23 @@ fn chunk_faces(
+                         continue;
+                     }
+                 }
+-                if tall {
++                if holes {
++                    // The visible cells of a wall may have hidden ones between
++                    // them: the face's own columns and heights decide.
+                     let y = f >> 4 & 127;
+-                    let top = y + if dir < 2 { f >> 25 & 15 } else { f >> 29 };
+-                    if (secs >> (y >> 4) | secs >> (top >> 4)) & 1 == 0 {
++                    let (z, top, last) = if dir < 2 {
++                        (f >> 11 & 15, y + (f >> 25 & 15), (f >> 11 & 15) + (f >> 29))
++                    } else {
++                        (f & 15, y + (f >> 29), (f & 15) + (f >> 25 & 15))
++                    };
++                    let mut m = 0;
++                    if z < 8 {
++                        m = cols[0];
++                    }
++                    if last >= 8 {
++                        m |= cols[1];
++                    }
++                    if m >> (y >> 3) & ((2 << ((top >> 3) - (y >> 3))) - 1) == 0 {
+                         k += 1;
+                         continue;
+                     }
+@@ -8100,7 +8222,7 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, m
+             if npl != 0 {
+                 let cx = unsafe { CHUNKS[s].cx };
+                 let cz = unsafe { CHUNKS[s].cz };
+-                let secs = vis_mask(cx, cz);
++                let cells = vis_mask(cx, cz);
+                 if !crate::regions::chunk_shown(cx, cz) {
+                     s += 1;
+                     continue;
+@@ -8127,7 +8249,7 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, _sprite_far: i32, m
+                         let b = ((e >> 15) & 255) as u8;
+                         let (wx, wz) = (ox + lx * BLOCK, oz + lz * BLOCK);
+                         k += 1;
+-                        if secs >> (ly >> 4) & 1 == 0 {
++                        if cells[(lx >> 3 | lz >> 3 << 1) as usize] >> (ly >> 3) & 1 == 0 {
+                             continue;
+                         }
+                         // A cross sprite farther than `sprite_far` on either axis is
+diff --git a/tools/host-tests/tests/vis.rs b/tools/host-tests/tests/vis.rs
+index 0703896..598fa92 100644
+--- a/tools/host-tests/tests/vis.rs
++++ b/tools/host-tests/tests/vis.rs
+@@ -1,10 +1,13 @@
+ //! vis.rs never hides a cell the camera has a straight view of.
+ 
+ #![feature(optimize_attribute)]
++pub const DRAW_BLOCKS: i32 = 16;
+ #[path = "../../../game/src/vis.rs"]
+ mod vis;
+ use vis::*;
+ 
++const SHUT_ALL: Conn = [0; 6];
++
+ struct Rng(u32);
+ impl Rng {
+     fn next(&mut self, n: u32) -> u32 {
+@@ -51,7 +54,7 @@ fn a_straight_view_is_never_hidden_and_most_of_a_cave_world_is() {
+                 p[a] += r.next(9) as i32 - 4;
+             }
+         }
+-        let mut conn = vec![[OPEN; SECTIONS]; 25];
++        let mut conn = vec![[SHUT_ALL; CELLS]; 25];
+         for c in 0..25 {
+             let mut cols = [[0u32; 4]; 256];
+             for i in 0..256 {
+@@ -62,11 +65,10 @@ fn a_straight_view_is_never_hidden_and_most_of_a_cave_world_is() {
+                     }
+                 }
+             }
+-            for s in 0..SECTIONS {
+-                conn[c][s] = unsafe { connect(cols.as_ptr(), s) };
++            for q in 0..4 {
++                unsafe { connect(cols.as_ptr(), q, !0, conn[c].as_mut_ptr()) };
+             }
+         }
+-        let slot = core::array::from_fn(|i| i as u8);
+         for _ in 0..40 {
+             // An eye in the middle chunk, in the open.
+             let eye = loop {
+@@ -75,10 +77,20 @@ fn a_straight_view_is_never_hidden_and_most_of_a_cave_world_is() {
+                     break e;
+                 }
+             };
+-            let mut out = [0u8; W * W];
+-            walk(eye[1] as usize / 16, &slot, &conn, &mut out);
++            let cell = eye.map(|v| v / 8);
++            let slot = core::array::from_fn(|i| {
++                let x = cell[0] + (i % W) as i32 - R as i32;
++                let z = cell[2] + (i / W) as i32 - R as i32;
++                if (0..10).contains(&x) && (0..10).contains(&z) {
++                    (((z / 2 * 5 + x / 2) * 4) + (z % 2) * 2 + x % 2) as u8
++                } else {
++                    255
++                }
++            });
++            let mut out = [0u16; W * W];
++            walk(cell[1] as usize, &slot, &conn, &mut out);
+             hidden += out.iter().map(|m| m.count_zeros()).sum::<u32>();
+-            total += 200;
++            total += (W * W * 16) as u32;
+             for _ in 0..400 {
+                 let d = [0; 3].map(|_: i32| r.next(2001) as f64 / 1000.0 - 1.0);
+                 let mut p = [0, 1, 2].map(|i| eye[i] as f64 + 0.5);
+@@ -104,8 +116,12 @@ fn a_straight_view_is_never_hidden_and_most_of_a_cave_world_is() {
+                     }
+                     p[a] = q[a] as f64 + if d[a] > 0.0 { 0.0 } else { 0.999_999_9 };
+                     let Some(open) = w.at(q[0], q[1], q[2]) else { break };
+-                    let m = out[(q[2] as usize / 16) * W + q[0] as usize / 16];
+-                    assert!(m >> (q[1] / 16) & 1 != 0, "seed {seed}: eye {eye:?} sees {q:?}, hidden");
++                    let rel = [0, 1, 2].map(|i| q[i] / 8 - cell[i] + R as i32);
++                    if rel.iter().any(|v| *v < 0 || *v >= W as i32) {
++                        break;
++                    }
++                    let m = out[rel[2] as usize * W + rel[0] as usize];
++                    assert!(m >> (q[1] / 8) & 1 != 0, "seed {seed}: eye {eye:?} sees {q:?}, hidden");
+                     if !open {
+                         break;
+                     }

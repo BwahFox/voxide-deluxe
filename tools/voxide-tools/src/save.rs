@@ -24,7 +24,7 @@ const REGION_HDR: usize = 12;
 /// The newest VOXS the tools parse. v29 and v30 are the same layout as v28
 /// (version fences, not new payloads), so one constant covers them; such a file is
 /// re-encoded in place by `save-vacuum` and keeps its version.
-const MAX_VERSION: u16 = 30;
+const MAX_VERSION: u16 = 31;
 const BLOCK_KINDS: usize = 128;
 pub(crate) const TAMED_CAP: usize = 4;
 const MAX_CHESTS: usize = 24;
@@ -484,7 +484,38 @@ fn add_box_cells(
     Ok(())
 }
 
+/// The compressed pages of v31 (game/src/pages.rs), read by the game's own code.
+fn parse_pages(src: &[u8], len: usize) -> Result<(ParsedEdits, usize), String> {
+    let mut store = Box::new(crate::edits::pages::Store::new());
+    store
+        .read(&src[..len])
+        .ok_or_else(|| "damaged edit pages".to_string())?;
+    let mut parsed = ParsedEdits::default();
+    let mut bad = None;
+    store.for_each(|dim, x, y, z, blk| {
+        if let Err(e) = add_cell(&mut parsed, dim, x, y, z, blk, false) {
+            bad = Some(e);
+        }
+    });
+    if let Some(e) = bad {
+        return Err(e);
+    }
+    parsed.stats.records = store.len();
+    parsed.stats.headers = store.pages();
+    let homes: BTreeSet<(u8, i32, i32)> =
+        parsed.cells.keys().map(|&(d, x, _, z)| (d, x >> 4, z >> 4)).collect();
+    parsed.stats.home_chunks = homes.len();
+    store.for_protected(|dim, cx, cz| {
+        parsed.protected.insert((dim, cx, cz));
+    });
+    parsed.stats.protected = parsed.protected.len();
+    Ok((parsed, len))
+}
+
 fn parse_packed(src: &[u8]) -> Result<(ParsedEdits, usize), String> {
+    if let Some(len) = crate::edits::pages::Store::check(src) {
+        return parse_pages(src, len);
+    }
     // 0xFFFF is the unreleased v27 marker, 0xFFFE the v28 one: v28 adds the y
     // high bits for the 128-tall chunk and an eighth byte to the extended
     // world box. The game reader no longer accepts v27, so only the other
@@ -1691,6 +1722,24 @@ fn vacuum_file(
     } else {
         Ok(None)
     }
+}
+
+/// The card with a world's edits replaced by a format 31 section.
+pub fn with_pages(image: &[u8], name: &str, section: &[u8], records: usize) -> Result<Vec<u8>, String> {
+    let mut dev = RamCard::from_image(image).map_err(mc_err)?;
+    let payload = read_file(&mut dev, name)?;
+    let version = get_u16(&payload, 4).ok_or("short version")?;
+    if !(28..=31).contains(&version) {
+        return Err(format!("{name} is v{version}; load and save it in the game first"));
+    }
+    let l = layout(version)?;
+    let at = edits_offset(&payload, &l).ok_or("malformed chest/furnace section")?;
+    let (_, len) = parse_packed(&payload[at..])?;
+    let count = records.min(u16::MAX as usize);
+    let mut out = replace_main_edits(&payload, &l, at, len, section, count)?;
+    put_u16(&mut out, 4, 31);
+    write_file(&mut dev, name, &out)?;
+    Ok(dev.image().to_vec())
 }
 
 /// Vacuum every (or one named) world's edit section in a raw card image,

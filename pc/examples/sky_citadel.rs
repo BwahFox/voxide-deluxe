@@ -341,7 +341,7 @@ fn main() {
     g.chest(OX, base, OZ + 2, &[(OBSIDIAN, 8), (DIAMOND_ORE, 7), (BREAD, 12), (ARROW, 32)]);
 
     // Remove generated trees/plants above the terraces where nothing built.
-    let empty = Edits::new();
+    let empty = voxide_pc::store::EditStore::new();
     let mut world = World::new(SEED, 0);
     let (cx0, cx1) = (
         floor_div(MX0.min(SX0).min(AX0), 16) - 1,
@@ -412,7 +412,7 @@ fn main() {
     ws.day = day as u32;
     ws.respawn_bx = sx;
     ws.respawn_bz = sz;
-    ws.edits = Box::new(settled);
+    ws.edits = settled.into();
     for (slot, text) in &g.signs {
         ws.signs.set(*slot, text);
     }

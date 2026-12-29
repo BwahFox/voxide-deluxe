@@ -182,7 +182,10 @@ pub(crate) fn frame(player: &Player, day: u32, dwell: u16) {
     if tick >= unsafe { NEXT_ANCHOR } {
         let at = unsafe { NEXT_ANCHOR };
         unsafe { NEXT_ANCHOR = at + STEP };
-        record_line(player, day, dwell, at);
+        // The bench times frames; hashing the world takes 5 to 14M cycles.
+        if !cfg!(feature = "perf-bench") {
+            record_line(player, day, dwell, at);
+        }
     }
 }
 
@@ -353,7 +356,7 @@ fn world_hash(player: &Player, day: u32, dwell: u16) -> u32 {
         let mut z = cz - 1;
         while z <= cz + 1 {
             unsafe {
-                (*core::ptr::addr_of!(EDITS)).for_chunk(dim, x, z, |lx, ly, lz, b| {
+                (*core::ptr::addr_of_mut!(EDITS)).for_chunk(dim, x, z, |lx, ly, lz, b| {
                     edit_h = edit_h
                         .i(x * 16 + lx as i32)
                         .i(ly as i32)
@@ -521,7 +524,55 @@ fn record_line(player: &Player, day: u32, dwell: u16, tick: u32) {
     put_hex(&mut buf, &mut at, w);
     put_bytes(&mut buf, &mut at, b" ");
     put_hex(&mut buf, &mut at, m);
+    if AUDIT_BLOCKS {
+        let (blocks, edits, cells) = truth(player);
+        for v in [blocks, edits, cells] {
+            put_bytes(&mut buf, &mut at, b" ");
+            put_hex(&mut buf, &mut at, v);
+        }
+    }
     emit(&buf, at);
+}
+
+/// VOXIDE_AUDIT_BLOCKS=1 adds three columns that no change of the edit store's
+/// layout can move: the blocks standing in the 3x3 chunks around the player,
+/// the edited cells there in any order, and how many of those there are. For
+/// telling a changed block from a changed order; the committed tapes are
+/// without them.
+const AUDIT_BLOCKS: bool = option_env!("VOXIDE_AUDIT_BLOCKS").is_some();
+
+fn cell_hash(x: i32, y: i32, z: i32, b: u8) -> u32 {
+    H::new().i(x).i(y).i(z).w(b as u32).0
+}
+
+#[inline(never)]
+fn truth(player: &Player) -> (u32, u32, u32) {
+    let dim = world::dimension();
+    let cx = world_to_block_x(player.x) >> 4;
+    let cz = world_to_block_z(player.z) >> 4;
+    let (mut blocks, mut edits, mut cells) = (0u32, 0u32, 0u32);
+    for x in (cx - 1) * 16..(cx + 2) * 16 {
+        for z in (cz - 1) * 16..(cz + 2) * 16 {
+            for y in 0..world::CH {
+                let b = get_block_i32(x, y, z);
+                if b != 0 {
+                    blocks = blocks.wrapping_add(cell_hash(x, y, z, b));
+                }
+            }
+        }
+    }
+    for x in cx - 1..=cx + 1 {
+        for z in cz - 1..=cz + 1 {
+            unsafe {
+                (*core::ptr::addr_of_mut!(EDITS)).for_chunk(dim, x, z, |lx, ly, lz, b| {
+                    let (x, z) = (x * 16 + lx as i32, z * 16 + lz as i32);
+                    edits = edits.wrapping_add(cell_hash(x, ly as i32, z, b));
+                    cells += 1;
+                });
+            }
+        }
+    }
+    (blocks, edits, cells)
 }
 
 fn end_line(player: &Player, day: u32, dwell: u16) {

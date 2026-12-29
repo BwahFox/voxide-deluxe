@@ -1,10 +1,10 @@
 //! Memory-card world save, byte-for-byte compatible with game/src/save.rs.
 //!
-//! Payload: `VOXS` + u16 version 30, then the player, 36 slot stacks + armor
-//! + off-hand, containers, packed world-box/line/ribbon edits, signs and the
-//! optional vehicle tail. v29 and v30 are the same layout as v28 (each exists so
-//! an older build refuses the card instead of misreading its cells),
-//! so the reader takes v29, v28, v26 and v25 -- v25 stays one release longer than
+//! Payload: `VOXS` + u16 version 31, then the player, 36 slot stacks + armor
+//! + off-hand, containers, the edits, signs and the optional vehicle tail. v31
+//! keeps the edits in compressed pages, read and written by the game's own
+//! code; v28 to v30 share an older layout of packed world-box/line/ribbon
+//! records. The reader takes v30, v29, v28, v26 and v25 -- v25 stays one release longer than
 //! the rolling window because the committed demo snapshots are still v25. v27
 //! was never released and rewrote the packed edit section, so it is refused
 //! rather than half-read; older saves go through docs/SAVE-CONVERSION.md.
@@ -12,19 +12,20 @@
 use crate::card::CardFile;
 use crate::inventory::{self, CHEST_SLOTS_BYTES, PLAYER_SLOTS_BYTES};
 use crate::signs::Signs;
-use crate::{bstate, edits::Edits, mode, AIR, BLOCK_KINDS, MAX_CHESTS, MAX_FURNACES, TAMED_CAP};
+use crate::store::EditStore;
+use crate::{bstate, edits::pages::Store, edits::Edits, mode, AIR, BLOCK_KINDS, MAX_CHESTS, MAX_FURNACES, TAMED_CAP};
 
 pub const MAGIC: [u8; 4] = *b"VOXS";
-pub const VERSION: u16 = 30;
+pub const VERSION: u16 = 31;
 pub const NAME_BYTES: usize = 8;
 pub const MAX_WORLD_SLOTS: usize = 99;
 pub const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
 pub const SETTINGS_TITLE: &str = "VoXide Settings";
 
-/// Can this build read a payload written as `ver`? v30 plus the released
-/// formats in the window (v29, v28, v26, v25), matching game/src/save.rs.
+/// Can this build read a payload written as `ver`? v31 plus the released
+/// formats in the window (v30, v29, v28, v26, v25), matching game/src/save.rs.
 pub const fn readable(ver: u16) -> bool {
-    matches!(ver, 25 | 26 | 28 | 29 | VERSION)
+    matches!(ver, 25 | 26 | 28 | 29 | 30 | VERSION)
 }
 
 pub fn world_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
@@ -437,10 +438,8 @@ pub struct WorldSave {
     pub flags: u8,
     pub chests: Vec<Chest>,
     pub furnaces: Vec<Furnace>,
-    /// The 20,000-record store is ~190 KiB, so it lives on the heap: the
-    /// tooling moves whole `WorldSave`s around and a stack copy per temporary
-    /// is the difference between a working test thread and a blown stack.
-    pub edits: Box<Edits>,
+    /// On the heap: the tooling moves whole `WorldSave`s around.
+    pub edits: EditStore,
     pub signs: Signs,
     pub vehicles: Vec<crate::vehicle::Vehicle>,
 }
@@ -469,7 +468,7 @@ impl WorldSave {
             flags: 0,
             chests: Vec::new(),
             furnaces: Vec::new(),
-            edits: Box::new(Edits::new()),
+            edits: EditStore::new(),
             signs: Signs::new(),
             vehicles: Vec::new(),
         }
@@ -515,7 +514,7 @@ const MAX_PAYLOAD: usize = CUR.hdr
         LEGACY_CHEST_BYTES
     }
     + MAX_FURNACES * furn_rec(CUR)
-    + crate::edits::CARD_MAX
+    + crate::edits::pages::LIMIT
     + SIGN_SAVE_MAX;
 
 #[derive(Copy, Clone)]
@@ -613,6 +612,11 @@ const fn chest_len_packed(pos: usize, bits: &[u8], held: usize) -> usize {
     pos + bits.len() + held * 2
 }
 
+/// The length of a save's edits: pages, or the records older saves have.
+fn edits_len(src: &[u8]) -> Option<usize> {
+    Store::check(src).or_else(|| Edits::validate_packed(src))
+}
+
 fn check_signs(src: &[u8]) -> Option<usize> {
     Signs::validate(src)
 }
@@ -662,7 +666,7 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
     }
     at += furnaces * flen;
     let edit_len = if l.packed {
-        match Edits::validate_packed(buf.get(at..).unwrap_or(&[])) {
+        match edits_len(buf.get(at..).unwrap_or(&[])) {
             Some(n) => n,
             None => return false,
         }
@@ -685,7 +689,7 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
     true
 }
 
-/// Encode a save payload in the current format (version 30), max capacity
+/// Encode a save payload in the current format (version 31), max capacity
 /// `MAX_PAYLOAD` (the same budget as game/src/save.rs).
 pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     let p = &ws.player;
@@ -794,9 +798,12 @@ pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     }
     buf[CUR.counts] = chests as u8;
     buf[CUR.counts + 1] = furnaces as u8;
-    put_u16(&mut buf, CUR.counts + 2, ws.edits.len() as u16);
+    put_u16(&mut buf, CUR.counts + 2, ws.edits.len().min(u16::MAX as usize) as u16);
     if ws.regions < 2 {
-        off += ws.edits.write_packed(&mut buf[off..]);
+        // Nothing at all if a card could not hold them: `save_world` asks first.
+        let section = ws.edits.section().unwrap_or_default();
+        buf[off..off + section.len()].copy_from_slice(&section);
+        off += section.len();
     } else {
         put_u16(&mut buf, off, 0);
         off += 2;
@@ -1036,16 +1043,7 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
     };
     if l.grouped {
         let src = &buf[off..];
-        let n = if l.packed {
-            if ver >= 22 {
-                ws.edits.read_packed_direct(src, fix)
-            } else {
-                ws.edits.read_packed(src, fix)
-            }
-        } else {
-            ws.edits.read_card(src, fix)
-        }
-        .unwrap_or(0);
+        let n = ws.edits.read(src, fix)?;
         if l.signs {
             let mut s = Signs::new();
             let sign_len = Signs::validate(&src[n..]).unwrap_or(0);
@@ -1067,7 +1065,6 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
             );
         }
     }
-    ws.edits.compact_blocks();
     Some(ws)
 }
 
@@ -1238,10 +1235,9 @@ pub fn save_world(
             }
         }
     };
-    ws.edits.compact_blocks();
-    // A store the packed card layout cannot represent is refused before
+    // Edits a card cannot hold is refused before
     // touching the card, exactly as the console does.
-    if !ws.edits.card_representable() {
+    if ws.edits.section().is_none() {
         return Outcome::TooManyEdits;
     }
     let payload = serialize(ws);
@@ -1576,7 +1572,7 @@ pub fn prune_payload_in_place(
     if edit_off > len {
         return None;
     }
-    let edit_len = Edits::validate_packed(&buf[edit_off..])?;
+    let edit_len = edits_len(&buf[edit_off..])?;
     let sign_off = edit_off + edit_len;
     let sign_len = Signs::validate(buf.get(sign_off..)?)?;
     if sign_off + sign_len > len {
@@ -1584,7 +1580,12 @@ pub fn prune_payload_in_place(
     }
     let tail_off = sign_off + sign_len;
     let tail_len = (len - tail_off).min(1 + 1 + crate::vehicle::MAX_VEH * crate::vehicle::REC_BYTES);
-    let pr = Edits::prune_packed_in_place(&mut buf[edit_off..edit_off + edit_len], keep)?;
+    let section = &mut buf[edit_off..edit_off + edit_len];
+    let pr = if ver >= 31 {
+        Store::prune(section, keep)?
+    } else {
+        Edits::prune_packed_in_place(section, keep)?
+    };
     let new_sign_off = edit_off + pr.len;
     if new_sign_off != sign_off && sign_len != 0 {
         buf.copy_within(sign_off..sign_off + sign_len, new_sign_off);
@@ -1593,7 +1594,7 @@ pub fn prune_payload_in_place(
     if tail_len > 0 && new_tail != tail_off {
         buf.copy_within(tail_off..tail_off + tail_len, new_tail);
     }
-    put_u16(buf, l.counts + 2, pr.records as u16);
+    put_u16(buf, l.counts + 2, pr.records.min(u16::MAX as usize) as u16);
     Some(new_tail + tail_len)
 }
 
@@ -1898,11 +1899,15 @@ mod tests {
             let name = format!("BESLES-00000FULL{i:02}");
             card.write(&name, "Other game", &filler).unwrap();
         }
-        for y in 30..46 {
+        for y in 20..60 {
             for z in 0..16 {
                 for x in 0..16 {
-                    let b = ((x + 16 * y + 32 * z) & 0xff) as u8;
+                    // Nothing to find a pattern in: the edits are compressed.
+                    let mix = (x + 16 * z + 256 * y) as u32;
+                    let mix = (mix ^ mix >> 5).wrapping_mul(0x9E37_79B1);
+                    let b = [crate::STONE, crate::PLANK, crate::DIRT, crate::WOOD][(mix >> 30) as usize];
                     let _ = ws.edits.record(0, x, y, z, b);
+                    let _ = ws.edits.record(0, x + 16, y, z, b ^ (mix >> 29 & 1) as u8);
                 }
             }
         }
@@ -1961,12 +1966,11 @@ mod tests {
     }
 
     /// A v25/v26 payload built from the current serializer: the layout is the
-    /// same, but the packed edit section starts with the legacy two-byte
-    /// home-chunk count instead of the v28 marker. Empty edits and signs keep
+    /// same, but the edit section is a legacy two-byte home-chunk count. Empty edits and signs keep
     /// the fixture a valid old save.
     fn legacy_packed_fixture(ver: u16) -> Vec<u8> {
         let mut ws = sample();
-        ws.edits = Box::new(Edits::new());
+        ws.edits = EditStore::new();
         ws.signs = Signs::new();
         ws.vehicles.clear();
         let mut b = serialize(&ws);
@@ -1975,38 +1979,55 @@ mod tests {
         let mut at = l.hdr;
         at += b[l.counts] as usize * (l.pos + CHEST_SLOTS_BYTES);
         at += b[l.counts + 1] as usize * furn_rec(l);
-        assert_eq!(&b[at..at + 2], &[0xFE, 0xFF], "v{ver}: V28_MARK");
-        b.drain(at..at + 2); // drop the marker, keeping the zero chunk count
+        // No pages in place of no home chunks: the same two zero bytes.
+        let n = edits_len(&b[at..]).unwrap();
+        b.splice(at..at + n, [0, 0]);
         put_u16(&mut b, 4, ver);
         b
     }
 
-    /// v28 is the same layout as v30 (v29 and v30 are version fences, not new
-    /// payloads), so an older card reads as-is and the next save writes v30.
+    /// `ws` as builds before the compressed pages wrote it.
+    fn records_payload(ws: &WorldSave, ver: u16) -> Vec<u8> {
+        let mut flat = Box::new(Edits::new());
+        ws.edits.for_each(|dim, x, y, z, b| assert!(flat.record(dim, x, y, z, b)));
+        let mut old = vec![0; crate::edits::CARD_MAX];
+        let n = flat.write_packed(&mut old);
+        let mut b = serialize(ws);
+        let mut at = CUR.hdr;
+        at += b[CUR.counts] as usize * (CUR.pos + CHEST_SLOTS_BYTES);
+        at += b[CUR.counts + 1] as usize * furn_rec(CUR);
+        let len = edits_len(&b[at..]).unwrap();
+        b.splice(at..at + len, old[..n].iter().copied());
+        put_u16(&mut b, 4, ver);
+        b
+    }
+
+    /// v28 to v30 have the same layout: such a card reads whole, and the next
+    /// save writes this build's.
     #[test]
-    fn reads_a_v28_card_and_writes_v30() {
-        let mut b = serialize(&sample());
-        put_u16(&mut b, 4, 28);
+    fn reads_a_v28_card_and_writes_v31() {
+        let b = records_payload(&sample(), 28);
         assert_eq!(readable_seq(&b), Some(42), "v28 is inside the window");
         assert!(payload_valid(&b));
-        let d = deserialize(&b).expect("a v28 card decodes");
+        let mut d = deserialize(&b).expect("a v28 card decodes");
+        d.save_seq -= 1; // each save counts one on
         let out = serialize(&d);
-        assert_eq!(out.len(), b.len(), "v30 is byte-identical apart from the word");
-        assert_eq!(get_u16(&out, 4), 30);
+        assert_eq!(out, serialize(&sample()), "nothing is lost on the way");
+        assert_eq!(get_u16(&out, 4), 31);
     }
 
     #[test]
     fn refuses_v27_and_versions_outside_the_window() {
         let b = serialize(&sample());
-        assert_eq!(get_u16(&b, 4), 30, "this build writes v30");
-        for ver in [24u16, 27, 31] {
+        assert_eq!(get_u16(&b, 4), 31, "this build writes v31");
+        for ver in [24u16, 27, 32] {
             let mut bad = b.clone();
             put_u16(&mut bad, 4, ver);
             assert!(readable_seq(&bad).is_none(), "v{ver} must be refused");
             assert!(deserialize(&bad).is_none(), "v{ver} must be refused");
             assert!(!payload_valid(&bad), "v{ver} must be refused");
         }
-        for ver in [25u16, 26, 28, 29, 30] {
+        for ver in [25u16, 26, 28, 29, 30, 31] {
             let mut ok = b.clone();
             put_u16(&mut ok, 4, ver);
             assert!(readable_seq(&ok).is_some(), "v{ver} must be read");
@@ -2047,7 +2068,7 @@ mod tests {
         let path = dir.join("card.mcd");
         let mut card = CardFile::open(&path).unwrap();
         let mut ws = sample();
-        ws.edits = Box::new(Edits::new());
+        ws.edits = EditStore::new();
         // 15-16 single-cell edits in each of the 1,280 card chunks: the whole
         // 20,000-record store, with cells above y=63 so the v28 high-y form is
         // what the test writes.
@@ -2061,18 +2082,13 @@ mod tests {
             assert!(ws.edits.record(0, x, y, z, crate::STONE));
         }
         assert_eq!(ws.edits.len(), 20_000);
-        assert!(ws.edits.card_representable());
+        assert!(ws.edits.section().is_some());
         let payload = serialize(&ws);
         assert!(payload.len() <= MAX_PAYLOAD);
         // The same budget the console budgets: the largest representable store
         // still fits one 14-block card file (and leaves the settings file room).
         assert_eq!(crate::demo::blocks_for_len(MAX_PAYLOAD), 14);
         assert!(payload.len() <= crate::demo::payload_capacity(14));
-        // The packed edit section is the v28 form.
-        let mut at = CUR.hdr;
-        at += payload[CUR.counts] as usize * (CUR.pos + CHEST_SLOTS_BYTES);
-        at += payload[CUR.counts + 1] as usize * furn_rec(CUR);
-        assert_eq!(&payload[at..at + 2], &[0xFE, 0xFF], "v28 edit marker");
         // And it compresses: the console writes the same v2 stream, and the
         // card reader must decode it back byte for byte.
         let stored = pack_payload(&payload).expect("20,000 edits compress");

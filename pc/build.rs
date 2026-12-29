@@ -56,6 +56,8 @@ fn main() {
         "layoutfile.rs",
         "introdata.rs",
         "edits.rs",
+        "pages.rs",
+        "pageodds.rs",
         "shape.rs",
         "texdata.rs",
         "tex.rs",
