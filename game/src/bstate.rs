@@ -24,8 +24,8 @@
 //! tests include this file as it is.
 
 use crate::{
-    BED, BUTTON, DOOR_C, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, REPEATER, RSTORCH,
-    SIGN, TORCH,
+    BED, BUTTON, DOOR_C, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, PLATE_S, PLATE_W, RAIL,
+    REPEATER, RSTORCH, SIGN, STICKY, TORCH,
 };
 
 /// First id past the kinds.
@@ -194,12 +194,50 @@ const _: () = assert!(
 
 const NONE: u8 = 0xFF;
 
+/// Kinds past the 128 a byte has room for beside the states. Their item is the
+/// kind id, but no cell holds it: 128 and up are other blocks' states in a cell.
+/// Their cells are the ids below, so a kind and an item share one id space, a
+/// cell has its own, and only `kind_of` and `make` cross between them.
+pub const KINDS: usize = 131;
+/// Low ids that are only ever items (sticks, food, buckets...), used as cells by
+/// the kinds past 128: the item is never in the world and the cell is never in
+/// a pack. Sticky piston states 0..=11, then the two pressure plates. More are
+/// free for later: 44, 45, 76, 78..=83, 86, 87, 89..=92, 94..=101 and 122..=124.
+const SHARED: [(u8, u8, u8); 14] = [
+    (17, STICKY, 0),
+    (19, STICKY, 1),
+    (27, STICKY, 2),
+    (28, STICKY, 3),
+    (29, STICKY, 4),
+    (30, STICKY, 5),
+    (31, STICKY, 6),
+    (34, STICKY, 7),
+    (35, STICKY, 8),
+    (36, STICKY, 9),
+    (37, STICKY, 10),
+    (38, STICKY, 11),
+    (39, PLATE_S, 0),
+    (43, PLATE_W, 0),
+];
+/// Every item-only id below 128. A save from before v30 can only hold one as a
+/// mistake (1.3 put an empty bottle, 78, in the world), and it loads as AIR.
+pub const fn item_only(b: u8) -> bool {
+    matches!(
+        b,
+        17 | 19 | 27..=31 | 34..=39 | 43..=45 | 76 | 78..=83 | 86 | 87 | 89..=92 | 94..=101
+            | 122..=124
+    )
+}
+
 /// Per ext id: kind, state; per kind: its family; per family: first ext id.
 struct Tables {
     kind: [u8; 128],
     state: [u8; 128],
     fam_of: [u8; 128],
     first: [u8; NFAM],
+    /// The same for the low ids: themselves, but for the shared ones.
+    low_kind: [u8; 128],
+    low_state: [u8; 128],
 }
 
 const fn build() -> Tables {
@@ -208,7 +246,21 @@ const fn build() -> Tables {
         state: [0; 128],
         fam_of: [NONE; 128],
         first: [0; NFAM],
+        low_kind: [0; 128],
+        low_state: [0; 128],
     };
+    let mut b = 0;
+    while b < 128 {
+        t.low_kind[b] = b as u8;
+        b += 1;
+    }
+    let mut i = 0;
+    while i < SHARED.len() {
+        assert!(item_only(SHARED[i].0));
+        t.low_kind[SHARED[i].0 as usize] = SHARED[i].1;
+        t.low_state[SHARED[i].0 as usize] = SHARED[i].2;
+        i += 1;
+    }
     let mut next = EXT0 as usize;
     let mut i = 0;
     while i < NFAM {
@@ -291,27 +343,35 @@ const fn build() -> Tables {
     t
 }
 
+const fn both(low: &[u8; 128], ext: &[u8; 128]) -> [u8; 256] {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 128 {
+        t[i] = low[i];
+        t[i + 128] = ext[i];
+        i += 1;
+    }
+    t
+}
+
 const T: Tables = build();
-static KIND: [u8; 128] = T.kind;
-static STATE: [u8; 128] = T.state;
+static KIND: [u8; 256] = both(&T.low_kind, &T.kind);
+static STATE: [u8; 256] = both(&T.low_state, &T.state);
 static FAM_OF: [u8; 128] = T.fam_of;
 static FIRST: [u8; NFAM] = T.first;
 
-/// The kind of a cell: itself below 128, else the family it belongs to. An id
-/// no family hands out (a corrupt save) answers AIR.
+/// The kind of a cell: itself for a plain block, else the family it belongs to.
+/// An id no family hands out (a corrupt save) answers AIR. Never call it on an
+/// item: an item is its own kind (see `SHARED`).
 #[inline(always)]
 pub fn kind_of(b: u8) -> u8 {
-    if b < EXT0 {
-        b
-    } else {
-        KIND[(b - EXT0) as usize]
-    }
+    KIND[b as usize]
 }
 
 /// `kind_of` for building tables at compile time.
 pub const fn kind_of_c(b: u8) -> u8 {
     if b < EXT0 {
-        b
+        T.low_kind[b as usize]
     } else {
         T.kind[(b - EXT0) as usize]
     }
@@ -320,17 +380,13 @@ pub const fn kind_of_c(b: u8) -> u8 {
 /// The state of a cell within its kind's family (0 for a plain kind).
 #[inline(always)]
 pub fn state_of(b: u8) -> u8 {
-    if b < EXT0 {
-        0
-    } else {
-        STATE[(b - EXT0) as usize]
-    }
+    STATE[b as usize]
 }
 
 /// `state_of` for building tables at compile time.
 pub const fn state_of_c(b: u8) -> u8 {
     if b < EXT0 {
-        0
+        T.low_state[b as usize]
     } else {
         T.state[(b - EXT0) as usize]
     }
@@ -339,7 +395,10 @@ pub const fn state_of_c(b: u8) -> u8 {
 /// The cell for `kind` in `state`. A kind without a family only has state 0.
 #[inline]
 pub fn make(kind: u8, state: u8) -> u8 {
-    if state == 0 || kind >= EXT0 {
+    if kind >= EXT0 {
+        return shared_cell(kind, state);
+    }
+    if state == 0 {
         return kind;
     }
     if kind == DOOR_C && state >= 16 {
@@ -363,10 +422,37 @@ pub fn make(kind: u8, state: u8) -> u8 {
     FIRST[f as usize] + state - 1
 }
 
-/// True when `b` is a cell this palette can hold (not an unassigned ext id).
+/// The cell of a kind past 128: its state 0 for a state it does not have, AIR
+/// for a kind there is not.
+#[inline(never)]
+#[cfg_attr(not(test), optimize(size))]
+fn shared_cell(kind: u8, state: u8) -> u8 {
+    let mut first = 0;
+    let mut i = 0;
+    while i < SHARED.len() {
+        let (b, k, s) = SHARED[i];
+        if k == kind {
+            if s == state {
+                return b;
+            }
+            if s == 0 {
+                first = b;
+            }
+        }
+        i += 1;
+    }
+    first
+}
+
+/// True when `b` is a cell this palette can hold: not an unassigned ext id and
+/// not an id that is only an item.
 #[inline]
 pub fn valid(b: u8) -> bool {
-    b < EXT0 || KIND[(b - EXT0) as usize] != 0
+    if b < EXT0 {
+        !item_only(b) || KIND[b as usize] != b
+    } else {
+        KIND[b as usize] != 0
+    }
 }
 
 /// Same kind, other state.
@@ -377,12 +463,12 @@ pub fn with_state(b: u8, state: u8) -> u8 {
 
 /// What a cell of a save older than VOXS v30 becomes now: id 47 was the
 /// one-block open door of the oldest saves and turns into the lower half of an
-/// open door, and the ids v30 gave to repeaters and buttons meant nothing.
+/// open door, and the ids v30 gave to its new blocks meant nothing.
 pub fn migrate_pre30(b: u8) -> u8 {
     if b == BUTTON {
         return door(false, 0, true);
     }
-    if matches!(kind_of(b), BUTTON | REPEATER) {
+    if item_only(b) || matches!(kind_of(b), BUTTON | REPEATER) {
         return 0;
     }
     migrate(b)
@@ -560,9 +646,18 @@ pub fn gate_facing(b: u8) -> u8 {
 // ---- Pistons: a direction in the order of `crate::DIRS` (+X -X +Y -Y +Z -Z),
 // stored from up so that state 0, the kind itself, is a retracted piston facing up.
 
+/// `kind` is PISTON or STICKY.
 #[inline]
-pub fn piston(dir: u8, extended: bool) -> u8 {
-    make(PISTON, (dir + 4) % 6 + if extended { 6 } else { 0 })
+pub fn piston(kind: u8, dir: u8, extended: bool) -> u8 {
+    make(kind, (dir + 4) % 6 + if extended { 6 } else { 0 })
+}
+#[inline]
+pub fn is_piston(b: u8) -> bool {
+    matches!(kind_of(b), PISTON | STICKY)
+}
+#[inline]
+pub fn is_plate(b: u8) -> bool {
+    matches!(kind_of(b), PLATE_S | PLATE_W)
 }
 #[inline]
 pub fn piston_head(dir: u8) -> u8 {
@@ -575,7 +670,7 @@ pub fn piston_dir(b: u8) -> u8 {
 }
 #[inline]
 pub fn piston_extended(b: u8) -> bool {
-    kind_of(b) == PISTON && state_of(b) >= 6
+    is_piston(b) && state_of(b) >= 6
 }
 
 // ---- Repeaters: the signal goes in at the back and out at the front.
@@ -815,6 +910,35 @@ mod tests {
         assert_eq!(migrate(47), button(0));
         assert_eq!(migrate(217), repeater(1, 1));
         assert_eq!(migrate(255), 0);
+    }
+
+    #[test]
+    fn shared_ids_are_cells_of_the_new_kinds_and_nothing_else() {
+        for (b, k, s) in SHARED {
+            assert_eq!((kind_of(b), state_of(b), make(k, s)), (k, s, b));
+            assert_eq!((kind_of_c(b), state_of_c(b)), (k, s));
+            assert!(valid(b) && k as usize >= 128 && (k as usize) < KINDS);
+            assert_eq!(migrate(b), b);
+            assert_eq!(migrate_pre30(b), 0, "it was only an item");
+        }
+        for b in 0..128u8 {
+            if !SHARED.iter().any(|x| x.0 == b) {
+                assert_eq!((kind_of(b), state_of(b)), (b, 0));
+                assert_eq!(valid(b), !item_only(b));
+            }
+        }
+        // The empty bottle 1.3 could put in the world.
+        assert_eq!((migrate(78), migrate_pre30(78)), (0, 0));
+        for k in [PISTON, STICKY] {
+            for d in 0..6 {
+                for e in [false, true] {
+                    let b = piston(k, d, e);
+                    assert!(is_piston(b));
+                    assert_eq!((kind_of(b), piston_dir(b), piston_extended(b)), (k, d, e));
+                }
+            }
+        }
+        assert_eq!(make(131, 0), 0);
     }
 
     #[test]

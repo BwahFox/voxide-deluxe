@@ -29,6 +29,9 @@ pub const CHEST_SLOTS: usize = 27;
 pub const CHEST_STACK: u8 = 127;
 /// Old count-per-kind inventory id space (`BLOCK_KINDS`).
 pub const LEGACY_KINDS: usize = 128;
+/// Kinds that can be an item: the 128 and the ones past them, whose cells have
+/// other ids (`SHARED` in bstate.rs; `main.rs` checks the two counts agree).
+pub const ITEM_KINDS: u8 = 131;
 
 /// First free item id above the current block-state palette (`EXT0 128 +
 /// old ext ids ended at 216; 1.1 rail states are 233..237`). Keep this in sync with `bstate`; `main.rs` has a
@@ -101,10 +104,10 @@ pub const fn armor_item_info(item: u8) -> Option<(usize, usize)> {
 }
 
 /// Whether `item` is an id that may appear in an inventory stack. Empty (`0`)
-/// and block/item kinds `1..=127` are valid; block-state extension ids
-/// `128..=216` and recipe-output sentinels `247..=255` are not.
+/// and block/item kinds `1..=130` are valid; the ids after them
+/// `131..=216` and recipe-output sentinels `247..=255` are not.
 pub const fn is_valid_item(item: u8) -> bool {
-    item == AIR || item < 128 || is_tool_item(item)
+    item < ITEM_KINDS || is_tool_item(item)
 }
 
 const fn item_is_durable(item: u8) -> bool {
@@ -944,7 +947,8 @@ mod tests {
         assert!(is_valid_item(AIR));
         assert!(is_valid_item(1));
         assert!(is_valid_item(127));
-        assert!(!is_valid_item(128));
+        assert!(is_valid_item(ITEM_KINDS - 1));
+        assert!(!is_valid_item(ITEM_KINDS));
         assert!(!is_valid_item(216));
         assert!(is_valid_item(tool_item(TOOL_PICK, 1)));
         assert!(is_valid_item(tool_item(TOOL_SWORD, 4)));
@@ -985,7 +989,7 @@ mod tests {
         assert_eq!(item_max_durability(BOW), 384);
         assert_eq!(item_max_stack(1), 64);
         assert_eq!(item_max_durability(1), 0);
-        assert_eq!(item_max_stack(128), 0);
+        assert_eq!(item_max_stack(ITEM_KINDS), 0);
     }
 
     #[test]
@@ -1003,7 +1007,7 @@ mod tests {
         assert!(all.add_count(1) == 0);
         assert_eq!(ItemStack::new(1, 200).count, 64);
         assert!(ItemStack::new(AIR, 1).is_empty());
-        assert!(ItemStack::new(128, 1).is_empty());
+        assert!(ItemStack::new(ITEM_KINDS, 1).is_empty());
     }
 
     #[test]
@@ -1031,7 +1035,7 @@ mod tests {
         let tool = ItemStack::with_durability(tool_item(TOOL_SWORD, 4), 1, 1234);
         assert_eq!(ItemStack::from_bytes(tool.to_bytes()), tool);
         assert!(ItemStack::from_bytes([0, 5, 0, 0]).is_empty());
-        assert!(ItemStack::from_bytes([128, 5, 0, 0]).is_empty());
+        assert!(ItemStack::from_bytes([ITEM_KINDS, 5, 0, 0]).is_empty());
         assert!(ItemStack::from_bytes([tool_item(TOOL_PICK, 1), 1, 0, 0]).is_empty());
     }
 

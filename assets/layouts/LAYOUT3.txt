@@ -1,8 +1,8 @@
 # VoXide layout revision 3 (frozen creative inventory + crafting layout).
-# Revision 3 adds the button and the repeater; regenerate LAYOUT3.DAT with convert-layout.
+# Revision 3 adds the button, the repeater, the sticky piston and the pressure plates; regenerate LAYOUT3.DAT with convert-layout.
 version 1
 id 3
-inv_tab 0 BLOCKS tile 1 items 1 2 3 40 61 63 50 4 16 62 127 5 6 13 14 32 71 72 73 74 84 48 42 33 46 93 15 18 41 20 22 21 23 24 102 103 47 126 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 125
+inv_tab 0 BLOCKS tile 1 items 1 2 3 40 61 63 50 4 16 62 127 5 6 13 14 32 71 72 73 74 84 48 42 33 46 93 15 18 41 20 22 21 23 128 24 102 103 47 129 130 126 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 125
 inv_tab 1 ITEMS tile 77 items 30 39 34 35 36 76 86 38 78 80 81 82 83 94 95 96 97 98 99 100 101 123 124
 inv_tab 2 FOOD tile 74 items 29 44 43 28 27
 inv_tab 3 MATERIALS tile 65 items 8 9 19 10 11 17 87 37 45 31 49 88 77 90 92 91 89 79
@@ -74,6 +74,9 @@ recipe 21 1 17 1 2 102 1 2 "REDSTONE TORCH"
 recipe 17 1 40 1 2 103 1 0 "LEVER"
 recipe 3 1 0 0 1 47 1 0 "BUTTON"
 recipe 3 3 102 2 2 126 1 0 "REPEATER"
+recipe 23 1 92 1 2 128 1 0 "STICKY PISTON"
+recipe 3 2 0 0 1 129 1 0 "STONE PLATE"
+recipe 16 2 0 0 1 130 1 0 "WOOD PLATE"
 recipe 32 1 92 1 2 107 1 0 "ORANGE WOOL"
 recipe 32 1 82 1 2 108 1 0 "MAGENTA WOOL"
 recipe 32 1 14 1 2 109 1 0 "LIGHT BLUE WOOL"

@@ -27,6 +27,9 @@ pub const SIGN: u8 = 106;
 pub const RAIL: u8 = 125;
 pub const REPEATER: u8 = 126;
 pub const BUTTON: u8 = 47;
+pub const STICKY: u8 = 128;
+pub const PLATE_S: u8 = 129;
+pub const PLATE_W: u8 = 130;
 pub const STONE: u8 = 3;
 pub const GLASS: u8 = 14;
 pub const DIRS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
@@ -35,6 +38,7 @@ pub mod tex {
     pub const T_COBBLE: u8 = 16;
     pub const T_STONE: u8 = 3;
     pub const T_REPEATER: u8 = 133;
+    pub const T_STICKY: u8 = 136;
     pub const T_WOOD_SIDE: u8 = 5;
     pub const T_PLANK: u8 = 17;
     pub const T_DOOR_LO: u8 = 113;
@@ -650,4 +654,68 @@ fn a_button_sits_on_its_wall() {
         };
         assert_eq!(depth, (0, 1), "pressed, facing {f}: {b:?}");
     }
+}
+
+#[test]
+fn a_plate_holds_while_stood_on_and_lets_go_within_a_second() {
+    for k in [PLATE_S, PLATE_W] {
+        // The plate stands on a block; dust on the floor beside that block.
+        let mut g = Grid::floor();
+        let cell = bstate::make(k, 0);
+        g.set(0, 0, 0, STONE);
+        g.set(0, 1, 0, cell);
+        g.set(1, 0, 0, WIRE);
+        g.set(1, 1, 0, bstate::door(false, 0, false));
+        g.set(1, 2, 0, bstate::door(true, 0, false));
+        let mut n = net_of(&g);
+        run(&mut n, &g, 4);
+        let slot = (0..n.len()).find(|i| n.plate_due(*i).is_some()).unwrap();
+        assert_eq!(n.plate_due(slot), Some((k, 0, 1, 0)));
+        assert!(!n.button_down(0, 1, 0));
+        // Stood on for 25 ticks: down all the time, dust fed through the block.
+        for t in 0..25 {
+            if n.plate_due(slot).is_some() {
+                assert_eq!(n.hold(slot), t == 0);
+            }
+            run(&mut n, &g, 1);
+            assert!(n.button_down(0, 1, 0), "tick {t}");
+            assert_eq!(n.wire_power(1, 0, 0), 15);
+            assert!(n.component_powered(&g, 1, 1, 0));
+        }
+        // Stepped off: it lets go within a second and the dust goes dark.
+        run(&mut n, &g, redstone::BUTTON_TICKS as usize);
+        assert!(!n.button_down(0, 1, 0));
+        run(&mut n, &g, 1);
+        assert_eq!(n.wire_power(1, 0, 0), 0);
+    }
+}
+
+#[test]
+fn a_sticky_piston_takes_power_like_the_plain_one() {
+    for k in [PISTON, STICKY] {
+        let mut g = Grid::floor();
+        g.set(0, 0, 0, bstate::lever(0, true));
+        g.set(1, 0, 0, bstate::piston(k, 0, false));
+        let n = net_of(&g);
+        assert_eq!(n.cell_effect(&g, 1, 0, 0), Some(Effect::Piston(1, 0, 0, true)), "{k}");
+    }
+}
+
+#[test]
+fn the_new_blocks_have_their_shapes_from_their_cells() {
+    let mut ps = [shape::EMPTY; shape::MAX_PARTS];
+    for (k, t) in [(PLATE_S, tex::T_STONE), (PLATE_W, tex::T_PLANK)] {
+        let c = bstate::make(k, 0);
+        assert!(c < 128 && shape::is_shape(c));
+        assert_eq!(shape::parts(c, &mut ps), 1);
+        assert_eq!((ps[0].b, ps[0].tile[2]), ([1, 0, 1, 15, 2, 15], t));
+        assert_eq!(shape::solid(c), shape::Solid::No);
+    }
+    // DIRS 2 is +Y: the sticky face is on top, and gone once it is out.
+    let c = bstate::piston(STICKY, 2, false);
+    assert_eq!(shape::parts(c, &mut ps), 2);
+    assert_eq!(ps[1].tile[2], tex::T_STICKY);
+    assert_eq!(shape::parts(bstate::piston(STICKY, 2, true), &mut ps), 1);
+    assert_eq!(shape::parts(bstate::piston(PISTON, 2, false), &mut ps), 2);
+    assert_eq!(ps[1].tile[2], tex::T_PLANK);
 }

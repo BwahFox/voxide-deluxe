@@ -1,4 +1,4 @@
-//! Redstone: levers, buttons and torches that give power, dust and repeaters
+//! Redstone: levers, buttons, pressure plates and torches that give power, dust and repeaters
 //! that carry it, and the doors, pistons and TNT that take it.
 //!
 //! The model is Java's, cut down to what the blocks here have:
@@ -12,6 +12,7 @@
 //!   re-reads that once a redstone tick (two game ticks), so a ring of torches
 //!   is a clock and a torch and a wire is an inverter with its delay.
 //! - A button is a lever that lets go by itself after `BUTTON_TICKS`.
+//! - A pressure plate is a button that something standing on it holds in.
 //! - A repeater takes power at its back and gives 15 out of its front, one to
 //!   four redstone ticks later. A pulse shorter than its delay comes out as
 //!   long as the delay; nothing goes in at its sides or back out of its input.
@@ -20,7 +21,7 @@
 //!   Nothing is remembered for them, so a door you open by hand stays open
 //!   until the power beside it changes.
 //!
-//! Only the emitters (dust, torches, levers, buttons, repeaters) are registered, at most `CAP` of
+//! Only the emitters (dust, torches, levers, buttons, plates, repeaters) are registered, at most `CAP` of
 //! them; the things they power are found from the emitter that changed. The
 //! power itself is derived, never saved: a world loads with every wire, button
 //! and repeater off and every torch lit, and the next ticks settle it. What is
@@ -31,11 +32,16 @@
 //! grid in memory.
 
 use crate::bstate::{self, kind_of, FDX, FDZ};
-use crate::{BUTTON, LEVER, REPEATER, RSTORCH, WIRE};
+use crate::{BUTTON, LEVER, PLATE_S, PLATE_W, REPEATER, RSTORCH, WIRE};
 
 /// Emitters registered at once.
 pub const CAP: usize = 256;
 const HASH: usize = 1024;
+/// Emitters that are pushed in and let go by themselves.
+#[inline]
+fn timed(kind: u8) -> bool {
+    matches!(kind, BUTTON | PLATE_S | PLATE_W)
+}
 /// How long a stone button stays in: 20 game ticks (Java), in redstone ticks.
 pub const BUTTON_TICKS: u8 = 10;
 
@@ -64,7 +70,7 @@ pub enum Effect {
 pub const EFFECTS: usize = 32;
 
 /// One registered emitter's dynamic value: dust power; for a torch 1 when lit
-/// and 0 when put out; for a button the ticks until it lets go; for a repeater
+/// and 0 when put out; for a button or a plate the ticks until it lets go; for a repeater
 /// bit 0 its output, and above it the ticks until that turns over (0 at rest).
 pub struct Net {
     x: [i16; CAP],
@@ -162,7 +168,7 @@ impl Net {
     pub fn changed(&mut self, x: i32, y: i32, z: i32, b: u8) {
         self.dirty = true;
         let k = kind_of(b);
-        if !matches!(k, WIRE | RSTORCH | LEVER | BUTTON | REPEATER) {
+        if !matches!(k, WIRE | RSTORCH | LEVER | REPEATER) && !timed(k) {
             return;
         }
         if self.find(x, y, z).is_some() {
@@ -209,9 +215,31 @@ impl Net {
         }
     }
 
-    /// Is the button at a cell in?
+    /// Is the button or plate at a cell in?
     pub fn button_down(&self, x: i32, y: i32, z: i32) -> bool {
-        self.value(BUTTON, x, y, z) > 0
+        match self.find(x, y, z) {
+            Some(i) => timed(self.kind[i]) && self.val[i] > 0,
+            None => false,
+        }
+    }
+
+    /// The plate in slot `i` that wants to know now whether something stands on
+    /// it: one that is up, or one about to let go (Java looks again when its
+    /// second is over, so a plate stays in up to that long after the last step).
+    pub fn plate_due(&self, i: usize) -> Option<(u8, i32, i32, i32)> {
+        let k = self.kind[i];
+        if i >= self.n || !matches!(k, PLATE_S | PLATE_W) || self.val[i] > 1 {
+            return None;
+        }
+        Some((k, self.x[i] as i32, self.y[i] as i32, self.z[i] as i32))
+    }
+
+    /// Something stands on the plate in slot `i`. True if it was up.
+    pub fn hold(&mut self, i: usize) -> bool {
+        let up = self.val[i] == 0;
+        self.val[i] = BUTTON_TICKS;
+        self.dirty |= up;
+        up
     }
 
     /// Is the repeater at a cell giving power?
@@ -223,7 +251,7 @@ impl Net {
     /// start again) or the registry had no room for it.
     pub fn press(&mut self, x: i32, y: i32, z: i32) -> bool {
         match self.find(x, y, z) {
-            Some(i) if self.kind[i] == BUTTON && self.val[i] == 0 => {
+            Some(i) if timed(self.kind[i]) && self.val[i] == 0 => {
                 self.val[i] = BUTTON_TICKS;
                 self.dirty = true;
                 true
@@ -234,9 +262,9 @@ impl Net {
 
     // ---- The rules.
 
-    /// Is the cell `b` at (x, y, z) a lever or button that is giving power?
+    /// Is the cell `b` at (x, y, z) a lever, button or plate that is giving power?
     fn switch_on(&self, b: u8, x: i32, y: i32, z: i32) -> bool {
-        bstate::lever_on(b) || (kind_of(b) == BUTTON && self.button_down(x, y, z))
+        bstate::lever_on(b) || (timed(kind_of(b)) && self.button_down(x, y, z))
     }
 
     /// The cell a repeater gives its power to.
@@ -262,7 +290,7 @@ impl Net {
         let back = w.block(bx, y, bz);
         match kind_of(back) {
             WIRE => self.value(WIRE, bx, y, bz) > 0,
-            LEVER | BUTTON => self.switch_on(back, bx, y, bz),
+            LEVER | BUTTON | PLATE_S | PLATE_W => self.switch_on(back, bx, y, bz),
             RSTORCH => self.torch_lit(bx, y, bz),
             REPEATER => self.repeats_into(back, (bx, y, bz), (x, y, z)),
             _ => w.conductor(back) && self.block_powered(w, bx, y, bz),
@@ -311,7 +339,7 @@ impl Net {
             let (nx, nz) = (x + FDX[d], z + FDZ[d]);
             let side = w.block(nx, y, nz);
             let k = kind_of(side);
-            out[d] = if matches!(k, WIRE | RSTORCH | LEVER | BUTTON)
+            out[d] = if matches!(k, WIRE | RSTORCH | LEVER | BUTTON | PLATE_S | PLATE_W)
                 || (k == REPEATER && bstate::repeater_facing(side) as usize & 1 == d & 1)
             {
                 1
@@ -430,7 +458,7 @@ impl Net {
             let b = w.block(nx, ny, nz);
             match kind_of(b) {
                 // On, beside it or fixed to it: either way it powers the block.
-                LEVER | BUTTON => {
+                LEVER | BUTTON | PLATE_S | PLATE_W => {
                     if self.switch_on(b, nx, ny, nz) {
                         return true;
                     }
@@ -465,7 +493,7 @@ impl Net {
             let (nx, ny, nz) = (x + dx, y + dy, z + dz);
             let b = w.block(nx, ny, nz);
             match kind_of(b) {
-                LEVER | BUTTON => {
+                LEVER | BUTTON | PLATE_S | PLATE_W => {
                     if self.switch_on(b, nx, ny, nz) {
                         return true;
                     }
@@ -539,7 +567,7 @@ impl Net {
                 let (x, y, z) = (self.x[i] as i32, self.y[i] as i32, self.z[i] as i32);
                 let (ax, ay, az) = Self::attach(w.block(x, y, z), x, y, z);
                 self.nxt[i] = !self.block_powered(w, ax, ay, az) as u8;
-            } else if self.kind[i] == BUTTON {
+            } else if timed(self.kind[i]) {
                 self.nxt[i] = self.val[i].saturating_sub(1);
             } else if self.kind[i] == REPEATER {
                 let (x, y, z) = (self.x[i] as i32, self.y[i] as i32, self.z[i] as i32);
@@ -552,7 +580,7 @@ impl Net {
         let mut changed_torch = false;
         let mut i = 0;
         while i < n {
-            if matches!(self.kind[i], RSTORCH | BUTTON | REPEATER) {
+            if matches!(self.kind[i], RSTORCH | REPEATER) || timed(self.kind[i]) {
                 changed_torch |= self.val[i] != self.nxt[i];
                 self.val[i] = self.nxt[i];
             }
@@ -608,7 +636,7 @@ impl Net {
             moved |= was != now;
             let edge = match self.kind[i] {
                 RSTORCH => was != now,
-                WIRE | BUTTON => (was > 0) != (now > 0),
+                WIRE | BUTTON | PLATE_S | PLATE_W => (was > 0) != (now > 0),
                 REPEATER => (was ^ now) & 1 != 0,
                 _ => false,
             };
@@ -640,7 +668,7 @@ impl Net {
                 None
             };
         }
-        if kind_of(cb) == crate::PISTON && self.component_powered(w, x, y, z) {
+        if bstate::is_piston(cb) && self.component_powered(w, x, y, z) {
             return Some(Effect::Piston(x, y, z, true));
         }
         if kind_of(cb) == crate::TNT && self.component_powered(w, x, y, z) {
@@ -663,7 +691,7 @@ impl Net {
         // The block an emitter powers hard: a lever's or a button's, a torch's
         // roof, the one a repeater faces.
         let (qx, qy, qz) = match kind_of(b) {
-            LEVER | BUTTON => Self::attach(b, x, y, z),
+            LEVER | BUTTON | PLATE_S | PLATE_W => Self::attach(b, x, y, z),
             REPEATER => Self::front(b, x, y, z),
             RSTORCH => (x, y + 1, z),
             _ => (x, y, z),
@@ -684,7 +712,7 @@ impl Net {
                 let on = self.component_powered(w, cx, low, cz)
                     || self.component_powered(w, cx, low + 1, cz);
                 Effect::Door(cx, cy, cz, on)
-            } else if kind_of(cb) == crate::PISTON {
+            } else if bstate::is_piston(cb) {
                 Effect::Piston(cx, cy, cz, self.component_powered(w, cx, cy, cz))
             } else if kind_of(cb) == crate::TNT && self.component_powered(w, cx, cy, cz) {
                 Effect::Tnt(cx, cy, cz)
@@ -776,10 +804,32 @@ pub fn wire_links(x: i32, y: i32, z: i32) -> [u8; 4] {
     Net::links(&Live, x, y, z)
 }
 
+/// Push in every pressure plate that has something on it.
+#[cfg(not(test))]
+#[inline(never)]
+#[optimize(size)]
+fn plates() {
+    let mut i = 0;
+    while i < unsafe { NET.len() } {
+        if let Some((k, x, y, z)) = unsafe { NET.plate_due(i) } {
+            if Live.loaded(x, z)
+                && kind_of(Live.block(x, y, z)) == k
+                && crate::blocks::stood_on(x, y, z, k == PLATE_W)
+                && unsafe { NET.hold(i) }
+            {
+                crate::sfx::lever(true);
+                lever_thrown(x, y, z);
+            }
+        }
+        i += 1;
+    }
+}
+
 /// One redstone tick on the live world; the effects it leaves are applied here.
 #[cfg(not(test))]
 #[inline(never)]
 pub fn tick() {
+    plates();
     let mut fx = [Effect::Tnt(0, 0, 0); EFFECTS];
     let n = unsafe { NET.step(&Live, &mut fx) };
     unsafe { WORKED += n as u32 };

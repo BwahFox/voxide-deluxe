@@ -9,8 +9,8 @@ use crate::{
     container_room, get_block_i32, inv_take, is_lava, is_pushable, is_water,
     place_intersects_player, record_edit, replaceable, set_block_i32, sfx, shape, world, Pick,
     Player, AIR, BED, BLOCK, BOTTLE, BUTTON, CACTUS, DOOR_C, FENCE_GATE, GLASS, LADDER, LAVA, LEAVES,
-    LEVER, PISTON, PISTON_HEAD, PLAYER_HALF_W, PLAYER_HEIGHT, RAIL, REPEATER, RSTORCH, SIGN, TORCH,
-    WIRE,
+    LEVER, PISTON, PISTON_HEAD, PLATE_S, PLATE_W, PLAYER_HALF_W, PLAYER_HEIGHT, RAIL, REPEATER, RSTORCH, SIGN, STICKY,
+    TORCH, WIRE,
 };
 
 /// What the gate reads back: the cell last placed, its second cell, and the
@@ -38,6 +38,8 @@ pub fn is_sturdy(b: u8) -> bool {
 }
 
 /// Set a cell and log it.
+#[inline(never)]
+#[optimize(size)]
 fn put(x: i32, y: i32, z: i32, b: u8) {
     set_block_i32(x, y, z, b);
     record_edit(x, y, z, b);
@@ -298,7 +300,7 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
             };
             SIGN
         }
-        WIRE | REPEATER => {
+        WIRE | REPEATER | PLATE_S | PLATE_W => {
             if !is_sturdy(get_block_i32(px, py - 1, pz)) {
                 return None;
             }
@@ -306,7 +308,7 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
             if item == REPEATER {
                 bstate::repeater(facing, 1)
             } else {
-                WIRE
+                bstate::make(item, 0)
             }
         }
         RAIL => {
@@ -317,7 +319,7 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
         }
         crate::STAIRS_N => crate::stairs_for_yaw(player.yaw),
         FENCE_GATE => bstate::gate(false, facing),
-        PISTON => {
+        PISTON | STICKY => {
             // The face of a piston points at the player who set it (Java): the
             // opposite of the nearest direction they are looking in, straight
             // up or down past 45 degrees of pitch.
@@ -329,7 +331,7 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
             } else {
                 [4u8, 0, 5, 1][facing as usize]
             };
-            bstate::piston(look ^ 1, false)
+            bstate::piston(item, look ^ 1, false)
         }
         // Placeable only so that the hotbar offers it: it is not a block, and
         // 1.3 put a white cube in the world for it.
@@ -596,9 +598,46 @@ pub fn use_repeater(x: i32, y: i32, z: i32) {
     unsafe { LAST_USED = get_block_i32(x, y, z) };
 }
 
+// ---- Pressure plates.
+
+/// Is something on the plate at a cell? Stone feels the player and the
+/// creatures; wood also what lies on it: drops, arrows, boats and carts.
+#[inline(never)]
+#[optimize(size)]
+pub fn stood_on(x: i32, y: i32, z: i32, wood: bool) -> bool {
+    // Java's box: a sixteenth in from the sides and a quarter of a block high.
+    let (x0, y0, z0) = (x * BLOCK + BLOCK / 16, y * BLOCK, z * BLOCK + BLOCK / 16);
+    let side = BLOCK - BLOCK / 8;
+    let on = |ex: i32, ey: i32, ez: i32, hw: i32, h: i32| {
+        ex + hw > x0
+            && ex - hw < x0 + side
+            && ez + hw > z0
+            && ez - hw < z0 + side
+            && ey < y0 + BLOCK / 4
+            && ey + h > y0
+    };
+    let p = unsafe { crate::tnt::PLAYER_POS };
+    if on(p.0, p.1, p.2, PLAYER_HALF_W, PLAYER_HEIGHT) {
+        return true;
+    }
+    let mut i = 0;
+    while i < crate::mob::CAP {
+        let m = crate::mob::get(i);
+        let (hw, h) = crate::mob::dims(m.kind);
+        if m.alive && on(m.x, m.y, m.z, hw, h) {
+            return true;
+        }
+        i += 1;
+    }
+    wood && (crate::drop_on(&on)
+        || crate::vehicle::at_cell(world::dimension(), x, y, z).is_some())
+}
+
 // ---- Breaking.
 
 /// The block a wall- or floor-mounted thing hangs on, as a cell offset.
+#[inline(never)]
+#[optimize(size)]
 fn hangs_on(b: u8) -> Option<(i32, i32, i32)> {
     let k = kind_of(b);
     match k {
@@ -615,7 +654,7 @@ fn hangs_on(b: u8) -> Option<(i32, i32, i32)> {
             let f = bstate::ladder_facing(b) as usize;
             Some((-bstate::FDX[f], 0, -bstate::FDZ[f]))
         }
-        WIRE | RAIL | REPEATER => Some((0, -1, 0)),
+        WIRE | RAIL | REPEATER | PLATE_S | PLATE_W => Some((0, -1, 0)),
         SIGN => {
             // A standing sign rests on the block below; a wall sign hangs on
             // the one it faces away from.
@@ -632,6 +671,7 @@ fn hangs_on(b: u8) -> Option<(i32, i32, i32)> {
 }
 
 /// Pop a block that has lost what held it, dropping its item.
+#[inline(never)]
 #[cfg_attr(not(test), optimize(size))]
 fn pop(x: i32, y: i32, z: i32, drop_item: bool) {
     let b = get_block_i32(x, y, z);
@@ -678,6 +718,8 @@ fn floor_foliage(b: u8) -> bool {
 
 /// Break a plant that lost its floor. Tall grass rolls its 1-in-8 seed drop,
 /// saplings drop themselves, and flowers are decor only.
+#[inline(never)]
+#[optimize(size)]
 fn pop_foliage(x: i32, y: i32, z: i32) {
     let b = get_block_i32(x, y, z);
     let k = kind_of(b);
@@ -717,7 +759,7 @@ pub fn after_break(x: i32, y: i32, z: i32, was: u8) {
         if bstate::is_bed(get_block_i32(ox, y, oz)) {
             pop(ox, y, oz, false);
         }
-    } else if matches!(crate::kind_of(was), PISTON | PISTON_HEAD) {
+    } else if matches!(crate::kind_of(was), PISTON | STICKY | PISTON_HEAD) {
         piston_partner(x, y, z, was);
     } else if was == crate::OBSIDIAN {
         crate::break_portals_around_obsidian(x, y, z);
@@ -732,6 +774,8 @@ pub fn after_break(x: i32, y: i32, z: i32, was: u8) {
 /// Everything next to (x, y, z) that needed it to stand: torches, levers,
 /// ladders and dust on its sides and top, a door's upper half over a lower
 /// one that is gone, and a door standing on a floor that is gone.
+#[inline(never)]
+#[optimize(size)]
 pub fn settle(x: i32, y: i32, z: i32) {
     let mut d = 0;
     while d < 6 {
@@ -780,6 +824,8 @@ fn body_in(x: i32, y: i32, z: i32) -> bool {
 
 /// A cell a pushed line can end in: nothing there, or something a piston
 /// destroys (fluid, a plant, dust, a torch, a lever, a ladder).
+#[inline(never)]
+#[optimize(size)]
 fn gives_way(b: u8) -> bool {
     b == AIR
         || is_water(b)
@@ -792,7 +838,7 @@ fn gives_way(b: u8) -> bool {
 #[optimize(size)]
 pub fn drive_piston(x: i32, y: i32, z: i32, on: bool) {
     let b = get_block_i32(x, y, z);
-    if crate::kind_of(b) != PISTON {
+    if !bstate::is_piston(b) {
         return;
     }
     let d = bstate::piston_dir(b);
@@ -852,18 +898,33 @@ fn extend(x: i32, y: i32, z: i32, d: u8) {
         i -= 1;
     }
     put(sx, sy, sz, bstate::piston_head(d));
-    put(x, y, z, bstate::piston(d, true));
+    let kind = kind_of(get_block_i32(x, y, z));
+    put(x, y, z, bstate::piston(kind, d, true));
     sfx::piston(true);
 }
 
-/// Take the arm back in. The blocks it pushed stay where they are.
+/// Take the arm back in. The blocks it pushed stay where they are, but a sticky
+/// piston brings back the one it touches, if a piston can move it.
 fn retract(x: i32, y: i32, z: i32, d: u8) {
     let (dx, dy, dz) = crate::DIRS[d as usize];
+    let kind = kind_of(get_block_i32(x, y, z));
     let h = get_block_i32(x + dx, y + dy, z + dz);
     if crate::kind_of(h) == PISTON_HEAD && bstate::piston_dir(h) == d {
         put(x + dx, y + dy, z + dz, AIR);
+        let far = (x + 2 * dx, y + 2 * dy, z + 2 * dz);
+        let c = get_block_i32(far.0, far.1, far.2);
+        if kind == STICKY
+            && !gives_way(c)
+            && is_pushable(c)
+            && !body_in(x + dx, y + dy, z + dz)
+            && !crate::edit_blocked(x + dx, y + dy, z + dz)
+        {
+            put(x + dx, y + dy, z + dz, c);
+            put(far.0, far.1, far.2, AIR);
+            settle(far.0, far.1, far.2);
+        }
     }
-    put(x, y, z, bstate::piston(d, false));
+    put(x, y, z, bstate::piston(kind, d, false));
     sfx::piston(false);
 }
 
@@ -872,7 +933,7 @@ fn retract(x: i32, y: i32, z: i32, d: u8) {
 fn piston_partner(x: i32, y: i32, z: i32, was: u8) {
     let d = bstate::piston_dir(was);
     let (dx, dy, dz) = crate::DIRS[d as usize];
-    if crate::kind_of(was) == PISTON {
+    if bstate::is_piston(was) {
         if bstate::piston_extended(was) {
             let h = get_block_i32(x + dx, y + dy, z + dz);
             if crate::kind_of(h) == PISTON_HEAD {
@@ -882,7 +943,7 @@ fn piston_partner(x: i32, y: i32, z: i32, was: u8) {
     } else {
         let p = get_block_i32(x - dx, y - dy, z - dz);
         if bstate::piston_extended(p) {
-            put(x - dx, y - dy, z - dz, bstate::piston(d, false));
+            put(x - dx, y - dy, z - dz, bstate::piston(kind_of(p), d, false));
         }
     }
 }

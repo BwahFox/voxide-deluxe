@@ -49,3 +49,8 @@ Without `push_out_sideways` the player stays stuck in the door in both.
 - `DEMO4.VXD`: lever, repeater, door in a line. The repeater is cycled to its
   longest delay and the lever thrown on and off: its torches and the door follow
   0.4 s later both times.
+- `DEMO5.VXD`: a sticky piston with a stone in front, its lever thrown on and off
+  twice. The stone goes out and comes back both times.
+- `DEMO6.VXD`: a wooden pressure plate before a door. The door opens when the
+  player steps on, stays open while they stand there, and shuts after they back
+  off.

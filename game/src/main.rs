@@ -423,6 +423,15 @@ const LEVER: u8 = 103;
 const PISTON_HEAD: u8 = 104;
 /// Redstone repeater: carries power one way, at full strength, after a delay.
 const REPEATER: u8 = 126;
+/// Kinds past the 128 a cell byte can name: these are item ids and what
+/// `kind_of` answers, never cells (`SHARED` in bstate.rs has their cells).
+/// Sticky piston: a piston that pulls its block back.
+const STICKY: u8 = 128;
+/// Pressure plates: stone feels creatures, wood feels anything.
+const PLATE_S: u8 = 129;
+const PLATE_W: u8 = 130;
+const _: () = assert!(bstate::KINDS == inventory::ITEM_KINDS as usize);
+const _: () = assert!(bstate::KINDS == layoutfile::ITEM_LIMIT);
 /// Crafted music player: plays the soundtrack or an inserted audio CD.
 const JUKEBOX: u8 = 105;
 /// Wooden sign: L2 reads its message; placing one opens the keyboard.
@@ -973,7 +982,7 @@ pub(crate) fn tier_full(_p: &Player, _out: u8, _tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 71] = [
+const PLACEABLE: [u8; 74] = [
     GRASS,
     DIRT,
     STONE,
@@ -1016,8 +1025,11 @@ const PLACEABLE: [u8; 71] = [
     RSTORCH,
     LEVER,
     BUTTON,
+    PLATE_S,
+    PLATE_W,
     REPEATER,
     PISTON,
+    STICKY,
     TNT,
     CACTUS,
     SEEDS,
@@ -9097,7 +9109,7 @@ fn step_mat(b: u8) -> u32 {
     match kind_of(b) {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | CINDERSTONE | VOID_STONE | SLAB => 1,
         SAND | SINK_SAND | SNOW => 2,
-        WOOD | PLANK | FENCE | FENCE_GATE | CHEST | CRAFT_TABLE | DOOR_C | LADDER | PISTON_HEAD
+        WOOD | PLANK | FENCE | FENCE_GATE | CHEST | CRAFT_TABLE | DOOR_C | LADDER | PLATE_W | PISTON_HEAD
         | SIGN => 3,
         _ => 0,
     }
@@ -9647,7 +9659,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
     // (stone, frost, planks), which held up close reads as that block; their
     // sides take the item's icon instead, the face Java shows.
     let side = match selected {
-        FURNACE | GLASS | PISTON => icon_tile(selected),
+        FURNACE | GLASS | PISTON | STICKY => icon_tile(selected),
         _ => face_material(selected, 4),
     };
     let tiles = (
@@ -9671,7 +9683,7 @@ fn draw_held_item(selected: u8, tool: (u8, u8), tick: u32, swing: i32) {
 /// True when Java holds `item` as a flat sprite rather than a 3D block.
 fn held_flat(item: u8) -> bool {
     match item {
-        FURNACE | BED | PISTON | ENCHANT | FENCE | FENCE_GATE | GLASS | SLAB => false,
+        FURNACE | BED | PISTON | STICKY | ENCHANT | FENCE | FENCE_GATE | GLASS | SLAB => false,
         STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => false,
         TORCH | RSTORCH | LEVER | BUTTON | REPEATER | LADDER | DOOR_C | WIRE | SUGAR_CANE => true,
         _ => world::is_cross_plant(item) || icon_tile(item) != face_tile(item, 0),
@@ -11362,6 +11374,24 @@ fn emit_shape(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
             }
             false
         }
+        PLATE_S | PLATE_W => {
+            if redstone::button_down(bx, by, bz) {
+                ps[0].b[4] = 1;
+            }
+            false
+        }
+        PISTON_HEAD => {
+            // One arm serves both pistons; the one behind it says which it is.
+            let (dx, dy, dz) = DIRS[bstate::piston_dir(blk) as usize];
+            if kind_of(get_block_i32(bx - dx, by - dy, bz - dz)) == STICKY {
+                for t in ps[0].tile.iter_mut() {
+                    if *t == tex::T_PLANK {
+                        *t = tex::T_STICKY;
+                    }
+                }
+            }
+            false
+        }
         _ => false,
     };
     let mut i = 0;
@@ -11382,7 +11412,7 @@ fn emit_shape(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
             RAIL if ps[i].tile[2] == tex::T_COBBLE => 48,
             RAIL => 40,
             REPEATER if i > 0 => 48,
-            REPEATER => 40,
+            REPEATER | PLATE_S | PLATE_W => 40,
             _ => 0,
         };
         emit_part(cam, &ps[i], wx, wy, wz, bias);
@@ -11862,12 +11892,40 @@ pub fn lab_live_particles() -> i32 {
 /// does nothing for blocks that yield nothing (leaves, fluids, flowers) or when
 /// the pool is full -- the same outcome the old direct-to-inventory path had for
 /// a full stack.
-fn spawn_drop(wx: i32, wy: i32, wz: i32, block: u8, seed: u32) {
-    let item = drop_of(block);
+fn spawn_drop(wx: i32, wy: i32, wz: i32, cell: u8, seed: u32) {
+    let item = drop_of(cell);
     if item == AIR {
         return;
     }
     give_drop(wx, wy, wz, item, seed);
+}
+
+/// Does any drop or arrow pass `on(x, y, z, half width, height)`? What a wooden
+/// pressure plate feels besides the creatures.
+#[inline(never)]
+#[optimize(size)]
+fn drop_on(on: &dyn Fn(i32, i32, i32, i32, i32) -> bool) -> bool {
+    let mut i = 0;
+    while i < MAX_DROPS {
+        unsafe {
+            if DROP_ITEM[i] != AIR
+                && DROP_FLY[i] == 0
+                && on(DROP_X[i] >> 2, DROP_Y[i] >> 2, DROP_Z[i] >> 2, BLOCK / 8, BLOCK / 4)
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < mob::arrow_cap() {
+        let (alive, x, y, z) = mob::arrow_view(i);
+        if alive && on(x, y, z, BLOCK / 4, BLOCK / 2) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Spawn an already-resolved item (mob loot, sapling rolls) rather than a block
@@ -12412,7 +12470,7 @@ fn block_particle_color(b: u8) -> (u8, u8, u8) {
         WATER | WATER_F1..=WATER_F7 => (70, 110, 200),
         SNOW => (232, 234, 244),
         LAVA | LAVA_F1..=LAVA_F3 | FIRE => (220, 110, 40),
-        STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | BUTTON | REPEATER => {
+        STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | BUTTON | REPEATER | PLATE_S => {
             (132, 132, 132)
         }
         _ => (140, 122, 102),
@@ -15085,6 +15143,9 @@ fn icon_tile(item: u8) -> u8 {
         LEVER => tex::T_I_LEVER,
         BUTTON => tex::T_I_BUTTON,
         REPEATER => tex::T_I_REPEATER,
+        STICKY => tex::T_I_STICKY,
+        PLATE_S => tex::T_I_PLATE_S,
+        PLATE_W => tex::T_I_PLATE_W,
         FLINT_STEEL => tex::T_I_FLINT,
         BOTTLE => tex::T_I_BOTTLE,
         POTION_AWKWARD => tex::T_I_POT_AWKWARD,
@@ -16871,6 +16932,8 @@ static mut BOW_KICK: i32 = 0;
 
 /// Can a piston move this block? Not another piston, not the things that
 /// hold state in the world outside the cell (chests, furnaces), not fluids.
+#[inline(never)]
+#[optimize(size)]
 fn is_pushable(b: u8) -> bool {
     let k = kind_of(b);
     b != AIR
@@ -16901,8 +16964,8 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         CHEST | CRAFT_TABLE | JUKEBOX => 250,
         PLANK | FENCE | FENCE_GATE | DOOR_C | SIGN => 300,
         FURNACE => 350,
-        PISTON | PISTON_HEAD => 150,
-        LEVER | BUTTON => 50,
+        PISTON | STICKY | PISTON_HEAD => 150,
+        LEVER | BUTTON | PLATE_S | PLATE_W => 50,
         WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
         LADDER | RAIL | CACTUS | CINDERSTONE => 40,
         VOID_STONE => 900,
@@ -17293,6 +17356,9 @@ fn face_tile(block: u8, dir: usize) -> u8 {
         BUTTON => tex::T_STONE,
         REPEATER => tex::T_REPEATER,
         PISTON => tex::T_WOOD_TOP,
+        STICKY => tex::T_STICKY,
+        PLATE_S => tex::T_STONE,
+        PLATE_W => tex::T_PLANK,
         TNT => tex::T_TNT,               // red body with a white band
         WHEAT => tex::T_LEAVES,          // young crop: green
         WHEAT_RIPE => tex::T_WHEAT_RIPE, // golden stalks
@@ -17655,6 +17721,7 @@ const WOOL_NAMES: [&str; 16] = [
     "BLACK WOOL",
 ];
 
+/// The name of an item (not of a cell: pass `kind_of` it).
 fn block_name(block: u8) -> &'static str {
     if is_wool(block) {
         return WOOL_NAMES[wool_color(block) as usize];
@@ -17664,7 +17731,7 @@ fn block_name(block: u8) -> &'static str {
         // The tier is part of the name: a diamond pickaxe is not a pickaxe.
         return TOOL_NAMES[(class - 1) as usize][(tier - 1) as usize];
     }
-    match kind_of(block) {
+    match block {
         GRASS => "GRASS",
         DIRT => "DIRT",
         STONE => "STONE",
@@ -17715,6 +17782,9 @@ fn block_name(block: u8) -> &'static str {
         WIRE => "WIRE",
         TORCH => "TORCH",
         PISTON | PISTON_HEAD => "PISTON",
+        STICKY => "STICKY PISTON",
+        PLATE_S => "STONE PLATE",
+        PLATE_W => "WOOD PLATE",
         TNT => "TNT",
         WHEAT | WHEAT_RIPE | WHEAT_ITEM => "WHEAT",
         SEEDS => "SEEDS",
@@ -17781,19 +17851,14 @@ fn drop_of(block: u8) -> u8 {
     }
 }
 
-fn inv_add(block: u8) {
-    let d = drop_of(block);
-    if d != AIR {
-        inv_give(d, 1);
-    }
+fn inv_add(item: u8) {
+    inv_give(item, 1);
 }
 
-/// Normalise a block-state cell id to its item kind, while keeping real tool
-/// item ids (which live above the block-state palette).
+/// The item, or AIR for an id that is none. A cell has to go through `drop_of`
+/// first: below 128 and past it alike, its id can be another thing's item.
 pub(crate) fn normalize_item(item: u8) -> u8 {
-    if (item as usize) < BLOCK_KINDS {
-        kind_of(item)
-    } else if inventory::is_tool_item(item) {
+    if inventory::is_valid_item(item) {
         item
     } else {
         AIR
@@ -18213,11 +18278,11 @@ fn block_hardness100(block: u8) -> i32 {
         LEAVES | SNOW | BED => 20,
         GLASS | LUMISTONE => 30,
         LADDER | RAIL | CACTUS | CINDERSTONE => 40,
-        LEVER | BUTTON => 50,
+        LEVER | BUTTON | PLATE_S | PLATE_W => 50,
         DIRT | SAND | SINK_SAND => 50,
         GRASS | CLAY => 60,
         WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
-        STONE | PISTON | PISTON_HEAD => 150,
+        STONE | PISTON | STICKY | PISTON_HEAD => 150,
         WOOD | PLANK | COBBLE | BRICK | FENCE | FENCE_GATE | JUKEBOX | SIGN => 200,
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200, // cobblestone slab and stairs
         CHEST | CRAFT_TABLE => 250,
@@ -18243,7 +18308,7 @@ fn can_harvest(_p: &Player, block: u8) -> bool {
     let (class, tier) = held_tool();
     match kind_of(block) {
         STONE | COBBLE | BRICK | SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | FURNACE
-        | ENCHANT | CINDERSTONE | VOID_STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE
+        | PLATE_S | ENCHANT | CINDERSTONE | VOID_STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE
         | OBSIDIAN => class == TOOL_PICK && tier >= mine_min_tier(block).max(1),
         SNOW => class == TOOL_SHOVEL && tier >= 1,
         _ => true,
@@ -18287,7 +18352,7 @@ fn break_ticks(p: &Player, block: u8, h100: i32, wet_head: bool, grounded: bool)
 /// nothing. ponytail: one generic tool, so tier stands in for tool class.
 fn mine_min_tier(block: u8) -> u8 {
     match kind_of(block) {
-        STONE | COBBLE | PISTON | PISTON_HEAD | FURNACE | COAL_ORE | ENCHANT => 1,
+        STONE | COBBLE | PISTON | STICKY | PISTON_HEAD | PLATE_S | FURNACE | COAL_ORE | ENCHANT => 1,
         IRON_ORE => 2,
         GOLD_ORE | DIAMOND_ORE => 3,
         OBSIDIAN => 4, // diamond only, as in Java
@@ -18344,10 +18409,10 @@ const TOOL_SWORD: u8 = 4;
 fn tool_for(block: u8) -> u8 {
     match kind_of(block) {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | ENCHANT | SLAB | STAIRS_N | STAIRS_E
-        | STAIRS_S | STAIRS_W | PISTON | PISTON_HEAD | CINDERSTONE | VOID_STONE | COAL_ORE
+        | STAIRS_S | STAIRS_W | PISTON | STICKY | PISTON_HEAD | PLATE_S | CINDERSTONE | VOID_STONE | COAL_ORE
         | IRON_ORE | GOLD_ORE | DIAMOND_ORE => TOOL_PICK,
         WOOD | PLANK | FENCE | FENCE_GATE | CHEST | CRAFT_TABLE | JUKEBOX | SIGN | DOOR_C | LADDER
-        | BED => TOOL_AXE,
+        | PLATE_W | BED => TOOL_AXE,
         GRASS | DIRT | SAND | SINK_SAND | SNOW | CLAY => TOOL_SHOVEL,
         _ => TOOL_NONE,
     }

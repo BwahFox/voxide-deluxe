@@ -20,6 +20,8 @@ pub const TAB_COUNT: usize = 4;
 pub const CRAFT_TAB_COUNT: usize = 4;
 /// All inventory-catalogue entries in one file (item ids 1..=127).
 pub const MAX_CATALOG: usize = 128;
+/// Item ids a layout may name (`inventory::ITEM_KINDS`).
+pub const ITEM_LIMIT: usize = 131;
 /// Furnace UI item-list entries.
 pub const MAX_FURNACE: usize = 16;
 /// Crafting recipes in one layout revision.
@@ -112,7 +114,7 @@ pub fn validate(buf: &[u8]) -> bool {
     }
     let mut i = 0;
     while i < total {
-        if buf[OFF_TAB_ITEMS + i] as usize >= 128 {
+        if buf[OFF_TAB_ITEMS + i] as usize >= ITEM_LIMIT {
             return false;
         }
         i += 1;
@@ -123,7 +125,7 @@ pub fn validate(buf: &[u8]) -> bool {
     }
     i = 0;
     while i < nf {
-        if buf[OFF_FURNACE_ITEMS + i] as usize >= 128 {
+        if buf[OFF_FURNACE_ITEMS + i] as usize >= ITEM_LIMIT {
             return false;
         }
         i += 1;
@@ -140,10 +142,10 @@ pub fn validate(buf: &[u8]) -> bool {
         if r.n_in > 2 || r.tab as usize >= CRAFT_TAB_COUNT {
             return false;
         }
-        if r.n_in >= 1 && r.in_item[0] as usize >= 128 && r.in_item[0] != 0 {
+        if r.n_in >= 1 && r.in_item[0] as usize >= ITEM_LIMIT && r.in_item[0] != 0 {
             return false;
         }
-        if r.n_in == 2 && (r.in_item[1] as usize >= 128 || r.in_item[1] == 0) {
+        if r.n_in == 2 && (r.in_item[1] as usize >= ITEM_LIMIT || r.in_item[1] == 0) {
             return false;
         }
         let label = &buf[OFF_LABELS + i * LABEL_LEN..OFF_LABELS + (i + 1) * LABEL_LEN];

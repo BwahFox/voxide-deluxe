@@ -10,11 +10,23 @@
   holds two ingredients). They do not lock.
 - **Stone buttons.** On the side of a block: L2 gives power for a second.
   Recipe: 1 stone.
+- **Sticky pistons.** A piston that brings back the block it touches. Recipe: a
+  piston and a magma paste (there are no slimes to give a slimeball).
+- **Pressure plates.** Stone (2 stone) feels you and the creatures, wood
+  (2 planks) also drops, arrows, boats and carts. They let go within a second of
+  the last step.
+- **Room for more blocks.** The byte a cell is stored in had run out of values.
+  Blocks may now use the 40 that only items had (a stick is never a block), so an
+  item and a cell are two id spaces: `kind_of` takes a cell, never an item. 26
+  are still free.
+- **`make demo-audit` replays the takes side by side**, each on its own disc: about
+  5 minutes for the shipped seven on 12 cores, where it took 11.
 - **An empty bottle can no longer be placed.** L2 on a block put it in the world
   as a white cube.
 - **Saves are VOXS v30.** The layout is v29's; the new number makes a 1.3 build
-  refuse the card instead of deleting its repeaters and buttons. v29, v28, v26
-  and v25 saves still load. Item layout revision 3 holds the two items.
+  refuse the card instead of deleting its new blocks. v29, v28, v26
+  and v25 saves still load. Item layout revision 3 holds the
+  new items.
 - **The PC download has its sounds, music, layouts and demos.** The release zip
   held only the two programs, so a copy run outside the repository was mute and
   had no disc demos. The packaging step now adds the `assets/` files the game

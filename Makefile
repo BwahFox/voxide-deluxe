@@ -239,12 +239,15 @@ AUDIT_STEPS ?= 500000000000
 AUDIT_TIMEOUT ?= 1800
 AUDIT_PGO_VARIANT ?= hot=500
 AUDIT_TOOL = cd "$(ROOT)/tools/voxide-tools" && cargo run -q --release --locked --bin demo-audit --
+# Every take gets a disc of its own and they replay side by side (AUDIT_JOBS at
+# once, 0 for one per core): see tools/demo-audit.sh.
+AUDIT_JOBS ?= 0
 demo-audit:
 	@$(MAKE) --no-print-directory compile FEATURES=demo-audit PGO_VARIANT=$(AUDIT_PGO_VARIANT)
-	@$(MAKE) --no-print-directory pack PACK_FLAGS=--diag \
-		PACK_DEMOS_DIR="$(AUDIT_DEMOS)" PACK_EXE="$(EXE)" PACK_OUT="$(AUDIT_DIR)/voxide.bin"
-	@$(AUDIT_TOOL) --disc "$(AUDIT_DIR)/voxide.bin" --tapes "$(AUDIT_TAPES)" \
-		--frontend "$(FRONTEND)" --steps $(AUDIT_STEPS) --timeout-secs $(AUDIT_TIMEOUT)
+	@cd "$(ROOT)/tools/voxide-tools" && cargo build -q --release --locked --bin demo-audit
+	@ROOT="$(ROOT)" EXE="$(EXE)" OUT="$(AUDIT_DIR)" DEMOS="$(AUDIT_DEMOS)" TAPES="$(AUDIT_TAPES)" \
+		FRONTEND="$(FRONTEND)" STEPS=$(AUDIT_STEPS) TIMEOUT=$(AUDIT_TIMEOUT) JOBS=$(AUDIT_JOBS) \
+		"$(ROOT)/tools/demo-audit.sh"
 
 demo-bless:
 	@$(MAKE) --no-print-directory compile FEATURES=demo-audit PGO_VARIANT=$(AUDIT_PGO_VARIANT)

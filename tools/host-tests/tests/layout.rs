@@ -52,11 +52,11 @@ fn committed_layout1_adds_the_vehicle_recipes() {
 }
 
 #[test]
-fn committed_layout3_adds_the_button_and_the_repeater() {
+fn committed_layout3_adds_the_redstone_blocks() {
     assert!(validate(LAYOUT2) && validate(LAYOUT3));
     assert_eq!(id(LAYOUT3), Some(3));
-    assert_eq!(recipe_count(LAYOUT3), recipe_count(LAYOUT2) + 2);
-    for k in [47, 126] {
+    assert_eq!(recipe_count(LAYOUT3), recipe_count(LAYOUT2) + 5);
+    for k in [47, 126, 128, 129, 130] {
         assert!(!tab_items(LAYOUT2, 0).contains(&k));
         assert!(tab_items(LAYOUT3, 0).contains(&k));
         assert!((0..recipe_count(LAYOUT3)).any(|i| recipe_at(LAYOUT3, i).unwrap().out == k));

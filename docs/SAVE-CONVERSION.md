@@ -7,8 +7,11 @@ From VOXS **v25** onward, new builds keep a rolling compatibility window of the
 current save format plus the **previous two released formats**:
 
 - **v30** (1.4) reads **v29**, **v28**, **v26** and **v25** saves on load and
-  changes no byte of the layout. It fences off the repeater and button cells,
-  which 1.3 would turn into AIR. Id 47 was the one-block open door of the oldest
+  changes no byte of the layout. It fences off the cells of 1.4's redstone
+  blocks, which 1.3 would turn into AIR or, below 128, into cubes: the sticky
+  piston and the pressure plates use ids that only items had (`SHARED` in
+  `bstate.rs`). An older save can hold such an id only as 1.3's misplaced empty
+  bottle (78), and it loads as AIR. Id 47 was the one-block open door of the oldest
   saves and is a button from v30 on, so the version decides which it is
   (`bstate::migrate_pre30` against `bstate::migrate`).
 - **v29** (1.3) reads and converts **v28**, **v26** and **v25** saves on load.
