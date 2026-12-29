@@ -23,3 +23,14 @@ Mean busy cycles per rendered frame (K); 60 fps needs 565 or less.
 | profile taken again on this code | 621 | 639 | 642 | 696 | 549 | 366 | 522 | yes |
 | lever: VOXIDE_WARP=2 through the software near path | 759 | 789 | 736 | 813 | 630 | 417 | 604 | off: +100-150K a frame |
 | near grid points prepared once, clipper out of line | 617 | 635 | 636 | 685 | 545 | 360 | 518 | yes, pictures identical |
+| lever: VOXIDE_WARP=3 through the software near path | 906 | 977 | 896 | 1036 | 743 | 518 | 730 | off: +150-350K a frame |
+
+Shaped blocks (fences, doors, beds), take SLEEP (a fenced bedroom at night), mean busy:
+1338K before; 826K once shapes stop being worked out after the 128-quad pool is full
+and back faces are rejected before setup; 835K with hidden rail ends dropped, which
+costs no less there because the freed quads go to a fence further off.
+
+DEMO7 whole take (24,085 frames, fire in the trees), near-path build: mean 795K,
+p50 661K, p99 2074K, 12% of frames over two vblanks. Not directly comparable with the
+1.4.0 run of the same take (1209K, 919K, 5257K, 32.9%): that bench still ran the audit
+hash every 60 ticks, which made some of its slowest frames.

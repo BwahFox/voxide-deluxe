@@ -11083,6 +11083,12 @@ fn render_plants(cam: &Camera, tick: u32) {
             if pass == 1 && near_shape(cam, wx, wy, wz) {
                 return;
             }
+            // With the quads used up nothing more of a shape can be drawn, and a
+            // fenced field used to work out hundreds of faces past that point.
+            // A sign's words are not in that pool.
+            if unsafe { PLANT_N } >= MAX_PLANT_QUADS && !bstate::is_sign(blk) {
+                return;
+            }
             if !cell_in_view(cam, wx, wy, wz) {
                 return;
             }
@@ -11614,9 +11620,20 @@ fn turned_uv(u: (u8, u8), v: (u8, u8), t: u8) -> [(u8, u8); 4] {
 #[inline(never)]
 fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32, bias: i32) {
     let mut dir = 0usize;
+    // The same test as emit_part_face's, for all six faces before any is set up.
+    let edge = |axis: usize| {
+        let (o, c) = match axis {
+            0 => (wx, cam.x),
+            1 => (wy, cam.y),
+            _ => (wz, cam.z),
+        };
+        let (lo, hi) = (p.b[axis] as i32 * 4, p.b[axis + 3] as i32 * 4);
+        (c > o + hi - 8) as u32 | ((c < o + lo + 8) as u32) << 1
+    };
+    let facing = edge(0) | edge(1) << 2 | edge(2) << 4;
     while dir < 6 {
         let tile = p.tile[dir];
-        if tile != shape::NO_TILE {
+        if facing >> dir & 1 != 0 && tile != shape::NO_TILE {
             emit_part_face(cam, p, dir, wx, wy, wz, bias);
         }
         dir += 1;
