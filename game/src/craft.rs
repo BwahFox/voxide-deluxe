@@ -596,3 +596,9 @@ fn hints(font: &FontAtlas, tiers: bool, grid: bool, all: bool) {
         hint_item(font, x, y3, "R2", PS_KEY, "GRID");
     }
 }
+
+/// This seat's half of the screens' state (see duo.rs).
+#[cfg(feature = "duo")]
+pub fn seat_statics() {
+    crate::seat_swap!(TO_GRID, COL, TIER, HOLD_T, HOLD_RI, NAV_T);
+}

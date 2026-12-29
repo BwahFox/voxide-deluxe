@@ -21,6 +21,17 @@ static mut YAW: [u16; MAX_VEH] = [0; MAX_VEH];
 static mut VX: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut VZ: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut RIDING: i8 = -1;
+/// What the other seat rides (the duo build), kept by `set_riding_other`.
+static mut RIDING_OTHER: i8 = -1;
+
+fn riding_other() -> i32 {
+    if crate::duo::ON { unsafe { RIDING_OTHER as i32 } } else { -1 }
+}
+
+#[cfg(feature = "duo")]
+pub fn set_riding_other(i: i32) {
+    unsafe { RIDING_OTHER = i as i8 };
+}
 static mut WAKE_T: u16 = 0;
 static mut TURN_TARGET: [u16; MAX_VEH] = [0; MAX_VEH];
 static mut TURNING: [bool; MAX_VEH] = [false; MAX_VEH];
@@ -296,6 +307,13 @@ pub fn tick(player: &mut Player, forward: i32, strafe: i32) {
     let dim = world::dimension();
     let mut i = 0;
     while i < MAX_VEH {
+        // Each player steps what he rides; the rest is the first pass's.
+        if crate::duo::ON
+            && (riding_other() == i as i32 || (riding() != i as i32 && !crate::duo::first_pass()))
+        {
+            i += 1;
+            continue;
+        }
         // A vehicle stands still while its chunk is not loaded: the empty chunk
         // reads as air, and a boat would sink through it.
         if unsafe {
@@ -902,4 +920,10 @@ pub fn render(cam: &Camera, count: &mut usize) {
         }
         i += 1;
     }
+}
+
+/// This seat's half of the screens' state (see duo.rs).
+#[cfg(feature = "duo")]
+pub fn seat_statics() {
+    crate::seat_swap!(RIDING, WAKE_T);
 }

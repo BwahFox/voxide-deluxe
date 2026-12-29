@@ -331,6 +331,7 @@ pub fn reload<F: FnMut(usize, usize)>(dim: u8, extra: i32, bx: i32, bz: i32, mut
 #[optimize(size)]
 pub fn prepare_new_world(extra: i32) {
     fluid_reset();
+    duo_forget();
     unsafe {
         SEED_XTRA = extra;
         let mut s = 0;
@@ -573,6 +574,9 @@ fn in_render_range(s: usize) -> bool {
     unsafe {
         if !CHUNKS[s].loaded {
             return false;
+        }
+        if crate::duo::ON {
+            return duo_wanted(CHUNKS[s].cx, CHUNKS[s].cz);
         }
         (CHUNKS[s].cx - PLAYER_CX).abs() <= RENDER_R && (CHUNKS[s].cz - PLAYER_CZ).abs() <= RENDER_R
     }
@@ -1236,9 +1240,157 @@ fn lidx(lx: usize, ly: usize, lz: usize) -> usize {
 
 #[inline]
 fn slot(cx: i32, cz: i32) -> usize {
+    if crate::duo::ON {
+        return duo_slot(cx, cz);
+    }
     let sx = cx.rem_euclid(GRID) as usize;
     let sz = cz.rem_euclid(GRID) as usize;
     sz * GRIDU + sx
+}
+
+// ---- The duo build's ring (duo.rs): the four chunks nearest each player.
+//
+// Two rings of nine do not fit in RAM. At half the draw distance they need not:
+// the 2x2 of chunks nearest a player always reaches 8 blocks past him, so two
+// players anywhere need at most 8 of the 9 chunks. A chunk has no fixed slot
+// here; `slot` looks for it.
+
+/// Lowest chunk of each seat's 2x2, and the block column he stands in.
+static mut CORNER: [(i32, i32); 2] = [(0, 0); 2];
+static mut STAND: [(i32, i32); 2] = [(0, 0); 2];
+/// Where each (cx & 7, cz & 7) was put last: `slot`'s first guess.
+static mut SLOT_HINT: [u8; 64] = [0; 64];
+/// How far past the point where another pair of chunks is nearer the old pair
+/// is kept, in blocks: pacing over that point must not make chunks each time.
+const CORNER_KEEP: i32 = 2;
+
+fn corner_of(old: i32, b: i32) -> i32 {
+    let from = old * CW + CW / 2;
+    if b >= from - CORNER_KEEP && b < from + CW + CORNER_KEEP {
+        old
+    } else {
+        floor_div(b - CW / 2, CW)
+    }
+}
+
+fn stand(seat: usize, bx: i32, bz: i32) {
+    unsafe {
+        let c = CORNER[seat];
+        CORNER[seat] = (corner_of(c.0, bx), corner_of(c.1, bz));
+        STAND[seat] = (bx, bz);
+    }
+}
+
+/// Both players are at (bx, bz): a world opening, a journey.
+pub fn gather(bx: i32, bz: i32) {
+    if crate::duo::ON {
+        stand(0, bx, bz);
+        stand(1, bx, bz);
+    }
+}
+
+/// The `k`th of the eight chunks the players need (the two fours may overlap).
+fn duo_wants(k: usize) -> (i32, i32) {
+    let c = unsafe { CORNER[k >> 2] };
+    (c.0 + (k & 1) as i32, c.1 + (k >> 1 & 1) as i32)
+}
+
+fn duo_wanted(cx: i32, cz: i32) -> bool {
+    let near = |c: (i32, i32)| (cx - c.0) as u32 <= 1 && (cz - c.1) as u32 <= 1;
+    unsafe { near(CORNER[0]) || near(CORNER[1]) }
+}
+
+fn resident(cx: i32, cz: i32) -> bool {
+    let s = slot(cx, cz);
+    unsafe { CHUNKS[s].loaded && CHUNKS[s].cx == cx && CHUNKS[s].cz == cz }
+}
+
+#[inline(always)]
+fn duo_slot(cx: i32, cz: i32) -> usize {
+    let s = unsafe { SLOT_HINT[(cx & 7 | (cz & 7) << 3) as usize] } as usize;
+    if unsafe { CHUNKS[s].cx == cx && CHUNKS[s].cz == cz } {
+        s
+    } else {
+        duo_find(cx, cz)
+    }
+}
+
+/// The slot chunk (cx, cz) is in, or slot 0 -- which then holds another chunk,
+/// and every caller checks.
+#[inline(never)]
+fn duo_find(cx: i32, cz: i32) -> usize {
+    let mut s = 0;
+    while s < NCHUNKS {
+        if unsafe { CHUNKS[s].cx == cx && CHUNKS[s].cz == cz } {
+            unsafe { SLOT_HINT[(cx & 7 | (cz & 7) << 3) as usize] = s as u8 };
+            return s;
+        }
+        s += 1;
+    }
+    0
+}
+
+/// The slot to make chunk (cx, cz) in: its own if it has one, else the unwanted
+/// chunk farthest from both players. There is always one: eight are wanted.
+#[inline(never)]
+fn duo_claim(cx: i32, cz: i32) -> usize {
+    let (mut best, mut best_d) = (0, -1);
+    let mut s = 0;
+    unsafe {
+        while s < NCHUNKS {
+            let c = &CHUNKS[s];
+            if c.cx == cx && c.cz == cz {
+                best = s;
+                break;
+            }
+            let d = if !c.loaded {
+                i32::MAX
+            } else if duo_wanted(c.cx, c.cz) {
+                -1
+            } else {
+                chunk_gap(c.cx, c.cz)
+            };
+            if d > best_d {
+                best = s;
+                best_d = d;
+            }
+            s += 1;
+        }
+        SLOT_HINT[(cx & 7 | (cz & 7) << 3) as usize] = best as u8;
+        // Marked now, so no other lookup finds the chunk that was here.
+        CHUNKS[best].cx = cx;
+        CHUNKS[best].cz = cz;
+    }
+    best
+}
+
+/// No slot holds a chunk any more: give each a place no lookup asks for.
+fn duo_forget() {
+    if crate::duo::ON {
+        let mut s = 0;
+        while s < NCHUNKS {
+            unsafe {
+                CHUNKS[s].cx = i32::MIN + s as i32;
+                CHUNKS[s].cz = i32::MIN;
+            }
+            s += 1;
+        }
+    }
+}
+
+/// Every chunk the loaded ring should have, `f(cx, cz)` until it returns false.
+fn ring(mut f: impl FnMut(i32, i32) -> bool) {
+    let mut k = 0;
+    while k < 8 {
+        let (cx, cz) = duo_wants(k);
+        // The other four may have named it already.
+        let c = unsafe { CORNER[0] };
+        let twice = k >= 4 && (cx - c.0) as u32 <= 1 && (cz - c.1) as u32 <= 1;
+        if !twice && !f(cx, cz) {
+            return;
+        }
+        k += 1;
+    }
 }
 
 // --- fixed-point value noise ---
@@ -2641,7 +2793,24 @@ fn sync_init(wx: i32, wz: i32, progress: &mut dyn FnMut(usize, usize)) {
     }
     let total = (NCHUNKS * 2) as usize; // gen ticks + mesh ticks (upper bound)
     let mut done = 0usize;
-    let boot_r = GRID / 2;
+    if crate::duo::ON {
+        // A chunk half made or half meshed belongs to the world left behind.
+        unsafe {
+            GEN_S = usize::MAX;
+            MESH_S = usize::MAX;
+            EDIT_MESH_S = usize::MAX;
+            MESH_SCRATCH_OWNER = usize::MAX;
+        }
+        duo_forget();
+        gather(wx, wz);
+        ring(|cx, cz| {
+            gen_chunk(duo_claim(cx, cz), cx, cz);
+            done += 1;
+            progress(done, total);
+            true
+        });
+    }
+    let boot_r = if crate::duo::ON { -1 } else { GRID / 2 };
     let mut j = -boot_r;
     while j <= boot_r {
         let mut i = -boot_r;
@@ -3577,10 +3746,14 @@ pub fn explode(x: i32, y: i32, z: i32, power: i32, seed: u32) -> bool {
             fz: (z - cz * BLOCK) << 10,
             power,
             seed,
-            near: (floor_div(cx, CW) - PLAYER_CX)
-                .abs()
-                .max((floor_div(cz, CW) - PLAYER_CZ).abs())
-                <= RENDER_R,
+            near: if crate::duo::ON {
+                duo_wanted(floor_div(cx, CW), floor_div(cz, CW))
+            } else {
+                (floor_div(cx, CW) - PLAYER_CX)
+                    .abs()
+                    .max((floor_div(cz, CW) - PLAYER_CZ).abs())
+                    <= RENDER_R
+            },
         };
         BQ_LEN += 1;
     }
@@ -6426,7 +6599,7 @@ pub fn update_view_rects(cam: &Camera, rows: [[i32; 3]; 3]) {
     // Tangents of the half angles, with four pixels to spare for the seam seal,
     // and the far plane a block further than the farthest face centre drawn.
     let tx = (crate::proj_cx() as i32 + 4) * 256 / PROJ_H;
-    let ty = 124 * 256 / PROJ_H;
+    let ty = (crate::mid_y() as i32 + 4) * 256 / PROJ_H;
     let far = crate::DRAW_BLOCKS + 1;
     let mut c = [[0i32; 3]; 4];
     let mut i = 0;
@@ -6915,6 +7088,8 @@ pub fn boot_prepare(wx: i32, wz: i32) {
         }
         PLAYER_CX = floor_div(wx, CW);
         PLAYER_CZ = floor_div(wz, CW);
+        duo_forget();
+        gather(wx, wz);
     }
 }
 
@@ -6965,6 +7140,9 @@ pub fn recenter(wx: i32, wz: i32) {
         PLAYER_BX = wx;
         PLAYER_BZ = wz;
     }
+    if crate::duo::ON {
+        stand(crate::duo::seat(), wx, wz);
+    }
     free_far_slots(); // give back slots of chunks now out of view
                       // Start the amortized gen of at most ONE missing chunk (gen_tick fills it over
                       // ~8 frames, then it meshes; all beyond the far plane, so it loads before it's
@@ -6976,9 +7154,18 @@ pub fn recenter(wx: i32, wz: i32) {
     }
     // Pick the NEAREST missing chunk so the chunks the player is about to see are
     // generated before the ones at the far edge of the ring.
-    let half = GRID / 2;
+    let half = if crate::duo::ON { -1 } else { GRID / 2 };
     let mut best_d = i32::MAX;
     let (mut best_cx, mut best_cz) = (0, 0);
+    if crate::duo::ON {
+        ring(|cx, cz| {
+            if !resident(cx, cz) && chunk_gap(cx, cz) < best_d {
+                best_d = chunk_gap(cx, cz);
+                (best_cx, best_cz) = (cx, cz);
+            }
+            true
+        });
+    }
     let mut j = -half;
     while j <= half {
         let mut i = -half;
@@ -7004,7 +7191,11 @@ pub fn recenter(wx: i32, wz: i32) {
         // column-batch per frame). With RENDER_R one ring wider than the draw
         // distance, this chunk is beyond the far plane and finishes (gen + mesh)
         // before the player can see it -- smooth AND complete.
-        let s = slot(best_cx, best_cz);
+        let s = if crate::duo::ON {
+            duo_claim(best_cx, best_cz)
+        } else {
+            slot(best_cx, best_cz)
+        };
         unsafe {
             if MESH_S == s {
                 abort_stream_mesh();
@@ -7190,6 +7381,24 @@ pub fn stream_backlog() -> (u32, u32) {
             far += 1;
         }
         let mesh_s = MESH_S;
+        if crate::duo::ON {
+            ring(|cx, cz| {
+                let s = slot(cx, cz);
+                let there = resident(cx, cz);
+                let holed = !there || CHUNKS[s].face_slot == NO_SLOT;
+                if holed || mesh_s == s || CHUNKS[s].dirty {
+                    // The ring ends where the view does: it is a hole he could
+                    // see as soon as he is a few blocks nearer.
+                    if holed && chunk_gap(cx, cz) < SEE_BLOCKS {
+                        near += 1;
+                    } else {
+                        far += 1;
+                    }
+                }
+                true
+            });
+            return (near, far);
+        }
         let half = GRID / 2;
         let mut j = -half;
         while j <= half {
@@ -7241,6 +7450,14 @@ pub enum LoadStage {
 #[inline(never)]
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 pub fn load_stage() -> LoadStage {
+    if crate::duo::ON {
+        let mut all = true;
+        ring(|cx, cz| {
+            all = resident(cx, cz);
+            all
+        });
+        return if all { LoadStage::Meshes } else { LoadStage::Terrain };
+    }
     unsafe {
         let half = GRID / 2;
         let mut j = -half;
@@ -7272,10 +7489,15 @@ const SEE_BLOCKS: i32 = crate::DRAW_BLOCKS - 2;
 /// (cx, cz), by the larger of the two axes.
 #[inline(always)]
 fn chunk_gap(cx: i32, cz: i32) -> i32 {
-    let (bx, bz) = unsafe { (PLAYER_BX, PLAYER_BZ) };
-    let dx = (cx * CW - bx).max(bx - (cx * CW + CW - 1)).max(0);
-    let dz = (cz * CW - bz).max(bz - (cz * CW + CW - 1)).max(0);
-    dx.max(dz)
+    let gap = |(bx, bz): (i32, i32)| {
+        let dx = (cx * CW - bx).max(bx - (cx * CW + CW - 1)).max(0);
+        let dz = (cz * CW - bz).max(bz - (cz * CW + CW - 1)).max(0);
+        dx.max(dz)
+    };
+    if crate::duo::ON {
+        return unsafe { gap(STAND[0]).min(gap(STAND[1])) };
+    }
+    gap(unsafe { (PLAYER_BX, PLAYER_BZ) })
 }
 
 static mut ALLOW_CLAIM: bool = true;
@@ -7569,7 +7791,7 @@ fn plane_in_frustum(
     // loop (iterating faces the per-face cull then discards, ~85% of all
     // iterated faces at a 28-block draw) into one MVMVA per plane.
     let zf = c.z + r;
-    if (c.y.abs() - r) * PROJ_H > zf * 200 {
+    if (c.y.abs() - r) * PROJ_H > zf * crate::cull_y() {
         return 0;
     }
     if (c.x.abs() - r) * PROJ_H > zf * crate::proj_cx() as i32 {
@@ -7578,7 +7800,7 @@ fn plane_in_frustum(
     let zn = c.z - r;
     if zn > 0
         && c.z + r <= far_lim
-        && (c.y.abs() + r) * PROJ_H <= zn * 200
+        && (c.y.abs() + r) * PROJ_H <= zn * crate::cull_y()
         && (c.x.abs() + r) * PROJ_H <= zn * crate::proj_cx() as i32
     {
         2
@@ -8064,7 +8286,7 @@ fn chunk_faces(
                 // paper over the min-corner sampling above).
                 let zs = z2 + r;
                 if zs > 0 {
-                    if (c.y.abs() - r) * PROJ_H > zs * 200 {
+                    if (c.y.abs() - r) * PROJ_H > zs * crate::cull_y() {
                         fc!(5, 1);
                         continue;
                     }

@@ -327,7 +327,10 @@ const NO_ARROW: Arrow = Arrow {
 
 static mut MOBS: [Mob; CAP] = [DEAD; CAP];
 static mut ARROWS: [Arrow; ARROW_CAP] = [NO_ARROW; ARROW_CAP];
-static mut HAZARD_DMG: i32 = 0; // arrow hits + blast damage to the player this frame
+static mut HAZARD_DMG: i32 = 0;
+/// The same for seat 1 (the duo build).
+static mut HAZARD_2: i32 = 0;
+// // arrow hits + blast damage to the player this frame
 static mut SPAWN_TIMER: u16 = secs(2) as u16;
 static mut RNG: LcgRng = LcgRng::new(0x1234_5678);
 static mut XP_DROPS: u16 = 0; // experience from kills, drained by main
@@ -1041,7 +1044,13 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
             SPAWN_TIMER -= 1;
         } else {
             if count_alive() < CAP {
-                try_spawn(px, pz, sky);
+                // Around each player in turn.
+                let p = if crate::duo::ON {
+                    crate::duo::position(rng() as usize >> 4 & 1)
+                } else {
+                    (px, 0, pz)
+                };
+                try_spawn(p.0, p.2, sky);
             }
             SPAWN_TIMER = secs(3) as u16;
         }
@@ -1064,6 +1073,13 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
     let mut i = 0;
     while i < CAP {
         if unsafe { MOBS[i].alive } {
+            // Each mob deals with the player nearest to it.
+            let (px, py, pz) = if crate::duo::ON {
+                let m = unsafe { &MOBS[i] };
+                crate::duo::position(crate::duo::nearest(m.x, m.z))
+            } else {
+                (px, py, pz)
+            };
             step_mob(i, px, py, pz, night);
             // Idle voices: each slot mutters on its own ~15 s cycle (offset per
             // slot so the field never speaks in chorus), only when the player
@@ -1800,6 +1816,20 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
                         dead = true;
                         crate::sfx::arrow_hit(((ax - px).abs() + (az - pz).abs()) / BLOCK);
                     }
+                } else if crate::duo::ON {
+                    let mut s = 0;
+                    while s < 2 && !dead {
+                        let (px, py, pz) = crate::duo::position(s);
+                        if (ax - px).abs() < PLAYER_HALF_W + 8
+                            && (az - pz).abs() < PLAYER_HALF_W + 8
+                            && ay > py
+                            && ay < py + PLAYER_HEIGHT
+                        {
+                            hazard_to(s, 3 + (rng() % 3) as i32, true);
+                            dead = true;
+                        }
+                        s += 1;
+                    }
                 } else if (ax - px).abs() < PLAYER_HALF_W + 8
                     && (az - pz).abs() < PLAYER_HALF_W + 8
                     && ay > py
@@ -1828,11 +1858,26 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
     }
 }
 
+/// Harm waiting for the player of `seat`: added to what is there, or the larger.
+pub fn hazard_to(seat: usize, d: i32, add: bool) {
+    unsafe {
+        let h = if seat == 1 {
+            &mut *core::ptr::addr_of_mut!(HAZARD_2)
+        } else {
+            &mut *core::ptr::addr_of_mut!(HAZARD_DMG)
+        };
+        *h = if add { *h + d } else { (*h).max(d) };
+    }
+}
+
 /// Arrow + blast damage to the player this frame (taken and cleared).
 pub fn hazard_damage() -> i32 {
     if crate::mode::peaceful() {
         unsafe { HAZARD_DMG = 0 };
         return 0;
+    }
+    if crate::duo::seat() == 1 {
+        return unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(HAZARD_2)) };
     }
     unsafe {
         let d = HAZARD_DMG;

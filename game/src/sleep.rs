@@ -135,3 +135,9 @@ pub fn respawn_beside(bx: i32, by: i32, bz: i32) -> (i32, i32) {
     }
     (bx, bz)
 }
+
+/// This seat's half of the screens' state (see duo.rs).
+#[cfg(feature = "duo")]
+pub fn seat_statics() {
+    crate::seat_swap!(T, SKIP_DUE);
+}

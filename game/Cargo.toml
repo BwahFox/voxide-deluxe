@@ -9,6 +9,9 @@ path = "src/main.rs"
 
 [features]
 default = []
+# Two players on one screen: a program of its own, built from the same source
+# (src/duo.rs). Its draw distance is half the one-player build's.
+duo = []
 # Result receipts for the headless journeys (VOXIDE_GATE_STATE and the others): the gate disc has them,
 # a shipping build links none.
 receipts = ["psx-telemetry/receipts"]

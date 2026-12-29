@@ -1679,3 +1679,9 @@ pub fn draw_furnace(font: &FontAtlas, idx: usize, _player: &Player) {
     }
     slot_prompt(font);
 }
+
+/// This seat's half of the screens' state (see duo.rs).
+#[cfg(feature = "duo")]
+pub fn seat_statics() {
+    crate::seat_swap!(PAGE, CAT_PAGE, CUR_X, CUR_Y, CARRY, CARRY_FROM, OPEN_IDX, NAV_T, HOLD_T, ONESHOT);
+}

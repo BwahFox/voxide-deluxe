@@ -353,3 +353,9 @@ mod tests {
         assert!(crossed);
     }
 }
+
+/// This seat's half of the screens' state (see duo.rs).
+#[cfg(feature = "duo")]
+pub fn seat_statics() {
+    crate::seat_swap!(HELD, DRAWING, SINCE, FROM);
+}
