@@ -176,9 +176,9 @@ fn parse_block(s: &str) -> Option<u8> {
     if alias.is_some() {
         return alias;
     }
-    for k in 0..voxide_pc::BLOCK_KINDS as u8 {
-        if blocks::block_name(k).eq_ignore_ascii_case(s) {
-            return Some(k);
+    for k in 0..voxide_pc::bstate::KINDS as u8 {
+        if blocks::item_name(k).eq_ignore_ascii_case(s) {
+            return Some(voxide_pc::bstate::make(k, 0));
         }
     }
     None
@@ -523,7 +523,8 @@ impl Editor {
             }
             Tool::Pick => {
                 if let Some((_, b)) = self.top_at(x, z) {
-                    let k = voxide_pc::kind_of(b);
+                    // The kind's plain cell: a wall torch picks a standing one.
+                    let k = voxide_pc::bstate::make(voxide_pc::kind_of(b), 0);
                     if k != AIR {
                         self.block = k;
                         self.set_msg(format!("PICKED {}", blocks::block_name(k)));
@@ -1030,7 +1031,7 @@ impl Editor {
             if sel {
                 fb.outline(x, y, w, h, render::rgb(255, 240, 150));
             }
-            fb.draw_tile(cache, blocks::icon_tile(b), x + 6, y + 5, 1, (255, 255, 255));
+            fb.draw_tile(cache, blocks::icon_tile(voxide_pc::kind_of(b)), x + 6, y + 5, 1, (255, 255, 255));
         }
         // Top bar.
         fb.fill_rect(0, 0, W as i32, TOP_H, render::rgb(18, 22, 32));

@@ -85,7 +85,7 @@ fn build(src: &str) -> [u8; voxide_tools::layoutfile::FILE_LEN] {
                 let mut items = Vec::new();
                 for w in &words[6..] {
                     let v = parse_num(w, "item id");
-                    if v >= 128 {
+                    if v >= voxide_tools::layoutfile::ITEM_LIMIT as u32 {
                         fail(&format!("line {line_no}: item id {v} out of range"));
                     }
                     items.push(v as u8);
@@ -112,7 +112,7 @@ fn build(src: &str) -> [u8; voxide_tools::layoutfile::FILE_LEN] {
                 let mut items = Vec::new();
                 for w in &words[1..] {
                     let v = parse_num(w, "furnace item");
-                    if v >= 128 {
+                    if v >= voxide_tools::layoutfile::ITEM_LIMIT as u32 {
                         fail(&format!("line {line_no}: furnace item {v} out of range"));
                     }
                     items.push(v as u8);
@@ -130,8 +130,8 @@ fn build(src: &str) -> [u8; voxide_tools::layoutfile::FILE_LEN] {
                     .iter()
                     .map(|w| parse_num(w, "recipe field"))
                     .collect();
-                if nums[0] >= 128
-                    || nums[2] >= 128
+                if nums[0] >= voxide_tools::layoutfile::ITEM_LIMIT as u32
+                    || nums[2] >= voxide_tools::layoutfile::ITEM_LIMIT as u32
                     || nums[4] > 2
                     || nums[5] > 255
                     || nums[7] >= 4

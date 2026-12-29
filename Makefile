@@ -24,7 +24,7 @@ PSOXIDE_PROFILE_STEPS ?= 900000000
 PSOXIDE_START_PULSE ?= 0x0008@700+60
 
 .DEFAULT_GOAL := build
-.PHONY: help psoxide build compile pack music music-check layout-check disc gate-disc gate-symbols demo-audit demo-bless install release run smoke profile \
+.PHONY: tutorial-world help psoxide build compile pack music music-check layout-check disc gate-disc gate-symbols demo-audit demo-bless install release run smoke profile \
 	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check layout-check pc pc-test pc-run pc-map-editor
 
 help:
@@ -38,6 +38,7 @@ help:
 	@echo "  make pc-test    - run the PC port unit + CLI tests"
 	@echo "  make pc-run     - build and launch the PC port"
 	@echo "  make pc-map-editor - build the PC GUI map editor -> pc/target/release/voxide-map-editor"
+	@echo "  make tutorial-world - rebuild assets/worlds/TUTORIAL.VXS from its builder"
 	@echo "  make disc       - compile + pack dist/voxide.cue/.bin"
 	@echo "  make gate-disc  - compile + pack build/gate/voxide.cue/.bin and exact journey symbols"
 	@echo "  make demo-audit - replay the disc demos headlessly and diff their state tapes"
@@ -195,6 +196,11 @@ layout-check:
 		(cd "$(ROOT)/tools/voxide-tools" && cargo run -q --release --locked --bin convert-layout -- --src "$$src" --out "$$out" --check) || exit 1; \
 	done
 
+# The tutorial world is built by tools/voxide-tools/src/tutorial.rs and compiled
+# into the game.
+tutorial-world:
+	@cd tools/voxide-tools && cargo run -q --release --locked --bin make-tutorial
+
 # The release journey locates its small state block in the exact PS-X EXE
 # packed below. This route never installs into the user's game library.
 GATE_EXE ?= $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR)/$(TARGET)/release/voxide.exe,$(EXE))
@@ -243,12 +249,15 @@ AUDIT_STEPS ?= 500000000000
 AUDIT_TIMEOUT ?= 1800
 AUDIT_PGO_VARIANT ?= hot=500
 AUDIT_TOOL = cd "$(ROOT)/tools/voxide-tools" && cargo run -q --release --locked --bin demo-audit --
+# Every take gets a disc of its own and they replay side by side (AUDIT_JOBS at
+# once, 0 for one per core): see tools/demo-audit.sh.
+AUDIT_JOBS ?= 0
 demo-audit:
 	@$(MAKE) --no-print-directory compile FEATURES=demo-audit PGO_VARIANT=$(AUDIT_PGO_VARIANT)
-	@$(MAKE) --no-print-directory pack PACK_FLAGS=--diag \
-		PACK_DEMOS_DIR="$(AUDIT_DEMOS)" PACK_EXE="$(EXE)" PACK_OUT="$(AUDIT_DIR)/voxide.bin"
-	@$(AUDIT_TOOL) --disc "$(AUDIT_DIR)/voxide.bin" --tapes "$(AUDIT_TAPES)" \
-		--frontend "$(FRONTEND)" --steps $(AUDIT_STEPS) --timeout-secs $(AUDIT_TIMEOUT)
+	@cd "$(ROOT)/tools/voxide-tools" && cargo build -q --release --locked --bin demo-audit
+	@ROOT="$(ROOT)" EXE="$(EXE)" OUT="$(AUDIT_DIR)" DEMOS="$(AUDIT_DEMOS)" TAPES="$(AUDIT_TAPES)" \
+		FRONTEND="$(FRONTEND)" STEPS=$(AUDIT_STEPS) TIMEOUT=$(AUDIT_TIMEOUT) JOBS=$(AUDIT_JOBS) \
+		"$(ROOT)/tools/demo-audit.sh"
 
 demo-bless:
 	@$(MAKE) --no-print-directory compile FEATURES=demo-audit PGO_VARIANT=$(AUDIT_PGO_VARIANT)
@@ -379,8 +388,9 @@ PGO_MEASURE  = "$$PSOXIDE_PGO" measure --frontend "$(FRONTEND)" --image "$$PSOXI
 # pre-v25 demo path was retired, less 5,040 B for the crater log and the edit
 # replay; then 46,440 B free after the mine demo's playback/join work spent
 # another 5,616 B. `ARENA_PER_SLOT` 1150 -> 1000 is the next lever (9,000 B, see
-# `docs/RAM.md`).
-PGO_RAM_FLOOR ?= 42616
+# `docs/RAM.md`). The 1.4 tree is 29,784 B free (repeaters, buttons, sticky
+# pistons, plates, the tutorial world), hence 25,960 B.
+PGO_RAM_FLOOR ?= 25960
 pgo-choose: psoxide
 	PSOXIDE="$(PSOXIDE)" $(PGO) choose --crate "$(GAME)" --profile "$(PGO_PROFILE)" \
 		$(foreach v,$(PGO_VARIANTS),--variant $(v)) --ram-floor $(PGO_RAM_FLOOR) --pack $(PGO_PACK) \

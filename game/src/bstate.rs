@@ -12,7 +12,9 @@
 //!   run-length store, the edit log, the save, a piston push and a blast with
 //!   no side table to keep in step;
 //! - everything that only cares *which* block this is calls `kind_of`;
-//! - the id space is the only price: 58 of the 128 spare ids at the moment.
+//! - the id space is the only price: 120 of the 128 spare ids are gone, and the
+//!   rest are recipe output codes. The next family has to come out of the kinds
+//!   that are only ever items, the way repeaters share the tool items' ids.
 //!
 //! Only state that has to survive a save lives here. Derived state (the power
 //! a redstone wire carries, whether a redstone torch is lit) is recomputed by
@@ -22,7 +24,8 @@
 //! tests include this file as it is.
 
 use crate::{
-    BED, DOOR_C, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, RAIL, RSTORCH, SIGN, TORCH,
+    BED, BUTTON, DOOR_C, FENCE_GATE, LADDER, LEVER, PISTON, PISTON_HEAD, PLATE_S, PLATE_W, RAIL,
+    REPEATER, RSTORCH, SIGN, STICKY, TORCH,
 };
 
 /// First id past the kinds.
@@ -35,6 +38,11 @@ pub const RAIL_STATES: u8 = 7;
 /// Gate states: bit 0 open, bits 1..2 facing (the way the closed gate's
 /// panel spans across, i.e. the placer's look direction).
 pub const GATE_STATES: u8 = 8;
+/// Repeater states: bits 0..1 facing (the way the signal goes), bits 2..3 the
+/// delay less one, in redstone ticks.
+pub const REPEATER_STATES: u8 = 16;
+/// Button states: the wall it is on, as the way it faces out.
+pub const BUTTON_STATES: u8 = 4;
 
 /// A kind whose cells carry `states` states (state 0 is the kind itself).
 #[derive(Copy, Clone)]
@@ -43,7 +51,7 @@ pub struct Family {
     pub states: u8,
 }
 
-pub const FAMILIES: [Family; 11] = [
+pub const FAMILIES: [Family; 13] = [
     // bit 0 open, bits 1..2 facing, bit 3 upper half
     // bits 0..2 open/facing, bit 3 upper, bit 4 hinge side (0 legacy/default)
     Family {
@@ -99,9 +107,25 @@ pub const FAMILIES: [Family; 11] = [
         kind: FENCE_GATE,
         states: GATE_STATES,
     },
+    // see REPEATER_STATES: bits 0..1 facing, bits 2..3 delay - 1
+    Family {
+        kind: REPEATER,
+        states: REPEATER_STATES,
+    },
+    // 0..3 facing (away from its wall)
+    Family {
+        kind: BUTTON,
+        states: BUTTON_STATES,
+    },
 ];
 
 const NFAM: usize = FAMILIES.len();
+
+/// Families whose ext ids are assigned by hand past the original run, so that
+/// appending one never moves an id a save already holds.
+const fn by_hand(kind: u8) -> bool {
+    matches!(kind, RAIL | FENCE_GATE | REPEATER | BUTTON)
+}
 
 /// Number of ext ids in the original contiguous family runs (door states
 /// 0..15 + every other family). Kept stable so old save ids never move.
@@ -110,7 +134,7 @@ const EXT_BASE_USED: usize = {
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
-        if f.kind == RAIL || f.kind == FENCE_GATE {
+        if by_hand(f.kind) {
             i += 1;
             continue;
         }
@@ -140,8 +164,27 @@ const RAIL_EXTRA: usize = RAIL_STATES as usize - 1;
 pub const GATE_EXT_FIRST: u8 = (RAIL_EXT_FIRST as usize + RAIL_EXTRA) as u8;
 const GATE_OFF: usize = (GATE_EXT_FIRST as usize) - (EXT0 as usize);
 const GATE_EXTRA: usize = GATE_STATES as usize - 1;
-/// Number of ext ids in use (128..=216, 233..=238 and 239..=245).
-pub const EXT_USED: usize = EXT_BASE_USED + DOOR_HINGE_EXTRA + RAIL_EXTRA + GATE_EXTRA;
+/// Repeater states 1..15 are cells 217..=231: the ids the tool items use. A
+/// tool is never a cell and a repeater cell is never an item (its item is the
+/// kind), so the two share them; code that takes either has to ask
+/// `inventory::is_tool_item` before `kind_of`.
+pub const REPEATER_EXT_FIRST: u8 = 217;
+const REPEATER_EXTRA: usize = REPEATER_STATES as usize - 1;
+/// Button states 1..3. The last tool id, and two of the ids past the gates
+/// that no recipe output code (247..=253 and 255, main.rs) uses.
+const BUTTON_EXT: [u8; 3] = [232, 246, 254];
+/// Number of ext ids in use.
+pub const EXT_USED: usize = EXT_BASE_USED
+    + DOOR_HINGE_EXTRA
+    + RAIL_EXTRA
+    + GATE_EXTRA
+    + REPEATER_EXTRA
+    + BUTTON_EXT.len();
+const _: () = assert!(
+    REPEATER_EXT_FIRST as usize == EXT0 as usize + EXT_BASE_USED + DOOR_HINGE_EXTRA
+        && REPEATER_EXT_FIRST as usize + REPEATER_EXTRA == BUTTON_EXT[0] as usize
+        && BUTTON_EXT[1] as usize == GATE_EXT_FIRST as usize + GATE_EXTRA
+);
 const _: () = assert!(RAIL_OFF + RAIL_EXTRA <= 128);
 const _: () = assert!(GATE_OFF + GATE_EXTRA <= 128);
 const _: () = assert!(
@@ -151,12 +194,50 @@ const _: () = assert!(
 
 const NONE: u8 = 0xFF;
 
+/// Kinds past the 128 a byte has room for beside the states. Their item is the
+/// kind id, but no cell holds it: 128 and up are other blocks' states in a cell.
+/// Their cells are the ids below, so a kind and an item share one id space, a
+/// cell has its own, and only `kind_of` and `make` cross between them.
+pub const KINDS: usize = 131;
+/// Low ids that are only ever items (sticks, food, buckets...), used as cells by
+/// the kinds past 128: the item is never in the world and the cell is never in
+/// a pack. Sticky piston states 0..=11, then the two pressure plates. More are
+/// free for later: 44, 45, 76, 78..=83, 86, 87, 89..=92, 94..=101 and 122..=124.
+const SHARED: [(u8, u8, u8); 14] = [
+    (17, STICKY, 0),
+    (19, STICKY, 1),
+    (27, STICKY, 2),
+    (28, STICKY, 3),
+    (29, STICKY, 4),
+    (30, STICKY, 5),
+    (31, STICKY, 6),
+    (34, STICKY, 7),
+    (35, STICKY, 8),
+    (36, STICKY, 9),
+    (37, STICKY, 10),
+    (38, STICKY, 11),
+    (39, PLATE_S, 0),
+    (43, PLATE_W, 0),
+];
+/// Every item-only id below 128. A save from before v30 can only hold one as a
+/// mistake (1.3 put an empty bottle, 78, in the world), and it loads as AIR.
+pub const fn item_only(b: u8) -> bool {
+    matches!(
+        b,
+        17 | 19 | 27..=31 | 34..=39 | 43..=45 | 76 | 78..=83 | 86 | 87 | 89..=92 | 94..=101
+            | 122..=124
+    )
+}
+
 /// Per ext id: kind, state; per kind: its family; per family: first ext id.
 struct Tables {
     kind: [u8; 128],
     state: [u8; 128],
     fam_of: [u8; 128],
     first: [u8; NFAM],
+    /// The same for the low ids: themselves, but for the shared ones.
+    low_kind: [u8; 128],
+    low_state: [u8; 128],
 }
 
 const fn build() -> Tables {
@@ -165,12 +246,26 @@ const fn build() -> Tables {
         state: [0; 128],
         fam_of: [NONE; 128],
         first: [0; NFAM],
+        low_kind: [0; 128],
+        low_state: [0; 128],
     };
+    let mut b = 0;
+    while b < 128 {
+        t.low_kind[b] = b as u8;
+        b += 1;
+    }
+    let mut i = 0;
+    while i < SHARED.len() {
+        assert!(item_only(SHARED[i].0));
+        t.low_kind[SHARED[i].0 as usize] = SHARED[i].1;
+        t.low_state[SHARED[i].0 as usize] = SHARED[i].2;
+        i += 1;
+    }
     let mut next = EXT0 as usize;
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
-        if f.kind == RAIL || f.kind == FENCE_GATE {
+        if by_hand(f.kind) {
             i += 1;
             continue;
         }
@@ -216,48 +311,67 @@ const fn build() -> Tables {
         }
         i += 1;
     }
-    // Gates follow the rails (239..=245).
+    // Gates follow the rails (239..=245); repeaters fill the tool items' ids.
     let mut i = 0;
     while i < NFAM {
         let f = FAMILIES[i];
-        if f.kind == FENCE_GATE {
+        if f.kind == FENCE_GATE || f.kind == REPEATER {
+            let first = if f.kind == REPEATER {
+                REPEATER_EXT_FIRST
+            } else {
+                GATE_EXT_FIRST
+            };
             t.fam_of[f.kind as usize] = i as u8;
-            t.first[i] = GATE_EXT_FIRST;
+            t.first[i] = first;
             let mut s = 1;
             while s < f.states {
-                let id = GATE_EXT_FIRST as usize + s as usize - 1;
+                let id = first as usize + s as usize - 1;
                 t.kind[id - EXT0 as usize] = f.kind;
                 t.state[id - EXT0 as usize] = s as u8;
                 s += 1;
             }
-            break;
         }
+        i += 1;
+    }
+    // Buttons take what is left, one id at a time (`make` knows the list).
+    let mut s = 0;
+    while s < BUTTON_EXT.len() {
+        t.kind[(BUTTON_EXT[s] - EXT0) as usize] = BUTTON;
+        t.state[(BUTTON_EXT[s] - EXT0) as usize] = s as u8 + 1;
+        s += 1;
+    }
+    t
+}
+
+const fn both(low: &[u8; 128], ext: &[u8; 128]) -> [u8; 256] {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 128 {
+        t[i] = low[i];
+        t[i + 128] = ext[i];
         i += 1;
     }
     t
 }
 
 const T: Tables = build();
-static KIND: [u8; 128] = T.kind;
-static STATE: [u8; 128] = T.state;
+static KIND: [u8; 256] = both(&T.low_kind, &T.kind);
+static STATE: [u8; 256] = both(&T.low_state, &T.state);
 static FAM_OF: [u8; 128] = T.fam_of;
 static FIRST: [u8; NFAM] = T.first;
 
-/// The kind of a cell: itself below 128, else the family it belongs to. An id
-/// no family hands out (a corrupt save) answers AIR.
+/// The kind of a cell: itself for a plain block, else the family it belongs to.
+/// An id no family hands out (a corrupt save) answers AIR. Never call it on an
+/// item: an item is its own kind (see `SHARED`).
 #[inline(always)]
 pub fn kind_of(b: u8) -> u8 {
-    if b < EXT0 {
-        b
-    } else {
-        KIND[(b - EXT0) as usize]
-    }
+    KIND[b as usize]
 }
 
 /// `kind_of` for building tables at compile time.
 pub const fn kind_of_c(b: u8) -> u8 {
     if b < EXT0 {
-        b
+        T.low_kind[b as usize]
     } else {
         T.kind[(b - EXT0) as usize]
     }
@@ -266,17 +380,13 @@ pub const fn kind_of_c(b: u8) -> u8 {
 /// The state of a cell within its kind's family (0 for a plain kind).
 #[inline(always)]
 pub fn state_of(b: u8) -> u8 {
-    if b < EXT0 {
-        0
-    } else {
-        STATE[(b - EXT0) as usize]
-    }
+    STATE[b as usize]
 }
 
 /// `state_of` for building tables at compile time.
 pub const fn state_of_c(b: u8) -> u8 {
     if b < EXT0 {
-        0
+        T.low_state[b as usize]
     } else {
         T.state[(b - EXT0) as usize]
     }
@@ -285,12 +395,22 @@ pub const fn state_of_c(b: u8) -> u8 {
 /// The cell for `kind` in `state`. A kind without a family only has state 0.
 #[inline]
 pub fn make(kind: u8, state: u8) -> u8 {
-    if state == 0 || kind >= EXT0 {
+    if kind >= EXT0 {
+        return shared_cell(kind, state);
+    }
+    if state == 0 {
         return kind;
     }
     if kind == DOOR_C && state >= 16 {
         return if state < 32 {
             DOOR_EXTRA_FIRST + (state - 16)
+        } else {
+            kind
+        };
+    }
+    if kind == BUTTON {
+        return if state < BUTTON_STATES {
+            BUTTON_EXT[state as usize - 1]
         } else {
             kind
         };
@@ -302,16 +422,37 @@ pub fn make(kind: u8, state: u8) -> u8 {
     FIRST[f as usize] + state - 1
 }
 
-/// True when `b` is a cell this palette can hold (not an unassigned ext id).
+/// The cell of a kind past 128: its state 0 for a state it does not have, AIR
+/// for a kind there is not.
+#[inline(never)]
+#[cfg_attr(not(test), optimize(size))]
+fn shared_cell(kind: u8, state: u8) -> u8 {
+    let mut first = 0;
+    let mut i = 0;
+    while i < SHARED.len() {
+        let (b, k, s) = SHARED[i];
+        if k == kind {
+            if s == state {
+                return b;
+            }
+            if s == 0 {
+                first = b;
+            }
+        }
+        i += 1;
+    }
+    first
+}
+
+/// True when `b` is a cell this palette can hold: not an unassigned ext id and
+/// not an id that is only an item.
 #[inline]
 pub fn valid(b: u8) -> bool {
     if b < EXT0 {
-        return true;
+        !item_only(b) || KIND[b as usize] != b
+    } else {
+        KIND[b as usize] != 0
     }
-    let i = (b - EXT0) as usize;
-    i < EXT_BASE_USED + DOOR_HINGE_EXTRA
-        || (i >= RAIL_OFF && i < RAIL_OFF + RAIL_EXTRA)
-        || (i >= GATE_OFF && i < GATE_OFF + GATE_EXTRA)
 }
 
 /// Same kind, other state.
@@ -320,13 +461,21 @@ pub fn with_state(b: u8, state: u8) -> u8 {
     make(kind_of(b), state)
 }
 
-/// What a saved or legacy cell becomes now: ids this palette does not hold turn
-/// to AIR, and the one-block open door of the older saves (id 47) becomes the
-/// lower half of an open door. Saves from before the palette have no ext ids.
-pub fn migrate(b: u8) -> u8 {
-    if b == 47 {
+/// What a cell of a save older than VOXS v30 becomes now: id 47 was the
+/// one-block open door of the oldest saves and turns into the lower half of an
+/// open door, and the ids v30 gave to its new blocks meant nothing.
+pub fn migrate_pre30(b: u8) -> u8 {
+    if b == BUTTON {
         return door(false, 0, true);
     }
+    if item_only(b) || matches!(kind_of(b), BUTTON | REPEATER) {
+        return 0;
+    }
+    migrate(b)
+}
+
+/// What a saved cell becomes now: ids this palette does not hold turn to AIR.
+pub fn migrate(b: u8) -> u8 {
     if valid(b) {
         b
     } else {
@@ -497,9 +646,18 @@ pub fn gate_facing(b: u8) -> u8 {
 // ---- Pistons: a direction in the order of `crate::DIRS` (+X -X +Y -Y +Z -Z),
 // stored from up so that state 0, the kind itself, is a retracted piston facing up.
 
+/// `kind` is PISTON or STICKY.
 #[inline]
-pub fn piston(dir: u8, extended: bool) -> u8 {
-    make(PISTON, (dir + 4) % 6 + if extended { 6 } else { 0 })
+pub fn piston(kind: u8, dir: u8, extended: bool) -> u8 {
+    make(kind, (dir + 4) % 6 + if extended { 6 } else { 0 })
+}
+#[inline]
+pub fn is_piston(b: u8) -> bool {
+    matches!(kind_of(b), PISTON | STICKY)
+}
+#[inline]
+pub fn is_plate(b: u8) -> bool {
+    matches!(kind_of(b), PLATE_S | PLATE_W)
 }
 #[inline]
 pub fn piston_head(dir: u8) -> u8 {
@@ -512,10 +670,33 @@ pub fn piston_dir(b: u8) -> u8 {
 }
 #[inline]
 pub fn piston_extended(b: u8) -> bool {
-    kind_of(b) == PISTON && state_of(b) >= 6
+    is_piston(b) && state_of(b) >= 6
 }
 
-// ---- Wall-mounted things: torches, levers, ladders.
+// ---- Repeaters: the signal goes in at the back and out at the front.
+
+/// `delay` is 1..4 redstone ticks.
+#[inline]
+pub fn repeater(facing: u8, delay: u8) -> u8 {
+    make(REPEATER, (facing & 3) | (delay.wrapping_sub(1) & 3) << 2)
+}
+/// The way the signal leaves.
+#[inline]
+pub fn repeater_facing(b: u8) -> u8 {
+    state_of(b) & 3
+}
+#[inline]
+pub fn repeater_delay(b: u8) -> u8 {
+    (state_of(b) >> 2) + 1
+}
+
+// ---- Wall-mounted things: torches, levers, buttons, ladders.
+
+/// A button on the wall behind it, facing out.
+#[inline]
+pub fn button(facing: u8) -> u8 {
+    make(BUTTON, facing & 3)
+}
 
 /// Mount 0 floor, 1..4 wall with the object facing 0..3 (away from the wall).
 #[inline]
@@ -523,6 +704,7 @@ pub fn mount_of(b: u8) -> u8 {
     match kind_of(b) {
         TORCH | RSTORCH => state_of(b),
         LEVER => state_of(b) % 5,
+        BUTTON => 1 + state_of(b),
         _ => 0,
     }
 }
@@ -575,10 +757,19 @@ mod tests {
         assert_eq!(GATE_EXT_FIRST, 239);
         assert!(valid(GATE_EXT_FIRST));
         assert!(valid(GATE_EXT_FIRST + GATE_STATES - 2));
-        assert!(!valid(GATE_EXT_FIRST + GATE_STATES - 1));
-        assert!(!valid(217));
-        assert!(!valid(232));
-        assert_eq!(kind_of(255), 0);
+        // Repeaters and buttons fill the tool items' ids to the last one, and
+        // the recipe output codes stay out of the palette.
+        for b in 217..=231 {
+            assert_eq!(kind_of(b), REPEATER);
+        }
+        for b in [232, 246, 254] {
+            assert_eq!(kind_of(b), BUTTON);
+        }
+        for b in (247..=253).chain([255]) {
+            assert!(!valid(b));
+            assert_eq!(kind_of(b), 0);
+        }
+        assert_eq!(seen.iter().filter(|s| **s).count(), EXT_USED);
     }
 
     #[test]
@@ -706,11 +897,63 @@ mod tests {
     }
 
     #[test]
-    fn legacy_open_door_becomes_a_lower_open_door() {
-        let b = migrate(47);
+    fn only_saves_before_v30_hold_the_legacy_open_door() {
+        let b = migrate_pre30(47);
         assert!(is_door(b) && door_open(b) && !door_upper(b));
-        assert_eq!(migrate(EXT0 + EXT_USED as u8), 0);
-        assert_eq!(migrate(20), 20);
+        assert_eq!(migrate_pre30(20), 20);
+        assert_eq!(migrate_pre30(gate(true, 3)), gate(true, 3));
+        // An id that meant nothing then does not turn into a block now.
+        assert_eq!(migrate_pre30(REPEATER), 0);
+        assert_eq!(migrate_pre30(217), 0);
+        assert_eq!(migrate_pre30(246), 0);
+        assert_eq!(migrate_pre30(255), 0);
+        assert_eq!(migrate(47), button(0));
+        assert_eq!(migrate(217), repeater(1, 1));
+        assert_eq!(migrate(255), 0);
+    }
+
+    #[test]
+    fn shared_ids_are_cells_of_the_new_kinds_and_nothing_else() {
+        for (b, k, s) in SHARED {
+            assert_eq!((kind_of(b), state_of(b), make(k, s)), (k, s, b));
+            assert_eq!((kind_of_c(b), state_of_c(b)), (k, s));
+            assert!(valid(b) && k as usize >= 128 && (k as usize) < KINDS);
+            assert_eq!(migrate(b), b);
+            assert_eq!(migrate_pre30(b), 0, "it was only an item");
+        }
+        for b in 0..128u8 {
+            if !SHARED.iter().any(|x| x.0 == b) {
+                assert_eq!((kind_of(b), state_of(b)), (b, 0));
+                assert_eq!(valid(b), !item_only(b));
+            }
+        }
+        // The empty bottle 1.3 could put in the world.
+        assert_eq!((migrate(78), migrate_pre30(78)), (0, 0));
+        for k in [PISTON, STICKY] {
+            for d in 0..6 {
+                for e in [false, true] {
+                    let b = piston(k, d, e);
+                    assert!(is_piston(b));
+                    assert_eq!((kind_of(b), piston_dir(b), piston_extended(b)), (k, d, e));
+                }
+            }
+        }
+        assert_eq!(make(131, 0), 0);
+    }
+
+    #[test]
+    fn repeater_and_button_fields_pack() {
+        for f in 0..4 {
+            for d in 1..=4 {
+                let b = repeater(f, d);
+                assert_eq!(kind_of(b), REPEATER);
+                assert_eq!((repeater_facing(b), repeater_delay(b)), (f, d));
+            }
+            let b = button(f);
+            assert_eq!((kind_of(b), mount_of(b)), (BUTTON, 1 + f));
+        }
+        assert_eq!(repeater(0, 1), REPEATER);
+        assert_eq!(button(0), BUTTON);
     }
 
     #[test]

@@ -114,7 +114,7 @@ fn build(x0: i32, y: i32, z0: i32) {
     // (4, 14) runs on toward +Z into the piston at (4, 15), which faces +Z.
     put(x0 + 4, s, z0 + 13, WIRE);
     put(x0 + 4, s, z0 + 14, WIRE);
-    put(x0 + 4, s, z0 + 15, bstate::piston(4, false));
+    put(x0 + 4, s, z0 + 15, bstate::piston(crate::PISTON, 4, false));
     put(x0 + 4, s, z0 + 16, COBBLE);
     // A step up for the dust to climb, fed by a lever that is already on.
     put(x0 + 12, s, z0 + 12, bstate::lever(0, true));

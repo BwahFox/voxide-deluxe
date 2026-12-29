@@ -34,8 +34,8 @@ committed with them.
 
 ## Takes
 
-Both start in the Harbor Lighthouse world on open sand with doors in hotbar
-slot 1. They are scripted pad input built with `make-demo`, not a recording.
+All start in the Harbor Lighthouse world on open sand with what they need in
+the hotbar. They are scripted pad input built with `make-demo`, not a recording.
 
 - `DEMO1.VXD`: place a door, open it, stand in the doorway and shut it on
   yourself. The player must be slid out of the panel (4 units) and walk off.
@@ -43,3 +43,14 @@ slot 1. They are scripted pad input built with `make-demo`, not a recording.
   must be slid out of the leaf (12 units), not lifted, and walk out.
 
 Without `push_out_sideways` the player stays stuck in the door in both.
+
+- `DEMO3.VXD`: a button on a stone with a door on top, pressed twice. The door
+  opens at once each time and shuts by itself a second later.
+- `DEMO4.VXD`: lever, repeater, door in a line. The repeater is cycled to its
+  longest delay and the lever thrown on and off: its torches and the door follow
+  0.4 s later both times.
+- `DEMO5.VXD`: a sticky piston with a stone in front, its lever thrown on and off
+  twice. The stone goes out and comes back both times.
+- `DEMO6.VXD`: a wooden pressure plate before a door. The door opens when the
+  player steps on, stays open while they stand there, and shuts after they back
+  off.

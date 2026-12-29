@@ -1,10 +1,10 @@
 //! Memory-card world save, byte-for-byte compatible with game/src/save.rs.
 //!
-//! Payload: `VOXS` + u16 version 29, then the player, 36 slot stacks + armor
+//! Payload: `VOXS` + u16 version 30, then the player, 36 slot stacks + armor
 //! + off-hand, containers, packed world-box/line/ribbon edits, signs and the
-//! optional vehicle tail. v29 is the same layout as v28 (it exists so a 1.2
-//! build refuses a 1.3 card instead of generating V1 terrain under it),
-//! so the reader takes v28, v26 and v25 -- v25 stays one release longer than
+//! optional vehicle tail. v29 and v30 are the same layout as v28 (each exists so
+//! an older build refuses the card instead of misreading its cells),
+//! so the reader takes v29, v28, v26 and v25 -- v25 stays one release longer than
 //! the rolling window because the committed demo snapshots are still v25. v27
 //! was never released and rewrote the packed edit section, so it is refused
 //! rather than half-read; older saves go through docs/SAVE-CONVERSION.md.
@@ -15,16 +15,16 @@ use crate::signs::Signs;
 use crate::{bstate, edits::Edits, mode, AIR, BLOCK_KINDS, MAX_CHESTS, MAX_FURNACES, TAMED_CAP};
 
 pub const MAGIC: [u8; 4] = *b"VOXS";
-pub const VERSION: u16 = 29;
+pub const VERSION: u16 = 30;
 pub const NAME_BYTES: usize = 8;
 pub const MAX_WORLD_SLOTS: usize = 99;
 pub const SETTINGS_FILE: &str = "BESLES-00000VOXSET1";
 pub const SETTINGS_TITLE: &str = "VoXide Settings";
 
-/// Can this build read a payload written as `ver`? v29 plus the released
-/// formats in the window (v28, v26, v25), matching game/src/save.rs.
+/// Can this build read a payload written as `ver`? v30 plus the released
+/// formats in the window (v29, v28, v26, v25), matching game/src/save.rs.
 pub const fn readable(ver: u16) -> bool {
-    matches!(ver, 25 | 26 | 28 | VERSION)
+    matches!(ver, 25 | 26 | 28 | 29 | VERSION)
 }
 
 pub fn world_name(slot: u8) -> [u8; psx_mc::MAX_NAME_LEN] {
@@ -185,12 +185,10 @@ impl Furnace {
     }
 }
 
-/// Normalise a stateful cell id to its item kind while keeping real tool ids.
+/// An item id, or nothing if no item has it.
 fn normalize_item(item: u8) -> u8 {
-    if inventory::is_tool_item(item) {
+    if inventory::is_valid_item(item) {
         item
-    } else if crate::bstate::valid(item) {
-        crate::kind_of(item)
     } else {
         AIR
     }
@@ -687,7 +685,7 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
     true
 }
 
-/// Encode a save payload in the current format (version 28), max capacity
+/// Encode a save payload in the current format (version 30), max capacity
 /// `MAX_PAYLOAD` (the same budget as game/src/save.rs).
 pub fn serialize(ws: &WorldSave) -> Vec<u8> {
     let p = &ws.player;
@@ -1030,16 +1028,22 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
         ws.furnaces.push(f);
     }
     let edit_total = get_u16(buf, l.counts + 2) as usize;
+    // Before v30 the cells a repeater or a sticky piston uses now meant nothing.
+    let fix: fn(u8) -> u8 = if ver < 30 {
+        bstate::migrate_pre30
+    } else {
+        bstate::migrate
+    };
     if l.grouped {
         let src = &buf[off..];
         let n = if l.packed {
             if ver >= 22 {
-                ws.edits.read_packed_direct(src, bstate::migrate)
+                ws.edits.read_packed_direct(src, fix)
             } else {
-                ws.edits.read_packed(src, bstate::migrate)
+                ws.edits.read_packed(src, fix)
             }
         } else {
-            ws.edits.read_card(src, bstate::migrate)
+            ws.edits.read_card(src, fix)
         }
         .unwrap_or(0);
         if l.signs {
@@ -1059,7 +1063,7 @@ pub fn deserialize(buf: &[u8]) -> Option<WorldSave> {
                 get_i16(buf, o) as i32,
                 get_i16(buf, o + 2) as i32,
                 get_i16(buf, o + 4) as i32,
-                bstate::migrate(buf[o + 6]),
+                fix(buf[o + 6]),
             );
         }
     }
@@ -1977,33 +1981,32 @@ mod tests {
         b
     }
 
-    /// v28 is the same layout as v29 (v29 is a version fence, not a new
-    /// payload), so a 1.2 card or an interim 1.3 card reads as-is and the next
-    /// save writes v29.
+    /// v28 is the same layout as v30 (v29 and v30 are version fences, not new
+    /// payloads), so an older card reads as-is and the next save writes v30.
     #[test]
-    fn reads_a_v28_card_and_writes_v29() {
+    fn reads_a_v28_card_and_writes_v30() {
         let mut b = serialize(&sample());
         put_u16(&mut b, 4, 28);
         assert_eq!(readable_seq(&b), Some(42), "v28 is inside the window");
         assert!(payload_valid(&b));
         let d = deserialize(&b).expect("a v28 card decodes");
         let out = serialize(&d);
-        assert_eq!(out.len(), b.len(), "v29 is byte-identical apart from the word");
-        assert_eq!(get_u16(&out, 4), 29);
+        assert_eq!(out.len(), b.len(), "v30 is byte-identical apart from the word");
+        assert_eq!(get_u16(&out, 4), 30);
     }
 
     #[test]
     fn refuses_v27_and_versions_outside_the_window() {
         let b = serialize(&sample());
-        assert_eq!(get_u16(&b, 4), 29, "this build writes v29");
-        for ver in [24u16, 27, 30] {
+        assert_eq!(get_u16(&b, 4), 30, "this build writes v30");
+        for ver in [24u16, 27, 31] {
             let mut bad = b.clone();
             put_u16(&mut bad, 4, ver);
             assert!(readable_seq(&bad).is_none(), "v{ver} must be refused");
             assert!(deserialize(&bad).is_none(), "v{ver} must be refused");
             assert!(!payload_valid(&bad), "v{ver} must be refused");
         }
-        for ver in [25u16, 26, 28, 29] {
+        for ver in [25u16, 26, 28, 29, 30] {
             let mut ok = b.clone();
             put_u16(&mut ok, 4, ver);
             assert!(readable_seq(&ok).is_some(), "v{ver} must be read");

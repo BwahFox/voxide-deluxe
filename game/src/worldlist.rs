@@ -665,8 +665,11 @@ fn copy_screen(font: &FontAtlas, fb: &mut screen::Screen, slot: u8) -> Option<&'
     }
 }
 
+/// Rows above the saved worlds: CREATE NEW WORLD and TUTORIAL WORLD.
+const NEW_ROWS: usize = 2;
+
 /// Open the worlds menu. With `allow_create`, the first row creates a new
-/// world; saved worlds load on Cross, copy/backup on Select and delete on Square.
+/// world and the second opens the tutorial; saved worlds load on Cross, copy/backup on Select and delete on Square.
 #[inline(never)]
 #[optimize(size)]
 pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_create: bool) -> Action {
@@ -683,7 +686,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             let mut i = 0usize;
             while i < list.count {
                 if list.entries[i].slot as i16 == preferred {
-                    sel = i + (allow_create as usize);
+                    sel = i + if allow_create { NEW_ROWS } else { 0 };
                     break;
                 }
                 i += 1;
@@ -695,7 +698,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
     let mut notice: &'static str = "";
     let mut prev = poll_pad().buttons;
     loop {
-        let create_rows = allow_create as usize;
+        let create_rows = if allow_create { NEW_ROWS } else { 0 };
         let rows = list.count + create_rows;
         if rows == 0 {
             return Action::None;
@@ -825,9 +828,12 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 prev = poll_pad().buttons;
                 continue;
             }
+            if sel < create_rows {
+                return Action::Load(save::TUTORIAL);
+            }
             let slot = list.entries[sel - create_rows].slot;
             return Action::Load(slot);
-        } else if pad.pressed_since(prev, button::SELECT) && (!allow_create || sel > 0) {
+        } else if pad.pressed_since(prev, button::SELECT) && sel >= create_rows {
             let slot = list.entries[sel - create_rows].slot;
             failed = false;
             match copy_screen(font, fb, slot) {
@@ -841,7 +847,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     sfx::blip();
                 }
             }
-        } else if pad.pressed_since(prev, button::SQUARE) && (!allow_create || sel > 0) {
+        } else if pad.pressed_since(prev, button::SQUARE) && sel >= create_rows {
             confirm = true;
             failed = false;
             notice = "";
@@ -878,7 +884,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 crate::PS_CROSS,
                 if on_create { "CREATE" } else { "LOAD" },
             );
-            let x = if on_create {
+            let x = if sel < create_rows {
                 x
             } else {
                 hint(font, x, 26, "[]", crate::PS_SQUARE, "DELETE")
@@ -891,6 +897,8 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 let y = list_row_y(r - top);
                 if allow_create && r == 0 {
                     list_row(font, y, "CREATE NEW WORLD", "", r == sel);
+                } else if r < create_rows {
+                    list_row(font, y, "TUTORIAL WORLD", "", r == sel);
                 } else {
                     let slot = r - create_rows;
                     let e = &list.entries[slot];
@@ -917,7 +925,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             }
             scroll_marks(font, top, rows, vis);
             // Metadata for the highlighted save, or the last card operation.
-            let details = !(allow_create && sel == 0) && rows > 0;
+            let details = sel >= create_rows;
             if details {
                 draw_details(font, &list.entries[sel - create_rows], !notice.is_empty());
             }

@@ -167,6 +167,7 @@ Common targets from the repo root:
 | `make music` | Re-cook music (requires WAV masters + built `psx-audio-cook`; not normally needed) |
 | `make music-check` | Verify committed music matches the cook (requires masters) |
 | `make layout-check` | Verify committed frozen UI layout revisions match their `.txt` descriptors |
+| `make tutorial-world` | Rebuild `assets/worlds/TUTORIAL.VXS` from `tools/voxide-tools/src/tutorial.rs` (a tools test fails when it is stale) |
 | `./build.sh [--logo disc.cue]` | Local PS1 disc build/install, optionally injecting a retail logo area |
 
 Run focused tests directly when iterating:

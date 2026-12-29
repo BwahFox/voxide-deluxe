@@ -7,7 +7,7 @@ use crate::{
     kind_of, AIR, BED, BOW, BRICK, BUCKET, CACTUS, CHEST, CLAY, COAL_ORE, COBBLE, COOKED_MEAT,
     CRAFT_TABLE, DIAMOND_ORE, DIRT, DOOR_C, ENCHANT, FENCE, FENCE_GATE, FIRE, FLINT_STEEL, FLOWER_R, FLOWER_Y,
     FURNACE, GLASS, GOLD_ORE, GRASS, GUNPOWDER, IRON_INGOT, IRON_ORE, JUKEBOX, LADDER, LAVA, LEAVES,
-    LEVER, LUMISTONE, OBSIDIAN, PISTON, PISTON_HEAD, PLANK, RAW_MEAT, RSTORCH, SAND, SAPLING, SIGN,
+    LEVER, LUMISTONE, OBSIDIAN, PISTON, PISTON_HEAD, PLANK, BUTTON, REPEATER, STICKY, PLATE_S, PLATE_W, RAW_MEAT, RSTORCH, SAND, SAPLING, SIGN,
     SLAB, SNOW, STAIRS_E, STAIRS_N, STAIRS_S, STAIRS_W, STONE, STRING, TALL_GRASS, TNT, TORCH,
     VOID_STONE, WATER, WHEAT, WHEAT_RIPE, WIRE, WOOD, WOOL, ARMOR0, BOAT, MINECART, RAIL,
 };
@@ -110,7 +110,14 @@ pub fn replaceable(b: u8) -> bool {
     b == AIR || crate::is_water(b) || crate::is_lava(b) || b == TALL_GRASS
 }
 
-pub fn block_name(block: u8) -> &'static str {
+/// The name of what stands in a cell.
+pub fn block_name(cell: u8) -> &'static str {
+    item_name(kind_of(cell))
+}
+
+/// The name of an item. An item and a cell are different numbers (bstate.rs):
+/// the cell byte of a sticky piston is the item id of a stick.
+pub fn item_name(block: u8) -> &'static str {
     const ARMOR_NAMES: [&str; 8] = [
         "HELMET",
         "CHESTPLATE",
@@ -121,7 +128,7 @@ pub fn block_name(block: u8) -> &'static str {
         "DIA LEGS",
         "DIA BOOTS",
     ];
-    match kind_of(block) {
+    match block {
         GRASS => "GRASS",
         DIRT => "DIRT",
         STONE => "STONE",
@@ -172,6 +179,11 @@ pub fn block_name(block: u8) -> &'static str {
         WIRE => "WIRE",
         TORCH => "TORCH",
         PISTON | PISTON_HEAD => "PISTON",
+        STICKY => "STICKY PISTON",
+        PLATE_S => "STONE PLATE",
+        PLATE_W => "WOOD PLATE",
+        BUTTON => "BUTTON",
+        REPEATER => "REPEATER",
         TNT => "TNT",
         WHEAT | WHEAT_RIPE | crate::WHEAT_ITEM => "WHEAT",
         crate::SEEDS => "SEEDS",
@@ -252,16 +264,16 @@ pub fn drop_of(block: u8) -> u8 {
 
 pub fn block_hardness100(block: u8) -> i32 {
     match kind_of(block) {
-        WIRE | TORCH | RSTORCH | WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R | FLOWER_Y
+        WIRE | TORCH | RSTORCH | REPEATER | WHEAT | WHEAT_RIPE | SAPLING | FLOWER_R | FLOWER_Y
         | TALL_GRASS | FIRE | crate::SUGAR_CANE | TNT | crate::EMBER_CAP => 0,
         LEAVES | SNOW | BED => 20,
         GLASS | LUMISTONE => 30,
         LADDER | RAIL | CACTUS | crate::CINDERSTONE => 40,
-        LEVER => 50,
+        LEVER | BUTTON | PLATE_S | PLATE_W => 50,
         DIRT | SAND | crate::SINK_SAND => 50,
         GRASS | CLAY => 60,
         WOOL | crate::ORANGE_WOOL..=crate::BLACK_WOOL => 80,
-        STONE | PISTON | PISTON_HEAD => 150,
+        STONE | PISTON | STICKY | PISTON_HEAD => 150,
         WOOD | PLANK | COBBLE | BRICK | FENCE | FENCE_GATE | JUKEBOX | SIGN => 200,
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200,
         CHEST | CRAFT_TABLE => 250,
@@ -279,7 +291,7 @@ pub fn tool_for(block: u8) -> u8 {
     use crate::*;
     match kind_of(block) {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | ENCHANT | SLAB | STAIRS_N | STAIRS_E
-        | STAIRS_S | STAIRS_W | PISTON | PISTON_HEAD | crate::CINDERSTONE | VOID_STONE | COAL_ORE
+        | STAIRS_S | STAIRS_W | PISTON | STICKY | PISTON_HEAD | PLATE_S | crate::CINDERSTONE | VOID_STONE | COAL_ORE
         | IRON_ORE | GOLD_ORE | DIAMOND_ORE => TOOL_PICK,
         WOOD | PLANK | FENCE | FENCE_GATE | CHEST | CRAFT_TABLE | JUKEBOX | SIGN | DOOR_C | LADDER | BED => {
             TOOL_AXE
@@ -295,7 +307,7 @@ pub fn tool_tier(p: &crate::save::Player, class: u8) -> u8 {
 
 pub fn mine_min_tier(block: u8) -> u8 {
     match kind_of(block) {
-        STONE | COBBLE | PISTON | PISTON_HEAD | FURNACE | COAL_ORE | ENCHANT => 1,
+        STONE | COBBLE | PISTON | STICKY | PISTON_HEAD | PLATE_S | FURNACE | COAL_ORE | ENCHANT => 1,
         IRON_ORE => 2,
         GOLD_ORE | DIAMOND_ORE => 3,
         OBSIDIAN => 4,
@@ -445,6 +457,10 @@ pub fn face_tile(block: u8, dir: usize) -> u8 {
         TORCH | RSTORCH => tex::T_TORCH,
         LEVER => tex::T_COBBLE,
         PISTON => tex::T_WOOD_TOP,
+        BUTTON | PLATE_S => tex::T_STONE,
+        PLATE_W => tex::T_PLANK,
+        REPEATER => tex::T_REPEATER,
+        STICKY => tex::T_STICKY,
         TNT => tex::T_TNT,
         WHEAT => tex::T_LEAVES,
         WHEAT_RIPE => tex::T_WHEAT_RIPE,
@@ -528,6 +544,11 @@ pub fn icon_tile(item: u8) -> u8 {
         FURNACE => tex::T_I_FURNACE,
         BED => tex::T_I_BED,
         PISTON => tex::T_I_PISTON,
+        STICKY => tex::T_I_STICKY,
+        BUTTON => tex::T_I_BUTTON,
+        REPEATER => tex::T_I_REPEATER,
+        PLATE_S => tex::T_I_PLATE_S,
+        PLATE_W => tex::T_I_PLATE_W,
         ENCHANT => tex::T_I_ENCHANT,
         FENCE => tex::T_I_FENCE,
         FENCE_GATE => tex::T_I_GATE,
@@ -620,17 +641,19 @@ mod drop_tests {
         assert_eq!(drop_of(bstate::make(TORCH, 4)), TORCH);
         assert_eq!(drop_of(bstate::lever(3, true)), LEVER);
         assert_eq!(drop_of(bstate::make(LADDER, 2)), LADDER);
-        assert_eq!(drop_of(bstate::piston(4, true)), PISTON);
+        assert_eq!(drop_of(bstate::piston(PISTON, 4, true)), PISTON);
         assert_eq!(drop_of(bstate::piston_head(5)), AIR);
     }
 
     #[test]
-    fn picking_up_a_dropped_door_cell_never_panics_and_stores_the_door() {
+    fn a_door_cell_is_not_an_item_but_what_it_drops_is() {
         let mut p = Player::new_at(0, 0, 0);
-        // Simulate the old bad path too: an ext cell handed straight to inv_give.
-        let bad_door = bstate::door(true, 3, true);
-        assert!(bad_door >= 128);
-        assert_eq!(p.inv_give(bad_door, 1), 0);
+        // An item and a cell are different numbers: a cell handed straight to
+        // inv_give is refused, never read as some other item.
+        let cell = bstate::door(true, 3, true);
+        assert_eq!(p.inv_give(cell, 1), 1);
+        assert_eq!(p.inv_count(DOOR_C), 0);
+        assert_eq!(p.inv_give(drop_of(cell), 1), 0);
         assert_eq!(p.inv_count(DOOR_C), 1);
         // Invalid palette cells are rejected rather than indexing out of bounds.
         assert_eq!(p.inv_give(255, 1), 1);
@@ -707,10 +730,17 @@ fn body_in(x: i32, y: i32, z: i32) -> bool {
         && pz - crate::PLAYER_HALF_W < z0 + crate::BLOCK
 }
 
+/// Does the player stand on the plate at a cell? This library's simulation
+/// only knows the player; the game (game/src/blocks.rs) asks the mobs too.
+pub fn stood_on(x: i32, y: i32, z: i32, _wood: bool) -> bool {
+    let feet = unsafe { crate::tnt::PLAYER_POS.1 };
+    body_in(x, y, z) && feet < y * crate::BLOCK + crate::BLOCK / 4
+}
+
 /// Drive the piston at (x, y, z) to `on` (extend or retract).
 pub fn drive_piston(x: i32, y: i32, z: i32, on: bool) {
     let b = crate::get_block_i32(x, y, z);
-    if kind_of(b) != PISTON {
+    if !bstate::is_piston(b) {
         return;
     }
     let d = bstate::piston_dir(b);
@@ -754,7 +784,7 @@ fn extend_piston(x: i32, y: i32, z: i32, d: u8) {
         i -= 1;
     }
     crate::shim::put_block(sx, sy, sz, bstate::piston_head(d));
-    crate::shim::put_block(x, y, z, bstate::piston(d, true));
+    crate::shim::put_block(x, y, z, bstate::piston(kind_of(crate::get_block_i32(x, y, z)), d, true));
 }
 
 fn retract_piston(x: i32, y: i32, z: i32, d: u8) {
@@ -762,14 +792,15 @@ fn retract_piston(x: i32, y: i32, z: i32, d: u8) {
     let hx = x + dx;
     let hy = y + dy;
     let hz = z + dz;
-    crate::shim::put_block(x, y, z, bstate::piston(d, false));
+    let kind = kind_of(crate::get_block_i32(x, y, z));
+    crate::shim::put_block(x, y, z, bstate::piston(kind, d, false));
     if kind_of(crate::get_block_i32(hx, hy, hz)) == PISTON_HEAD {
         crate::shim::put_block(hx, hy, hz, AIR);
         let bx = hx + dx;
         let by = hy + dy;
         let bz = hz + dz;
         let b = crate::get_block_i32(bx, by, bz);
-        if b != AIR && !crate::is_water(b) && !crate::is_lava(b) && is_pushable(b) {
+        if kind == STICKY && !gives_way(b) && is_pushable(b) {
             crate::shim::put_block(bx, by, bz, AIR);
             crate::shim::put_block(hx, hy, hz, b);
         }

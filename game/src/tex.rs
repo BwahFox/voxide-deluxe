@@ -12,15 +12,17 @@ use psx_vram::{upload_bytes, Clut, Color555, TextureDepth, TexturePage, VramRect
 pub const TILE: usize = 16;
 const TILES_PER_ROW: usize = 16;
 // Eight full rows of 16 (seven until the armour icons, five before the second
-// icon set), plus row 8's five extra tiles (boats, minecarts, rails, the placed
-// furnace face and the fence gate). The atlas sits at VRAM (384,0); a 4bpp page
+// icon set), plus row 8's twelve extra tiles (boats, minecarts, rails, the placed
+// furnace face, the fence gate, and the repeater's top and the repeater and
+// button icons, a sticky piston's face and
+// icon, and the two pressure plates' icons). The atlas sits at VRAM (384,0); a 4bpp page
 // is 256x256 texels, so the page could hold SIXTEEN rows (256 tiles). The original
 // 128 tiles fill the main CLUT band at y=256..511 exactly; the extra tiles park
-// their opaque/alpha CLUTs in free columns x=400..479 at rows 256/257, clear of
+// their opaque/alpha CLUTs in free columns x=400..591 at rows 256/257, clear of
 // the portal bank strip (row 430) and colored wool (x=640..655, y=256..270).
 // Everything here stays clear of the framebuffers (x<320) and font page (x=320).
 pub const BASE_TILES: usize = 128;
-pub const TILE_COUNT: usize = 133;
+pub const TILE_COUNT: usize = 140;
 
 /// Colored wool uses the one wool tile with its own CLUT per color. White is
 /// the tile's own CLUT, so the other 15 colors are extra material rows past
@@ -252,6 +254,13 @@ pub const T_I_MINECART: u8 = 129; // minecart item/hotbar icon
 pub const T_I_RAIL: u8 = 130; // rail block item/hotbar icon
 pub const T_FURNACE: u8 = 131; // placed furnace face, from the hotbar icon
 pub const T_I_GATE: u8 = 132; // fence gate item/hotbar icon
+pub const T_REPEATER: u8 = 133; // top of a repeater: stone with a line of dust
+pub const T_I_REPEATER: u8 = 134; // repeater item/hotbar icon
+pub const T_I_BUTTON: u8 = 135; // button item/hotbar icon
+pub const T_STICKY: u8 = 136; // sticky piston face: planks under slime
+pub const T_I_STICKY: u8 = 137; // sticky piston item/hotbar icon
+pub const T_I_PLATE_S: u8 = 138; // stone pressure plate icon
+pub const T_I_PLATE_W: u8 = 139; // wooden pressure plate icon
 
 // VRAM placement: framebuffers own x<320, the font page sits at x=320, so the
 // next free 4-bit page column is x=384. CLUTs live in the band at y=256.
@@ -903,7 +912,7 @@ fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
             p[5] = (110, 80, 46);
             p[6] = (230, 230, 236);
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE | T_I_GATE => {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_PLATE_W => {
             if let Some(icon) = icon_of(tile) {
                 let mut i = 0;
                 while i < 8 {
@@ -1293,7 +1302,7 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
             }
             0
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE | T_I_GATE => match icon_of(tile) {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_PLATE_W => match icon_of(tile) {
             Some(icon) => {
                 let b = icon.px[y * 8 + x / 2];
                 if x & 1 == 0 {
@@ -2151,6 +2160,13 @@ fn icon_of(tile: u8) -> Option<&'static Icon> {
         }
         T_I_BOAT..=T_I_RAIL => Some(EXTRA_ICONS[(tile - T_I_BOAT) as usize]),
         T_I_GATE => Some(&I_GATE),
+        T_REPEATER => Some(&I_REPEATER_TOP),
+        T_I_REPEATER => Some(&I_REPEATER),
+        T_I_BUTTON => Some(&I_BUTTON),
+        T_STICKY => Some(&I_STICKY_FACE),
+        T_I_STICKY => Some(&I_STICKY),
+        T_I_PLATE_S => Some(&I_PLATE_S),
+        T_I_PLATE_W => Some(&I_PLATE_W),
         T_FURNACE => Some(&I_FURNACE),
         _ => None,
     }
@@ -3296,6 +3312,130 @@ const I_PISTON: Icon = icon(
         b"4444444444444444",
     ],
 );
+/// A sticky piston, the paste over its face.
+const I_STICKY: Icon = icon(
+    [
+        (96, 70, 40),
+        (182, 144, 90),
+        (150, 116, 70),
+        (56, 56, 62),
+        (130, 130, 136),
+        (100, 100, 106),
+        (108, 176, 84),
+        (72, 128, 56),
+    ],
+    [
+        b"8777777777777778",
+        b"8772222222222778",
+        b"1727772277722771",
+        b"1322722232722271",
+        b"1111111111111111",
+        b"4566565445555554",
+        b"4656565445565554",
+        b"4555555445556554",
+        b"4555556445565554",
+        b"4565555445555564",
+        b"4565666445565554",
+        b"4565555445655564",
+        b"4665565445565554",
+        b"4555555445555554",
+        b"4666555445555654",
+        b"4444444444444444",
+    ],
+);
+/// A sticky piston's face: the plate with slime on it.
+const I_STICKY_FACE: Icon = icon(
+    [
+        (96, 70, 40),
+        (182, 144, 90),
+        (150, 116, 70),
+        (84, 146, 64),
+        (116, 186, 90),
+        (168, 222, 140),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"1111111111111111",
+        b"1222322222322221",
+        b"1324444444423321",
+        b"1244555554444221",
+        b"1245566555544421",
+        b"1345665555554421",
+        b"1245655555554421",
+        b"1344555555544431",
+        b"1244455555544221",
+        b"1224445555444321",
+        b"1322444554442221",
+        b"1222244444422221",
+        b"1232224442223221",
+        b"1222322242222321",
+        b"1222222222322221",
+        b"1111111111111111",
+    ],
+);
+/// A stone pressure plate.
+const I_PLATE_S: Icon = icon(
+    [
+        (180, 180, 180),
+        (146, 146, 146),
+        (92, 92, 92),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"..111111111111..",
+        b".12222222222221.",
+        b"1222222222222221",
+        b"3333333333333333",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+    ],
+);
+/// A wooden pressure plate.
+const I_PLATE_W: Icon = icon(
+    [
+        (206, 170, 110),
+        (178, 140, 86),
+        (102, 76, 44),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"..111111111111..",
+        b".12222222222221.",
+        b"1222222222222221",
+        b"3333333333333333",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+    ],
+);
 const I_ENCHANT: Icon = icon(
     [
         (100, 60, 30),
@@ -3384,6 +3524,100 @@ const I_GATE: Icon = icon(
         b"1111111111111111",
         b"3222222222222223",
         b"..11........11..",
+        b"................",
+    ],
+);
+/// The top of a repeater, the signal running down the tile (v grows to the
+/// front): Java's stone plate with a line of dust along it.
+const I_REPEATER_TOP: Icon = icon(
+    [
+        (172, 172, 172),
+        (156, 156, 156),
+        (140, 140, 140),
+        (112, 112, 112),
+        (150, 22, 14),
+        (104, 12, 8),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"4444444444444444",
+        b"4122212222132214",
+        b"4221222562222124",
+        b"4222322562212224",
+        b"4212222562222324",
+        b"4222212562122224",
+        b"4322222562222214",
+        b"4221222562223224",
+        b"4222232562222224",
+        b"4212222562212224",
+        b"4222212562222324",
+        b"4223222562122224",
+        b"4122222562222214",
+        b"4222322562222224",
+        b"4221222212222134",
+        b"4444444444444444",
+    ],
+);
+/// A repeater seen a little from above: the plate, its line and two torches.
+const I_REPEATER: Icon = icon(
+    [
+        (176, 176, 176),
+        (146, 146, 146),
+        (100, 100, 100),
+        (255, 96, 72),
+        (206, 28, 18),
+        (122, 88, 50),
+        (150, 22, 14),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b"................",
+        b"................",
+        b"...45......45...",
+        b"...55......55...",
+        b"...66......66...",
+        b"...66......66...",
+        b"..1661111116611.",
+        b".11661111116611.",
+        b".11117777771111.",
+        b"1111111111111111",
+        b"2222222222222222",
+        b"3333333333333333",
+        b"................",
+        b"................",
+        b"................",
+    ],
+);
+/// A stone button.
+const I_BUTTON: Icon = icon(
+    [
+        (180, 180, 180),
+        (146, 146, 146),
+        (96, 96, 96),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
+        b"...1111111111...",
+        b"...1222222223...",
+        b"...1222222223...",
+        b"...1222222223...",
+        b"...1222222223...",
+        b"...3333333333...",
+        b"................",
+        b"................",
+        b"................",
+        b"................",
         b"................",
     ],
 );

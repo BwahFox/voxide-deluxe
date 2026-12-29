@@ -21,12 +21,12 @@ const WORLD_TITLE: &str = "VOXIDE DELUXE";
 const MAGIC: &[u8; 4] = b"VOXS";
 const REGION_MAGIC: &[u8; 4] = b"VOXR";
 const REGION_HDR: usize = 12;
-/// The newest VOXS the tools parse. v29 is the same layout as v28 (a version
-/// fence, not a new payload), so one constant covers both; a v29 file is
+/// The newest VOXS the tools parse. v29 and v30 are the same layout as v28
+/// (version fences, not new payloads), so one constant covers them; such a file is
 /// re-encoded in place by `save-vacuum` and keeps its version.
-const MAX_VERSION: u16 = 29;
+const MAX_VERSION: u16 = 30;
 const BLOCK_KINDS: usize = 128;
-const TAMED_CAP: usize = 4;
+pub(crate) const TAMED_CAP: usize = 4;
 const MAX_CHESTS: usize = 24;
 const MAX_FURNACES: usize = 8;
 const CHUNK_REC: usize = 7;

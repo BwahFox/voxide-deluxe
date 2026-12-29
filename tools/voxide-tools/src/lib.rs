@@ -3,6 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+mod kinds;
+use kinds::*; // bstate.rs finds the block ids in the crate root
+#[allow(missing_docs)]
+#[path = "../../../game/src/bstate.rs"]
+pub mod bstate;
 #[allow(missing_docs)]
 #[path = "../../../game/src/edits.rs"]
 pub mod edits;
@@ -21,6 +26,7 @@ pub mod profile;
 pub mod save;
 pub mod sfx;
 pub mod tapes;
+pub mod tutorial;
 
 /// The repository root (this crate sits in `tools/voxide-tools`).
 pub fn repo_root() -> PathBuf {

@@ -320,7 +320,11 @@ been checked against the page; one that is not on the wiki is named as ours.
 | Redstone tick | torches re-read every 2 game ticks (0.1 s) | W:Redstone_Torch | matches |
 | Piston push limit | 12 blocks | W:Piston | matches |
 | Piston face | toward the player who placed it | W:Piston | matches |
-| Not in: | repeaters, comparators, buttons, pressure plates, sticky pistons, torch burnout, quasi-connectivity, door hinge sides, iron doors, trapdoors | | open |
+| Repeater | 1 to 4 redstone ticks, 15 out, stretches short pulses; no locking (after 1.0) | W:Redstone_Repeater | matches |
+| Stone button | 20 game ticks (1 s), walls only | W:Button | matches |
+| Sticky piston | pulls one block back; no block dropped by a short pulse | W:Sticky_Piston | matches, but for the pulse |
+| Pressure plates | look again every 20 game ticks; stone creatures, wood anything; 1/4-block-high box | W:Pressure_Plate | matches |
+| Not in: | comparators, torch burnout, quasi-connectivity, door hinge sides, iron doors, trapdoors | | open |
 
 ## 2026-10-15: hunger and mob attack speed (GitHub issue 1)
 

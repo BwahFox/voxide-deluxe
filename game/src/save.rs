@@ -28,6 +28,11 @@ use psx_mc::{
     FORMAT_FRAMES, FRAMES_PER_BLOCK, FRAME_SIZE,
 };
 
+/// The slot the world list gives for the tutorial, which is not on a card.
+pub const TUTORIAL: u8 = u8::MAX;
+/// The tutorial world, an ordinary payload (`make tutorial-world`).
+pub static TUTORIAL_WORLD: &[u8] = include_bytes!("../../assets/worlds/TUTORIAL.VXS");
+
 /// Payload magic. A new layout bumps VERSION and teaches `layout` where its
 /// sections moved. Since 1.1.0 (VOXS v26) the reader keeps the current format
 /// plus the previous two *released* ones, and refuses anything else at the
@@ -40,16 +45,19 @@ use psx_mc::{
 /// `mode::FLAG_ALPHA` and generates V1 terrain over a V2 world, and
 /// `bstate::migrate` turns the fence-gate block states into AIR; the version
 /// field makes such a build refuse the card instead.
+///
+/// v30 is the same kind of fence: the layout of v29 with repeater and button
+/// cells in the edits, which a 1.3 build would turn into AIR.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 29;
-/// Can this build read a payload written as `ver`? v29 plus the released
-/// formats in the window (v28, v26, v25). v27 was in development only and
+const VERSION: u16 = 30;
+/// Can this build read a payload written as `ver`? v30 plus the released
+/// formats in the window (v29, v28, v26, v25). v27 was in development only and
 /// rewrote the packed edit section, so it is refused rather than half-read.
 /// v25 stays one release longer than the rule would ask: the committed demo
 /// snapshots (DEMO1..6, DEMO8) are still v25 and are read through this same
 /// reader, and re-recording them on the 1.3 tree is what retires it.
 const fn readable(ver: u16) -> bool {
-    matches!(ver, 25 | 26 | 28 | VERSION)
+    matches!(ver, 25 | 26 | 28 | 29 | VERSION)
 }
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
@@ -239,7 +247,8 @@ pub(crate) const DEMO_TITLE: &str = "VOXIDE DEMO";
 // extended world box grows to 8 bytes.
 // Version 29 is byte-identical to v28 apart from the version word (see the
 // VERSION comment); it exists to fence 1.3 cards off from 1.2 builds. The
-// reader parses v25/v26 legacy packed sections and v28/v29; older saves go
+// Version 30 is v29 with the repeater and button cells allowed in the edits. The
+// reader parses v25/v26 legacy packed sections and v28..v30; older saves go
 // through docs/SAVE-CONVERSION.md.
 const OFF_HOTBAR_SEL: usize = 41;
 const OFF_HOTBAR: usize = 42;
@@ -2402,7 +2411,12 @@ fn read_contents(buf: &[u8], l: Layout) {
     unsafe {
         EDITS.clear();
         // Checked whole above, so this fills the store or something is badly wrong.
-        if let Some(n) = EDITS.read_packed_direct(&buf[off..], bstate::migrate) {
+        let fix = if get_u16(buf, 4) < 30 {
+            bstate::migrate_pre30
+        } else {
+            bstate::migrate
+        };
+        if let Some(n) = EDITS.read_packed_direct(&buf[off..], fix) {
             let sign_len = crate::sign::load(&buf[off + n..]);
             crate::vehicle::load(&buf[off + n + sign_len..]);
             EDITS.compact_for_card();
