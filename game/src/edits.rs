@@ -38,9 +38,19 @@
 /// `CARD_MAX`); a store of seven-byte extended records can need more and is
 /// then refused rather than truncated.
 // The bench build gives up records for its own code; the boot code has to fit.
-pub const CAP: usize = if cfg!(feature = "perf-bench") { 18_800 } else { 20_000 };
+pub const CAP: usize = if !cfg!(target_arch = "mips") {
+    20_000
+} else if cfg!(feature = "demo-audit") {
+    // The fingerprints take room of their own.
+    6_000
+} else {
+    11_000
+};
 /// Home chunks / protected chunks the store can name at once.
 pub const CHUNKS: usize = 2_560;
+/// Protected chunks named by this table: `pages` keeps them, and only an old
+/// save still lists them here on its way in.
+const NAMED: usize = if cfg!(target_arch = "mips") { 256 } else { CHUNKS };
 const _: () = assert!(CAP < u16::MAX as usize);
 const _: () = assert!(CHUNKS <= u16::MAX as usize);
 
@@ -326,9 +336,9 @@ pub struct Edits {
     /// so that an empty store stays all zeroes.
     pub held_back: usize,
     // Protected chunks (chunk coords, dim). Up to CHUNKS, linear scan.
-    pcx: [i16; CHUNKS],
-    pcz: [i16; CHUNKS],
-    pdim: [u8; CHUNKS],
+    pcx: [i16; NAMED],
+    pcz: [i16; NAMED],
+    pdim: [u8; NAMED],
     pn: usize,
     /// Distinct home chunks (dim + chunk coords) currently holding boxes.
     nck: usize,
@@ -347,7 +357,27 @@ pub struct Edits {
     pend_on: bool,
     pend_next: PendKey,
     pend_hi: PendKey,
+    /// Pages the last change touched, for `pages::Store`; `touched_all` if they
+    /// were too many to list. Records added since it last packed everything.
+    touched: [u32; TOUCHED],
+    touched_n: usize,
+    touched_all: bool,
+    grown: usize,
 }
+
+const TOUCHED: usize = 32;
+
+/// A home chunk's page (`pages`): dimension, chunk x and a quarter of chunk z,
+/// in the order the records are kept in.
+#[inline]
+fn page_key(dim: u8, hcx: i32, hcz: i32) -> u32 {
+    (dim as u32) << 20
+        | ((hcx - (WORLD_MIN >> 4)) as u32) << 9
+        | ((hcz - (WORLD_MIN >> 4)) as u32 >> 2)
+}
+
+#[path = "pages.rs"]
+pub mod pages;
 
 #[inline]
 #[optimize(size)]
@@ -1460,6 +1490,19 @@ fn subtract_chunk(r: &Rec, cx: i32, cz: i32, out: &mut [Rec; 4]) -> usize {
 }
 
 impl Edits {
+    /// Record `i` for the host tools: dim, x0, y0, z0, x1, y1, z1, block, kind.
+    #[cfg(not(target_arch = "mips"))]
+    pub fn raw(&self, i: usize) -> [i32; 9] {
+        let r = self.get_rec(i);
+        let mut d = 0;
+        let mut left = i;
+        while left >= self.dim_n[d] as usize {
+            left -= self.dim_n[d] as usize;
+            d += 1;
+        }
+        [d as i32, r.x0, r.y0, r.z0, r.x1, r.y1, r.z1, r.blk as i32, r.kind as i32]
+    }
+
     pub const fn new() -> Self {
         Self {
             lo: [0; CAP],
@@ -1468,9 +1511,9 @@ impl Edits {
             dim_n: [0; 3],
             n: 0,
             held_back: 0,
-            pcx: [0; CHUNKS],
-            pcz: [0; CHUNKS],
-            pdim: [0; CHUNKS],
+            pcx: [0; NAMED],
+            pcz: [0; NAMED],
+            pdim: [0; NAMED],
             pn: 0,
             nck: 0,
             scratch: [0; 512],
@@ -1491,7 +1534,31 @@ impl Edits {
                 z0: 0,
                 y0: 0,
             },
+            touched: [0; TOUCHED],
+            touched_n: 0,
+            touched_all: false,
+            grown: 0,
         }
+    }
+
+    /// Note that the records of a home chunk have changed.
+    #[inline(never)]
+    #[optimize(size)]
+    fn touch(&mut self, dim: u8, hcx: i32, hcz: i32) {
+        let k = page_key(dim, hcx, hcz);
+        let mut i = 0;
+        while i < self.touched_n {
+            if self.touched[i] == k {
+                return;
+            }
+            i += 1;
+        }
+        if i == TOUCHED {
+            self.touched_all = true;
+            return;
+        }
+        self.touched[i] = k;
+        self.touched_n = i + 1;
     }
 
     #[optimize(size)]
@@ -1502,6 +1569,9 @@ impl Edits {
         self.nck = 0;
         self.reach = [[0; 3]; REACH_COLS];
         self.pend_on = false;
+        self.touched_n = 0;
+        self.touched_all = false;
+        self.grown = 0;
     }
 
     /// The home chunks (first and last z) in column `hcx` whose records can
@@ -1827,7 +1897,7 @@ impl Edits {
         if self.is_protected(dim, cx, cz) {
             return true;
         }
-        if self.pn >= CHUNKS {
+        if self.pn >= NAMED {
             return false;
         }
         let i = self.pn;
@@ -1963,6 +2033,8 @@ impl Edits {
         if !dup {
             self.nck += 1;
         }
+        self.touch(dim, hcx, hcz);
+        self.grown += 1;
         let n = self.n;
         if pos < n {
             self.move_shapes(pos, n, pos + 1);
@@ -1985,6 +2057,7 @@ impl Edits {
         if !prev_same && !next_same {
             self.nck -= 1;
         }
+        self.touch(dim, hcx, hcz);
         let n = self.n;
         if pos + 1 < n {
             self.move_shapes(pos + 1, n, pos);
@@ -2829,6 +2902,12 @@ impl Edits {
         self.n = end + k;
         self.dim_n[dim as usize] += k as u16;
         self.nck += nnew;
+        self.grown += k;
+        i = 0;
+        while i < nhomes {
+            self.touch(dim, homes[i].0, homes[i].1);
+            i += 1;
+        }
         // The batch's records answer lookups already; joining them with
         // themselves and their neighbours waits for `merge_pending`, since a
         // merge re-inserts a record and shifts the whole tail (a crate of boxes
@@ -3132,7 +3211,7 @@ impl Edits {
         if self.is_protected(dim, cx, cz) {
             return true;
         }
-        if self.pn >= CHUNKS {
+        if self.pn >= NAMED {
             return false;
         }
         if !self.home_exists(dim, cx, cz) && self.header_count() >= CHUNKS {

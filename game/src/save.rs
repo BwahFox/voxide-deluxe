@@ -19,7 +19,7 @@ use crate::inventory::{
 use crate::{
     Player, AIR, BLOCK_KINDS, CHEST, CHEST_D, CHEST_INV, CHEST_USED, CHEST_X, CHEST_Y, CHEST_Z,
     COAL_ORE, EDITS, FURNACE, FURN_D, FURN_FUEL, FURN_FUEL_KIND, FURN_IN, FURN_IN_N, FURN_OUT,
-    FURN_OUT_N, FURN_PROG, FURN_USED, FURN_X, FURN_Y, FURN_Z, MAX_CHESTS, MAX_EDITS,
+    FURN_OUT_N, FURN_PROG, FURN_USED, FURN_X, FURN_Y, FURN_Z, MAX_CHESTS,
     MAX_FURNACES, STOCK,
 };
 use psx_math::le::{read_i16 as get_i16, read_i32 as get_i32, read_u16 as get_u16};
@@ -49,7 +49,8 @@ pub static TUTORIAL_WORLD: &[u8] = include_bytes!("../../assets/worlds/TUTORIAL.
 /// v30 is the same kind of fence: the layout of v29 with repeater and button
 /// cells in the edits, which a 1.3 build would turn into AIR.
 const MAGIC: [u8; 4] = *b"VOXS";
-const VERSION: u16 = 30;
+/// v31 keeps the edits in compressed pages (`edits::pages`).
+const VERSION: u16 = 31;
 /// Can this build read a payload written as `ver`? v30 plus the released
 /// formats in the window (v29, v28, v26, v25). v27 was in development only and
 /// rewrote the packed edit section, so it is refused rather than half-read.
@@ -57,7 +58,7 @@ const VERSION: u16 = 30;
 /// snapshots (DEMO1..6, DEMO8) are still v25 and are read through this same
 /// reader, and re-recording them on the 1.3 tree is what retires it.
 const fn readable(ver: u16) -> bool {
-    matches!(ver, 25 | 26 | 28 | 29 | VERSION)
+    matches!(ver, 25 | 26 | 28 | 29 | 30 | VERSION)
 }
 /// The world's display name: eight ASCII bytes, padded with spaces.
 pub const NAME_BYTES: usize = 8;
@@ -268,8 +269,6 @@ const REGIONS_MAX: usize = 4;
 /// The Inferno's file, the Void's after it.
 const FILE_INFERNO: usize = REGIONS_MAX;
 const FILES: usize = REGIONS_MAX + 2;
-/// The Inferno and the Void each fit one card block.
-const OTHER_DIM_CAP: usize = 2000;
 const REGION_NAMES: [[&str; 2]; FILES] = [
     ["BESLES-00000VOXR0A", "BESLES-00000VOXR0B"],
     ["BESLES-00000VOXR1A", "BESLES-00000VOXR1B"],
@@ -308,7 +307,6 @@ pub fn set_world(regions: u8) {
         TABLE = [0; FILES];
         NEXT = [0; FILES];
         OWNED = false;
-        EDITS.held_back = 0;
         CUR_SLOT = None;
         TARGET = 0;
         SLOW_SAVE = false;
@@ -325,17 +323,12 @@ fn file_of(dim: u8) -> usize {
     }
 }
 
-/// Limit the store to what `file` may hold, before it is filled.
+/// The length of the edit section at the start of `buf`, whichever build wrote
+/// it, or None if it is damaged.
+#[inline(never)]
 #[optimize(size)]
-fn limit_store(regions: u8, file: usize) {
-    let other = regions > 1 && file >= FILE_INFERNO;
-    unsafe {
-        EDITS.held_back = if other {
-            crate::edits::CAP - OTHER_DIM_CAP
-        } else {
-            0
-        };
-    }
+fn edits_len(buf: &[u8]) -> Option<usize> {
+    crate::edits::pages::Store::check(buf).or_else(|| crate::edits::Edits::validate_packed(buf))
 }
 
 #[optimize(size)]
@@ -922,7 +915,7 @@ const MAX_PAYLOAD: usize =
     CUR.hdr
         + MAX_CHESTS * (CUR.pos + CHEST_SLOTS_BYTES)
         + MAX_FURNACES * furn_rec(CUR)
-        + crate::edits::CARD_MAX
+        + crate::edits::pages::LIMIT
         + crate::sign::SAVE_MAX;
 
 /// The largest demo file the recorder can hold: every card data block but the
@@ -938,6 +931,7 @@ const BUF_LEN: usize = if MAX_PAYLOAD + REGION_HDR > MAX_DEMO_LEN {
 } else {
     MAX_DEMO_LEN
 };
+const _: () = assert!(MAX_PAYLOAD <= MAX_DEMO_LEN, "a full world has to fit the card");
 static mut BUF: [u8; BUF_LEN] = [0; BUF_LEN];
 
 /// Use one card type for worlds and settings so the guest links one filesystem reader.
@@ -1081,27 +1075,19 @@ pub fn probe() -> Probe {
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 pub(crate) fn serialize_into(buf: &mut [u8], p: &Player, day: u32) -> usize {
-    serialize_into_with(buf, p, day, true, &mut |_| {})
+    serialize_into_with(buf, p, day, &mut |_| {})
 }
 
-/// `serialize_into` with control over the edit compaction (the save path has
-/// already run it to test the card fit) and a tick call per packed chunk, so
-/// a large world can be laid out across frames instead of in one freeze.
+/// `serialize_into` with a tick call per page packed, so the saving screen can
+/// keep moving. 0 if the edits do not fit.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn serialize_into_with(
     buf: &mut [u8],
     p: &Player,
     day: u32,
-    compact: bool,
     tick: &mut dyn FnMut(usize),
 ) -> usize {
-    // Coalesce fragmented edits (AIR leaf decay and remodelled blocks) before
-    // the save snapshot packs the table, but only a store that would not fit
-    // as it stands is worth the greedy pass.
-    if compact {
-        unsafe { EDITS.compact_for_card() };
-    }
     buf[..4].copy_from_slice(&MAGIC);
     put_u16(buf, 4, VERSION);
     buf[6] = crate::world::dimension();
@@ -1238,13 +1224,17 @@ fn serialize_into_with(
         }
         i += 1;
     }
-    let n = crate::edit_count().min(MAX_EDITS);
+    let n = crate::edit_count().min(u16::MAX as usize);
     buf[CUR.counts] = chests;
     buf[CUR.counts + 1] = furnaces;
     put_u16(buf, CUR.counts + 2, n as u16);
     // A world of regions keeps its edits in their own files.
     if unsafe { REGIONS } < 2 {
-        off += unsafe { EDITS.write_packed_ticked(&mut buf[off..], tick) };
+        let n = unsafe { EDITS.write(&mut buf[off..], tick) };
+        if n == 0 {
+            return 0;
+        }
+        off += n;
     } else {
         put_u16(buf, off, 0);
         off += 2;
@@ -1258,9 +1248,9 @@ fn serialize_into_with(
 /// Lay the current world out in BUF as one save payload; returns its length.
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
-fn serialize(p: &Player, day: u32, compact: bool, tick: &mut dyn FnMut(usize)) -> usize {
+fn serialize(p: &Player, day: u32, tick: &mut dyn FnMut(usize)) -> usize {
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
-    serialize_into_with(buf, p, day, compact, tick)
+    serialize_into_with(buf, p, day, tick)
 }
 
 /// Demo recording's full starting snapshot lives in the idle card-job scratch
@@ -1318,14 +1308,6 @@ pub(crate) fn card_buf() -> &'static mut [u8] {
 // the card per game frame, with the commit waits counted in vblanks (not
 // spun) between them. The memory-card saving screen (the loading cube and
 // warning box) draws and animates its progress bar throughout.
-
-/// Scratch for the compressed form of a world file. A world that packs into
-/// the card compresses to about a sixth of its payload (see
-/// `docs/MEGA-EDITS.md`); anything that does not shrink into this is stored
-/// verbatim by `Card::write_compressed`, so no world can be lost to a codec
-/// surprise and the fallback needs no extra RAM.
-const PACK_SCRATCH: usize = 24 * 1024;
-static mut PACKED: [u8; PACK_SCRATCH] = [0; PACK_SCRATCH];
 
 /// The v2 encoder's hash-chain tables, shared by the two things that pack: a
 /// world save and a demo take. They are never packed at the same time, and
@@ -1544,23 +1526,9 @@ fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, us
         PREP_DONE = 0;
         SLOW_SAVE = crate::edit_count() >= PREP_SLOW_EDITS;
     }
-    // Estimate the work the store will report, so the packing bar tracks it
-    // instead of filling in the first second: a repack reports per home chunk
-    // and per 64 window entries (about 7/64 per record), a plain pack once per
-    // chunk. The estimate only has to be close; the bar clamps.
-    let (need_compact, estimate) = unsafe {
-        let e = &*core::ptr::addr_of!(crate::EDITS);
-        let need = !e.card_representable();
-        let est = if need {
-            e.chunks() * 2 + e.len() * 9 / 64
-        } else {
-            e.chunks()
-        };
-        (need, est)
-    };
     let mut prep = PrepTick {
         units: 0,
-        total: estimate.max(1),
+        total: 40,
         last_draw: psx_rt::interrupts::vblank_count().wrapping_sub(PREP_DRAW_VBLANKS),
         tick,
     };
@@ -1568,19 +1536,11 @@ fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, us
         JOB_DEMO = false;
         DEMO_SLOT = 0xFF;
         DEMO_SAVED_SLOT = 0xFF;
-        // A huge edit store fits in RAM but not on the packed card layout. A
-        // store that already fits skips the repack entirely (it costs far more
-        // than the pack and changes nothing); one that does not fit is
-        // coalesced first, because AIR leaf decay and remodel splits can leave
-        // boxes a repack covers, and that is often the difference between
-        // fitting the card budget and not. Refuse before staging anything; the
-        // world stays untouched.
-        let edits = &mut *core::ptr::addr_of_mut!(crate::EDITS);
-        if need_compact {
-            let mut store_tick = |_: usize| prep.step();
-            edits.compact_for_card_ticked(&mut store_tick);
-        }
-        let fit = edits.card_representable();
+        // Only pages changed since they were last packed take any work here. A
+        // world whose edits do not fit is refused before anything is staged.
+        let mut pack_tick = |_: usize| prep.step();
+        PAYLOAD = serialize(p, day, &mut pack_tick);
+        let fit = PAYLOAD != 0;
         REFUSE_SAVE = !fit;
         if !fit {
             PREP = false;
@@ -1595,9 +1555,6 @@ fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, us
             JOB.begin();
             return;
         }
-        // `start` already compacted above, so the serializer only packs.
-        let mut pack_tick = |_: usize| prep.step();
-        PAYLOAD = serialize(p, day, false, &mut pack_tick);
         PREP = false;
         NEXT = TABLE;
         REGION_LEN = 0;
@@ -1607,7 +1564,7 @@ fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, us
             buf[..4].copy_from_slice(&REGION_MAGIC);
             buf[4..8].copy_from_slice(&[r as u8, 0, 0, 0]);
             put_i32(buf, 8, crate::world::seed_extra());
-            REGION_LEN = REGION_HDR + EDITS.write_packed(&mut buf[REGION_HDR..]);
+            REGION_LEN = REGION_HDR + EDITS.write(&mut buf[REGION_HDR..], &mut |_| {});
             // Keep the file's current name/slot and replace it in place; only
             // a file never saved before takes the first slot.
             NEXT[r] = if TABLE[r] == 0 { 1 } else { TABLE[r] };
@@ -1627,7 +1584,7 @@ fn check_region(buf: &[u8], region: u8) -> bool {
         && buf[..4] == REGION_MAGIC
         && buf[4] == region
         && get_i32(buf, 8) == crate::world::seed_extra()
-        && crate::edits::Edits::validate_packed(&buf[REGION_HDR..]).is_some()
+        && edits_len(&buf[REGION_HDR..]).is_some()
 }
 
 /// Replace the edits with a checked region file's.
@@ -1635,14 +1592,8 @@ fn check_region(buf: &[u8], region: u8) -> bool {
 #[optimize(size)]
 fn read_region(buf: &[u8]) {
     unsafe {
-        EDITS.clear();
-        if EDITS.read_packed_direct(&buf[REGION_HDR..], bstate::migrate).is_none() {
-            EDITS.clear();
-        } else {
-            // A section that just came off (or went onto) a card already fits
-            // its budget, so this is normally a no-op; old formats may still
-            // need the coalescing pass.
-            EDITS.compact_for_card();
+        if EDITS.read(&buf[REGION_HDR..]).is_none() {
+            EDITS.read_old(&buf[REGION_HDR..], bstate::migrate);
         }
     }
     note_torches();
@@ -1661,7 +1612,6 @@ pub fn load_edits(dim: u8, region: u8) -> bool {
     let slot = unsafe { TABLE[file] };
     if slot == 0 {
         unsafe { EDITS.clear() };
-        limit_store(unsafe { REGIONS }, file);
         crate::torch_forget();
         return true;
     }
@@ -1673,7 +1623,6 @@ pub fn load_edits(dim: u8, region: u8) -> bool {
     if !check_region(&buf[..len], file as u8) {
         return false;
     }
-    limit_store(unsafe { REGIONS }, file);
     read_region(&buf[..len]);
     true
 }
@@ -1893,11 +1842,8 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     };
     let target_name = world_name(target);
     let target_name = world_name_str(&target_name);
-    // Pack before the preflight so the block count is exact: the compressed
-    // form decides how many blocks this save needs, and a card that only fits
-    // the packed world must still take it.
-    let packed_len = pack_world(main);
-    let stored_len = packed_len.unwrap_or(main.len());
+    // Nearly all of it is compressed pages already: it is stored as it stands.
+    let stored_len = main.len();
     // Exact block count: the first block of a file holds less than the rest.
     let blocks = crate::demo::blocks_for_len;
     // Check before staging anything: replacing a world reuses its old chain,
@@ -1934,43 +1880,12 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
             &icon,
         )?;
     }
-    // Store the world file compressed when the v2 stream shrinks it. The
-    // container flag says which codec wrote it, so loading needs no change;
-    // the icon is patched back on after the write.
-    let stored: &[u8] = match packed_len {
-        Some(n) => unsafe { &PACKED[..n] },
-        None => &[],
-    };
     // The write is the stored size, not the payload: a world that packs into a
     // block no longer takes a minute to write, so drop the warning.
     unsafe { SLOW_SAVE = stored_len >= SLOW_SAVE_BYTES };
-    crate::card_icon::write_packed_with_icon(
-        card,
-        target_name,
-        title,
-        main,
-        stored,
-        psx_mc::Codec::V2,
-        &icon,
-    )?;
+    crate::card_icon::write_in_place_with_icon(card, target_name, title, main, &icon)?;
     unsafe { TARGET = target };
     Ok(())
-}
-
-/// Compress a world payload into `PACKED`; the stored length when the stream
-/// is strictly smaller, otherwise `None` (the caller stores it verbatim).
-#[inline(never)]
-#[optimize(size)]
-fn pack_world(src: &[u8]) -> Option<usize> {
-    if src.is_empty() {
-        return None;
-    }
-    let tables = pack_tables();
-    let dst = unsafe { &mut *core::ptr::addr_of_mut!(PACKED) };
-    match crate::fastlz_v2::compress_v2_stream(src, dst, tables) {
-        Some(n) if n < src.len() => Some(n),
-        _ => None,
-    }
 }
 
 /// Demo write plan: first free demo slot, exact block preflight, one file,
@@ -2082,7 +1997,7 @@ pub(crate) fn prune_payload_in_place(
     }
     at += furnaces * furn_rec(l);
     let edit_off = at;
-    let edit_len = crate::edits::Edits::validate_packed(&buf[edit_off..])?;
+    let edit_len = edits_len(&buf[edit_off..])?;
     let sign_off = edit_off + edit_len;
     let sign_len = crate::sign::validate(&buf[sign_off..])?;
     if sign_off > len || sign_off + sign_len > len {
@@ -2090,10 +2005,9 @@ pub(crate) fn prune_payload_in_place(
     }
     let tail_off = sign_off + sign_len;
     let tail_len = (len - tail_off).min(1 + 6 * 16);
-    let pr = crate::edits::Edits::prune_packed_in_place(
-        &mut buf[edit_off..edit_off + edit_len],
-        keep,
-    )?;
+    let section = &mut buf[edit_off..edit_off + edit_len];
+    // A recording's snapshot is always this build's own.
+    let pr = crate::edits::pages::Store::prune(section, keep)?;
     let new_sign_off = edit_off + pr.len;
     if new_sign_off != sign_off && sign_len != 0 {
         buf.copy_within(sign_off..sign_off + sign_len, new_sign_off);
@@ -2124,7 +2038,6 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
     if len < l.hdr {
         return None;
     }
-    unsafe { EDITS.held_back = 0 };
     if !load_v25(p, buf, l) {
         return None;
     }
@@ -2262,7 +2175,7 @@ pub fn load(
                     || r[..4] != REGION_MAGIC
                     || r[4] != file as u8
                     || get_i32(r, 8) != seed
-                    || crate::edits::Edits::validate_packed(&r[REGION_HDR..]).is_none()
+                    || edits_len(&r[REGION_HDR..]).is_none()
                 {
                     *failure = LoadError::Unreadable;
                     return None;
@@ -2288,7 +2201,6 @@ pub fn load(
             TABLE = table;
             OWNED = true;
         }
-        limit_store(regions, file);
         if part != 0 {
             read_region(&buf[len..len + part]);
         }
@@ -2347,7 +2259,7 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
         at += len;
     }
     at += furnaces * furn_rec(l);
-    let Some(edit_len) = crate::edits::Edits::validate_packed(buf.get(at..).unwrap_or(&[])) else {
+    let Some(edit_len) = edits_len(buf.get(at..).unwrap_or(&[])) else {
         return false;
     };
     let at = at + edit_len;
@@ -2409,17 +2321,21 @@ fn read_contents(buf: &[u8], l: Layout) {
         i += 1;
     }
     unsafe {
-        EDITS.clear();
-        // Checked whole above, so this fills the store or something is badly wrong.
+        // Checked whole above, so this fills the store, unless the world is from
+        // before pages and has more edits than fit unpacked.
         let fix = if get_u16(buf, 4) < 30 {
             bstate::migrate_pre30
         } else {
             bstate::migrate
         };
-        if let Some(n) = EDITS.read_packed_direct(&buf[off..], fix) {
+        let got = if get_u16(buf, 4) >= 31 {
+            EDITS.read(&buf[off..])
+        } else {
+            EDITS.read_old(&buf[off..], fix)
+        };
+        if let Some(n) = got {
             let sign_len = crate::sign::load(&buf[off + n..]);
             crate::vehicle::load(&buf[off + n + sign_len..]);
-            EDITS.compact_for_card();
         } else {
             EDITS.clear();
         }
@@ -2434,7 +2350,7 @@ fn read_contents(buf: &[u8], l: Layout) {
 fn note_torches() {
     crate::torch_forget();
     unsafe {
-        EDITS.for_each(|d, x, y, z, b| {
+        EDITS.for_kinds(crate::TAG_TORCH, &mut |d, x, y, z, b| {
             if crate::kind_of(b) == crate::TORCH {
                 crate::torch_note(x, y, z, d);
             }
@@ -2460,8 +2376,11 @@ fn clear_containers() {
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 pub fn apply_edits() {
     let dim = crate::world::dimension();
+    let (bx, bz) = crate::world::centre();
+    // Only the loaded ring has blocks to set; circuits further off are noted.
+    let r = crate::world::GRID * 16;
     unsafe {
-        EDITS.for_each(|d, x, y, z, b| {
+        EDITS.for_near(dim, bx - r, bx + r, bz - r, bz + r, crate::TAG_CIRCUIT, &mut |d, x, y, z, b| {
             if d == dim {
                 crate::world::set_raw_pub(x, y, z, b);
                 crate::redstone::note(x, y, z, b);

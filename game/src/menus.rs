@@ -613,17 +613,19 @@ fn append_dec(buf: &mut [u8], at: &mut usize, v: usize) {
 #[inline(never)]
 #[optimize(size)]
 fn draw_edits_bar(ink: &dyn Ink, font: &FontAtlas) {
-    let free = crate::edit_room();
-    let total = crate::MAX_EDITS;
+    let (used, total) = crate::edit_space();
+    let free = total - used;
     let (x, w) = (MENU_TEXT_X, MENU_BTN_W - 16);
     let mut buf = [0u8; 24];
     let mut n = 0usize;
-    append_dec(&mut buf, &mut n, free);
-    buf[n..n + 3].copy_from_slice(b" / ");
-    n += 3;
-    append_dec(&mut buf, &mut n, total);
+    append_dec(&mut buf, &mut n, crate::edit_count());
+    buf[n..n + 7].copy_from_slice(b" EDITS ");
+    n += 7;
+    append_dec(&mut buf, &mut n, free * 100 / total);
+    buf[n] = b'%';
+    n += 1;
     let value = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
-    ink.text(font, x, 162, "EDITS FREE", MC_INK);
+    ink.text(font, x, 162, "SPACE", MC_INK);
     ink.text(font, x + w - n as i16 * 8, 162, value, MC_INK);
     let (bx, by, bh) = (x, 172, 6);
     let pct = if total == 0 { 0 } else { w as usize * free / total };

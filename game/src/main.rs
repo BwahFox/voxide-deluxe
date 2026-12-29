@@ -1726,6 +1726,15 @@ fn advance_streaming(budgeted: bool) {
     // On top of the tiers the frame clock holds slices back (see below): a
     // recorded walk had 78 of its 79 frames over the 30 fps quantum carry a
     // streaming burst, 200K to 800K cycles on top of a 600K render.
+    // The edits around the player are kept unpacked a page a frame, ahead of the
+    // chunks that need them; one that is late is unpacked when it is asked for.
+    let (bx, bz) = world::centre();
+    let spare = !budgeted || slack::used() + EDIT_PAGE_EST < STREAM_END;
+    unsafe {
+        EDITS.tick(world::dimension(), bx, bz, spare);
+        // Meshing looks for torches in the loaded chunks, and cannot unpack.
+        EDITS.hold(world::dimension(), bx, bz, 32);
+    }
     let (near, far) = world::stream_backlog();
     // Slices a frame may take whatever the clock says: a hole the player could
     // see (a chunk within SEE_BLOCKS), then a player's edit, then nothing.
@@ -1811,6 +1820,8 @@ fn advance_streaming(budgeted: bool) {
 /// recorded walk's frames over; 24K leaves 15.
 const FRAME_TICKS: u32 = 141_000;
 const STREAM_END: u32 = FRAME_TICKS - 24_000;
+/// Ticks a page of edits is reckoned to take: 100 records at 1.6K cycles each.
+const EDIT_PAGE_EST: u32 = 20_000;
 /// The same for the one-vblank frame: a frame still able to make 60 fps streams
 /// only what fits in it. One that has already missed fills its second vblank.
 const STREAM_END_60: u32 = FRAME_TICKS / 2 - 10_000;
@@ -2227,8 +2238,35 @@ pub(crate) static mut STOCK: inventory::SlotInventory = inventory::SlotInventory
 // edits.rs holds 4,096 world-coordinate boxes. It used to be one flat log of
 // 1,024 that dropped every edit past the cap in silence, and a TNT chain's
 // craters reached it. Now a full store refuses the edit and says so.
-pub const MAX_EDITS: usize = edits::CAP;
-pub static mut EDITS: edits::Edits = edits::Edits::new();
+//
+// Most of them are compressed (pages.rs): only those near the player are
+// unpacked, and what limits a world is the bytes it takes on a memory card.
+pub static mut EDITS: edits::pages::Store = edits::pages::Store::new();
+
+/// The kinds of block that are looked for all over the world at a load: a page
+/// without any is not unpacked for it.
+pub const TAG_TORCH: u8 = 1;
+pub const TAG_CROP: u8 = 2;
+pub const TAG_CIRCUIT: u8 = 4;
+
+fn edit_tag(b: u8) -> u8 {
+    let b = bstate::migrate(b);
+    let k = kind_of(b);
+    if k == TORCH {
+        TAG_TORCH
+    } else if b == WHEAT || b == SAPLING {
+        TAG_CROP
+    } else if redstone::emits(k) {
+        TAG_CIRCUIT
+    } else {
+        0
+    }
+}
+
+/// Bytes of the card this world's edits take, and the most they may.
+pub fn edit_space() -> (usize, usize) {
+    unsafe { (EDITS.bytes().min(edits::pages::LIMIT), edits::pages::LIMIT) }
+}
 
 /// Edits held.
 pub fn edit_count() -> usize {
@@ -3152,6 +3190,7 @@ fn craft(i: usize, player: &mut Player) {
 
 #[cfg_attr(target_arch = "mips", no_mangle)]
 pub fn main() {
+    unsafe { EDITS.tag = Some(edit_tag) };
     tty::println("voxide: boot");
 
     gpu::init(VideoMode::Ntsc, Resolution::R320X240);
@@ -7616,7 +7655,7 @@ fn reset_chunks_now(
     regrow_from_edits();
     torch_forget();
     unsafe {
-        EDITS.for_each(|d, x, y, z, b| {
+        EDITS.for_kinds(TAG_TORCH, &mut |d, x, y, z, b| {
             if kind_of(b) == TORCH {
                 torch_note(x, y, z, d);
             }
@@ -17651,7 +17690,7 @@ fn regrow_from_edits() {
             SAP_T[k] = 0;
             k += 1;
         }
-        EDITS.for_each(|d, x, y, z, b| {
+        EDITS.for_kinds(TAG_CROP, &mut |d, x, y, z, b| {
             if b == WHEAT {
                 plant_crop_in(x, y, z, d);
             } else if b == SAPLING {

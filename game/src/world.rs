@@ -865,7 +865,7 @@ fn collect_torches_of(cx: i32, cz: i32, dx: i32, dz: i32) {
         return;
     }
     unsafe {
-        crate::EDITS.for_chunk(DIM, cx, cz, |lx, ly, lz, b| {
+        crate::EDITS.for_held_chunk(DIM, cx, cz, |lx, ly, lz, b| {
             if crate::kind_of(b) == TORCH {
                 let x = lx as i32 + dx * CW;
                 let z = lz as i32 + dz * CW;
@@ -6940,6 +6940,12 @@ fn free_far_slots() {
             p += 1;
         }
     }
+}
+
+/// The block column the loaded ring is around.
+#[inline]
+pub fn centre() -> (i32, i32) {
+    unsafe { (PLAYER_BX, PLAYER_BZ) }
 }
 
 /// COMPILER BARRIER: every public entry point of the streaming state
