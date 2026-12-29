@@ -2119,7 +2119,6 @@ fn refresh_mat_ccmd() {
     while shade < SHADES {
         let dir = SHADE_DIR[shade];
         let lit = face_tint(dir);
-        let glow = torch_tint(dir);
         // Block light does not follow the sun: a torch is as bright at midnight as at noon. A face
         // shows whichever of the sky and the torch is brighter, a channel at a time. Ramping into
         // the fog keeps the order of two colours, so the ramp of the brighter is the brighter of
@@ -2137,7 +2136,7 @@ fn refresh_mat_ccmd() {
         }
         let mut i = 1;
         while i < 4 {
-            torch_tint[i] = tint_of(glow, TORCH_SCALE[i]);
+            torch_tint[i] = tint_of(torch_tint_at(dir, i), TORCH_SCALE[i]);
             torch_ramp[i] = ramp_row(torch_tint[i], &ramp_t, &ramp_f);
             i += 1;
         }
@@ -10941,7 +10940,10 @@ fn render_arrows(cam: &Camera, count: &mut usize) {
 }
 
 // ---- Cross-sprite plants: wheat + saplings as X-billboards ----
-const CROSS_PLANTS: bool = true; // false = old cube rendering (A/B knob)
+const CROSS_PLANTS: bool = match option_env!("VOXIDE_PLANTS") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+}; // false = old cube rendering (A/B knob)
 /// Inside this squared distance a plant draws both diagonals; past it, one.
 /// 8 blocks -- beyond that a cross sprite is a few pixels wide.
 const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
@@ -13983,7 +13985,8 @@ fn emit_face(
     // body, inside codegen noise) -- the close-plate cost there is not
     // canopy-dominated, so the branch was dropped.
     if min_sz < NEAR_BLOCK_Z as u16
-        || (bl == 0
+        || (MID_SUBDIV
+            && bl == 0
             && min_sz < MID_SUBDIV_Z as u16
             && w.max(h) >= MID_SUBDIV_SPAN
             && unsafe { NEAR_TRI_N } < MID_SUBDIV_TRI_CAP)
@@ -14019,7 +14022,7 @@ fn emit_face(
     // Opaque faces only. The transparent materials draw with
     // BlendMode::Average, and overlapping two blended quads double-blends into
     // a seam that reads worse than the hairline does.
-    if bl == 0 {
+    if SEAL && bl == 0 {
         let (gx, gy) = seal::grow_quad([x0, x1, x2, x3], [y0, y1, y2, y3]);
         x0 = gx[0];
         x1 = gx[1];
@@ -14320,6 +14323,16 @@ const NEAR_BLOCK_Z: i32 = 2 * BLOCK;
 /// ~75% of the pixels 6 blocks changes; the remainder is a thin far strip
 /// where plates are already small on screen. 4 blocks is the keep.
 const MID_SUBDIV_Z: i32 = 4 * BLOCK;
+/// Lever: split long plates near the camera against texture bend. VOXIDE_MID=0.
+const MID_SUBDIV: bool = match option_env!("VOXIDE_MID") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+};
+/// Lever: seal the hairlines between neighbouring faces (seal.rs). VOXIDE_SEAL=0.
+const SEAL: bool = match option_env!("VOXIDE_SEAL") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+};
 const MID_SUBDIV_SPAN: usize = 4;
 /// Graceful degrade: leave headroom in the shared NEAR_TRIS pool so mid-band
 /// subdivision cannot exhaust the near band packet budget. Past
@@ -15329,22 +15342,33 @@ fn draw_box_outline(cam: &Camera, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z
         (2, 6),
         (3, 7),
     ];
+    // Each corner once: three edges share it. `out` has a bit per clip plane the
+    // corner is behind, and an edge with none set needs no clipping.
+    let mut v = [EMPTY_CLIP_VERT; 8];
+    let mut out = [0u8; 8];
+    let mut i = 0;
+    while i < 8 {
+        let c = camera_space_world(cam, pts[i]);
+        v[i].x = c.0;
+        v[i].y = c.1;
+        v[i].z = c.2;
+        let mut plane = 0;
+        while plane < 6 {
+            out[i] |= ((clip_distance(&v[i], plane) < 0) as u8) << plane;
+            plane += 1;
+        }
+        i += 1;
+    }
     for &(a, b) in &edges {
-        let av = camera_space_world(cam, pts[a]);
-        let bv = camera_space_world(cam, pts[b]);
-        let va = ClipVert {
-            x: av.0,
-            y: av.1,
-            z: av.2,
-            ..EMPTY_CLIP_VERT
+        if out[a] & out[b] != 0 {
+            continue;
+        }
+        let cut = if out[a] | out[b] == 0 {
+            Some((v[a], v[b]))
+        } else {
+            clip_line_segment(v[a], v[b])
         };
-        let vb = ClipVert {
-            x: bv.0,
-            y: bv.1,
-            z: bv.2,
-            ..EMPTY_CLIP_VERT
-        };
-        if let Some((ca, cb)) = clip_line_segment(va, vb) {
+        if let Some((ca, cb)) = cut {
             let pa = clip_project(&ca);
             let pb = clip_project(&cb);
             ui_line_raw(pa.x, pa.y, pb.x, pb.y, 12, 12, 14);
@@ -17709,6 +17733,28 @@ fn face_tint(dir: usize) -> (u8, u8, u8) {
 
 /// The face colour block light gives at full strength: the same Java face shading as the sky
 /// (top, sides, bottom), neutral, as Java's block light is (it only raises the brightness of the texture's own colours). Independent of the time of day.
+///
+/// With COLOUR_LIGHT it is a flame's: near white beside the torch and deeper amber
+/// as it dims, the way the colour of a fire falls off. The table carries it, so a
+/// frame costs the same either way.
+fn torch_tint_at(dir: usize, tier: usize) -> (u8, u8, u8) {
+    let s = torch_tint(dir);
+    if !COLOUR_LIGHT {
+        return s;
+    }
+    const FLAME: [(u32, u32, u32); 4] = [(0, 0, 0), (140, 88, 40), (138, 104, 62), (134, 118, 88)];
+    let f = FLAME[tier];
+    let k = |a: u8, b: u32| (a as u32 * b / 128).min(255) as u8;
+    (k(s.0, f.0), k(s.1, f.1), k(s.2, f.2))
+}
+
+/// Lever: warm torch light. VOXIDE_COLOUR_LIGHT=1.
+const COLOUR_LIGHT: bool = match option_env!("VOXIDE_COLOUR_LIGHT") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => false,
+};
+
+/// Block light's face shading without a colour (see torch_tint_at).
 fn torch_tint(dir: usize) -> (u8, u8, u8) {
     let s = match dir {
         2 => 128u32,
