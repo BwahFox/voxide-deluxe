@@ -68,7 +68,7 @@ pub enum LoadLayout {
 }
 
 fn loaded() -> &'static [u8] {
-    let buf: &'static mut [u8] = save::demo_snapshot_scratch();
+    let buf: &'static mut [u8] = save::layout_scratch();
     unsafe { core::slice::from_raw_parts(buf.as_ptr(), layoutfile::FILE_LEN) }
 }
 
@@ -183,7 +183,7 @@ pub fn load_from_disc(id: u8) -> LoadLayout {
     if size as usize != layoutfile::FILE_LEN {
         return LoadLayout::Bad;
     }
-    let buf = save::demo_snapshot_scratch();
+    let buf = save::layout_scratch();
     let mut off = 0usize;
     let mut s = 0usize;
     while off < layoutfile::FILE_LEN {

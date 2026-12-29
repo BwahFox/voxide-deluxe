@@ -24,6 +24,7 @@ mod torchlab;
 mod blocks;
 mod bow;
 mod bstate;
+mod cardjob;
 mod card_icon;
 mod cheat;
 mod controls;

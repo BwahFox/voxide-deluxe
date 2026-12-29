@@ -51,3 +51,21 @@ refused; it never goes on with an empty list.
 DEMO8's tape differs from tick 2640 on, and is left as it is. 1.4.0 logged cells of
 its craters twice (fixed on `exp/perf`), which changes the fingerprint of the edit
 list. The blocks around the player are the same at all 70 of the take's checks.
+
+## The save queue
+
+`psx_mc::CardJob` queued the 128 bytes of every frame of a save, a second copy
+of a payload that already sits in `BUF`. `game/src/cardjob.rs` queues a word a
+frame instead: an offset into `BUF`, or one of 64 frames kept whole (titles,
+icons, directory entries, the two ends of a file). Boot headroom goes from about
+4.5 KB to about 119 KB.
+
+* A frame is only referred to when its bytes have been compared and are equal,
+  so a wrong guess costs room and never a wrong frame.
+* `BUF` must not change between the plan and `Step::Done`. Every save holds the
+  screen for that time. A save that ran behind gameplay would break this rule.
+* Tests run it beside the SDK's job and compare every read, write and wait, for
+  one- and two-file saves at the frame and block edges and up to the largest
+  payload, and for a card pulled after each write.
+* A take's compressed body is proved with `fastlz_v2::v2_decodes_to`, which
+  compares while it decodes; the old proof decoded into the queue.

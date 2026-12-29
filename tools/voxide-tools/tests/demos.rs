@@ -120,3 +120,44 @@ fn the_demo_bodies_actually_shrink() {
         "the committed demo sizes changed: re-measure docs/MEGA-EDITS.md"
     );
 }
+
+/// The console proves a take by comparing as it decodes; that has to accept
+/// what the card's reader decodes to the take, and nothing else.
+#[test]
+fn the_comparing_decoder_agrees_with_the_cards_reader() {
+    use demo_pack::{fastlz, fastlz_v2};
+    let (mut same, mut refused) = (0, 0);
+    for path in asset_demos() {
+        let (_, body, _) = demo_pack::read(&std::fs::read(&path).unwrap()).unwrap();
+        let mut packed = vec![0u8; fastlz_v2::v2_bound(body.len())];
+        let mut t = fastlz::Tables::new();
+        let n = fastlz_v2::compress_v2_stream(&body, &mut packed, &mut t).unwrap();
+        packed.truncate(n);
+        let mut back = vec![0u8; body.len()];
+        let mut check = |packed: &[u8]| {
+            let got = psx_mc::v2::decompress(packed, &mut back);
+            let want = got == Some(body.len()) && back == body;
+            assert_eq!(fastlz_v2::v2_decodes_to(packed, &body), want);
+            want
+        };
+        assert!(check(&packed), "{}", path.display());
+        assert!(!check(&packed[..n - 2]));
+        // One bit flipped, all through the header and the stream.
+        for k in 0..400usize {
+            let at = if k < 200 { k % 151 } else { k * 7919 % n };
+            packed[at] ^= 1 << (k % 8);
+            if check(&packed) { same += 1 } else { refused += 1 }
+            packed[at] ^= 1 << (k % 8);
+        }
+        // The same stream against a take one byte different.
+        let mut other = body.clone();
+        for at in [0, body.len() / 2, body.len() - 1] {
+            other[at] ^= 1;
+            assert!(!fastlz_v2::v2_decodes_to(&packed, &other));
+            other[at] ^= 1;
+        }
+        assert!(!fastlz_v2::v2_decodes_to(&packed, &body[..body.len() - 1]));
+    }
+    println!("flips: {same} harmless, {refused} refused");
+    assert!(refused > 1000);
+}

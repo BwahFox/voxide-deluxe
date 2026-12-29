@@ -23,8 +23,9 @@ use crate::{
     MAX_FURNACES, STOCK,
 };
 use psx_math::le::{read_i16 as get_i16, read_i32 as get_i32, read_u16 as get_u16};
+use crate::cardjob::{CardJob, Staged};
 use psx_mc::{
-    queue_frames, Block, Card, CardJob, Error as McError, HardwareCard, Slot, Staged, Step,
+    queue_frames, Block, Card, Error as McError, HardwareCard, Slot, Step,
     FORMAT_FRAMES, FRAMES_PER_BLOCK, FRAME_SIZE,
 };
 
@@ -1253,19 +1254,19 @@ fn serialize(p: &Player, day: u32, tick: &mut dyn FnMut(usize)) -> usize {
     serialize_into_with(buf, p, day, tick)
 }
 
-/// Demo recording's full starting snapshot lives in the idle card-job scratch
-/// (`JOB`), not in BUF: the input stream and final assembled file use BUF.
-/// The first 32 bytes of `CardJob` (its idle phase/cursor fields) stay
-/// untouched so `save::busy()` remains false while recording; the job is
-/// reset with `reset_demo_scratch` before any card write starts.
+/// The idle card job (`JOB`) lends its memory to the one UI layout an old demo
+/// reads from the disc. The first 32 bytes (its idle phase/cursor fields) stay
+/// untouched so `save::busy()` remains false; the job is reset with
+/// `reset_demo_scratch` before any card write starts.
 const JOB_SCRATCH_GUARD: usize = 32;
 const _: () = assert!(
-    core::mem::size_of::<CardJob<JOB_FRAMES>>() >= MAX_PAYLOAD + JOB_SCRATCH_GUARD
+    core::mem::size_of::<CardJob<JOB_FRAMES>>()
+        >= crate::layoutfile::FILE_LEN + JOB_SCRATCH_GUARD
 );
 
 #[inline(never)]
 #[optimize(size)]
-pub(crate) fn demo_snapshot_scratch() -> &'static mut [u8] {
+pub(crate) fn layout_scratch() -> &'static mut [u8] {
     unsafe {
         let p = core::ptr::addr_of_mut!(JOB) as *mut u8;
         let total = core::mem::size_of::<CardJob<JOB_FRAMES>>();
@@ -1421,8 +1422,7 @@ pub(crate) fn demo_saved_slot() -> Option<u8> {
 }
 
 /// Start writing the assembled demo in `BUF[..payload_len]` to the first free
-/// demo slot behind a CardJob. Caller must have copied the snapshot out of
-/// the JOB scratch already; JOB is reset for the card job here.
+/// demo slot behind a CardJob.
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn begin_demo_write(payload_len: usize) -> bool {
@@ -1685,6 +1685,8 @@ pub fn pump() -> Option<Outcome> {
         return fail(Outcome::TooManyEdits);
     }
     let job = unsafe { &mut *core::ptr::addr_of_mut!(JOB) };
+    // The job reads the payload out of BUF as it writes it: nothing may touch
+    // BUF until the job is done, and every caller holds the screen until then.
     let mut card = HardwareCard::new(Slot::One);
     let mut now = psx_rt::interrupts::vblank_count();
     #[cfg(not(target_arch = "mips"))]
@@ -1693,7 +1695,7 @@ pub fn pump() -> Option<Outcome> {
     let fast = false;
     let mut guard = 0u32;
     loop {
-        match job.step(&mut card, now) {
+        match job.step(&mut card, now, unsafe { &*core::ptr::addr_of!(BUF) }) {
             Ok(Step::NeedsPlan) => match job.plan(plan) {
                 Ok(()) => {
                     unsafe { WRITING = true };
@@ -1784,7 +1786,7 @@ fn listed_region(list: &[psx_mc::Entry; psx_mc::DATA_BLOCKS], n: usize, file: us
 /// freeing the player's only copy.
 #[inline(never)]
 #[optimize(size)]
-fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
+fn plan(card: &mut Card<Staged<'_, 'static, JOB_FRAMES>>) -> psx_mc::Result<()> {
     if unsafe { JOB_DEMO } {
         return plan_demo(card);
     }
@@ -1872,6 +1874,7 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     let title = world_title(&title_name, target, &mut title_buf);
     if !part.is_empty() {
         let s = next[region] as usize - 1;
+        card.device().source(unsafe { &*core::ptr::addr_of!(BUF) }, main.len());
         crate::card_icon::write_in_place_with_icon(
             card,
             REGION_NAMES[region][s],
@@ -1883,6 +1886,7 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     // The write is the stored size, not the payload: a world that packs into a
     // block no longer takes a minute to write, so drop the warning.
     unsafe { SLOW_SAVE = stored_len >= SLOW_SAVE_BYTES };
+    card.device().source(unsafe { &*core::ptr::addr_of!(BUF) }, 0);
     crate::card_icon::write_in_place_with_icon(card, target_name, title, main, &icon)?;
     unsafe { TARGET = target };
     Ok(())
@@ -1892,7 +1896,7 @@ fn plan(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
 /// and never a world file, slot table or save counter.
 #[inline(never)]
 #[optimize(size)]
-fn plan_demo(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
+fn plan_demo(card: &mut Card<Staged<'_, 'static, JOB_FRAMES>>) -> psx_mc::Result<()> {
     if !card.is_formatted()? {
         return Err(McError::NotFormatted);
     }
@@ -1925,6 +1929,8 @@ fn plan_demo(card: &mut Card<Staged<'_, JOB_FRAMES>>) -> psx_mc::Result<()> {
     if !crate::demo::patch_slot(buf, slot) {
         return Err(McError::Protocol);
     }
+    let buf = unsafe { &BUF[..len] };
+    card.device().source(unsafe { &*core::ptr::addr_of!(BUF) }, 0);
     let icon = crate::card_icon::grass_block();
     let name = demo_name(slot);
     crate::card_icon::write_in_place_with_icon(card, demo_name_str(&name), DEMO_TITLE, buf, &icon)?;
