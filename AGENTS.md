@@ -162,6 +162,7 @@ Common targets from the repo root:
 | `make demo-audit` / `make demo-bless` | Replay the disc demos headlessly and diff/bless their state tapes (`assets/demos/tapes`) |
 | `make pc` | Build native PC port -> `pc/target/release/voxide-pc` |
 | `make pc-test` | Run PC port workspace tests (host shims, CLI, true-port smoke) |
+| `make pc-demo-audit` | Play the demos in the PC port against the PS1 tapes (seconds; does not replace `make demo-audit`) |
 | `make pc-run [CARD=path]` | Build and launch the PC port |
 | `make pc-map-editor` | Build GUI map editor -> `pc/target/release/voxide-map-editor` |
 | `make music` | Re-cook music (requires WAV masters + built `psx-audio-cook`; not normally needed) |

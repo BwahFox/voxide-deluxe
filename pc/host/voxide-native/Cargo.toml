@@ -17,3 +17,6 @@ path = "src/main.rs"
 [dependencies]
 voxide-host = { path = "../voxide-host" }
 voxide-game = { path = "../voxide-game" }
+
+[features]
+demo-audit = ["voxide-game/demo-audit"]

@@ -38,6 +38,8 @@ psx-fx = { path = "../psx-fx" }
 default = []
 receipts = []
 emulator-telemetry = []
+# Replay the demos and print the PS1 demo audit's fingerprints (demo_audit.rs).
+demo-audit = []
 lockstep = []
 ui-fixture = []
 block-lab = []

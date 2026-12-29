@@ -25,7 +25,7 @@ PSOXIDE_START_PULSE ?= 0x0008@700+60
 
 .DEFAULT_GOAL := build
 .PHONY: tutorial-world help psoxide build compile pack music music-check layout-check disc gate-disc gate-symbols demo-audit demo-bless install release run smoke profile \
-	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check layout-check pc pc-test pc-run pc-map-editor
+	pgo-collect pgo-stamp pgo-order pgo-choose clean host-tests music-check layout-check pc pc-test pc-demo-audit pc-run pc-map-editor
 
 help:
 	@echo "VoXide targets:"
@@ -36,6 +36,7 @@ help:
 	@echo "  make layout-check - verify assets/layouts/LAYOUT*.DAT match their .txt sources"
 	@echo "  make pc         - build the native PC port -> pc/target/release/voxide-pc"
 	@echo "  make pc-test    - run the PC port unit + CLI tests"
+	@echo "  make pc-demo-audit - play the demos in the PC port against the PS1 tapes"
 	@echo "  make pc-run     - build and launch the PC port"
 	@echo "  make pc-map-editor - build the PC GUI map editor -> pc/target/release/voxide-map-editor"
 	@echo "  make tutorial-world - rebuild assets/worlds/TUTORIAL.VXS from its builder"
@@ -424,6 +425,12 @@ pc: psoxide
 
 pc-test: psoxide
 	cd "$(PC_DIR)" && cargo test --workspace
+
+# The PS1's demos played by the PC port against the PS1's own tapes: the same
+# fingerprints, second by second, in seconds instead of minutes.
+pc-demo-audit: psoxide
+	cd "$(PC_DIR)" && cargo build --release -p voxide-native --features demo-audit --target-dir target/audit
+	"$(CURDIR)/tools/pc-demo-audit.sh"
 
 pc-run: pc
 	"$(PC_BIN)" $(if $(strip $(CARD)),--card "$(CARD)",)

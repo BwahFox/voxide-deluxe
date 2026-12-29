@@ -267,7 +267,7 @@ addressing layer.
 | Area | PS1 | PC | Source of truth / test | Notes |
 | --- | --- | --- | --- | --- |
 | Game code | `game/src` | same `game/src` compiled natively | `pc/host/voxide-game` | not copied/ported; host-only cfg hooks |
-| Saves/card/settings | VOXS v26 + v25/v24 | VOXS v26 + v25/v24 | `game/src/save.rs`, real `psx_mc`/`psx_settings` | card protocol round-trip + CLI/true-port tests |
+| Saves/card/settings | VOXS v30; reads v29, v28, v26, v25 | the same | `game/src/save.rs`, real `psx_mc`/`psx_settings` | card protocol round-trip + CLI/true-port tests |
 | Terrain/worldgen/edits | shared | shared | `game/src/world.rs`, `edits.rs` | identical code path |
 | Player/inventory/tools/UI | shared | shared | `game/src/main.rs`, `inv.rs`, `layout.rs` | identical code path + `LAYOUT<n>.DAT` |
 | Mobs/AI/combat/vehicles | shared | shared | `game/src/mob.rs`, `vehicle.rs` | identical code path |
@@ -287,6 +287,13 @@ addressing layer.
   the true-port headless smoke tests (`pc/tests/true_port.rs`: new-world render
   through the PS1 GPU path, load-slot from a PS1 card image, enhanced
   resolution/geometry correction, true widescreen framebuffer and agent I/O).
+- **Demo audit:** `make pc-demo-audit` plays the disc's and the library's takes in
+  the PC port and compares every second with the PS1's own tapes. The player,
+  world and entity fingerprints are the same on both, so a take made on one plays
+  on the other, and a desync shows in seconds instead of the minutes the
+  emulated audit takes. It does not replace `make demo-audit` before a release:
+  only that one runs the console's code. Tapes are never blessed from the PC.
+  `tools/pc-demo-audit.sh TAKE.VXD` prints one take's lines.
 - Headless smoke examples:
   `voxide-pc --headless --skip-intro --new-world --seed 42 --card /tmp/c.mcd --shot /tmp/world.ppm --frames 30 --speed 4`,
   `voxide-pc --headless --skip-intro --card card.mcd --load-slot 7 --shot out.ppm --frames 20 --speed 4`.

@@ -472,7 +472,12 @@ fn put_hex(buf: &mut [u8], at: &mut usize, v: u32) {
 fn emit(buf: &[u8], len: usize) {
     // SAFETY: every writer only stores ASCII digits, letters and spaces.
     let text = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
+    #[cfg(target_arch = "mips")]
     telemetry::debug_log(text);
+    // The PC port has no debug port: the lines go where its console goes, so
+    // its run can be held against the PS1's own tapes.
+    #[cfg(not(target_arch = "mips"))]
+    psx_rt::tty::println(text);
 }
 
 const LINE: usize = 128;
