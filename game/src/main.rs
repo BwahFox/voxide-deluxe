@@ -24,7 +24,10 @@ mod torchlab;
 mod blocks;
 mod bow;
 mod bstate;
+mod cardjob;
 mod card_icon;
+mod cardhead;
+mod font;
 mod cheat;
 mod controls;
 mod craft;
@@ -100,6 +103,8 @@ mod tex;
 mod texdata;
 mod tnt;
 mod vehicle;
+mod viewrect;
+mod vis;
 #[cfg(feature = "tool-lab")]
 mod toollab;
 #[cfg(feature = "tune-lab")]
@@ -1193,6 +1198,7 @@ static mut SET_LOOK_PCT_Y: i32 = 100; // vertical look-speed scale, percent
 static mut SET_INVERT_Y: bool = false;
 static mut SET_BOBBING: bool = false; // walk camera sway/roll, off by default
 static mut SET_COORDS: bool = false; // always show the XYZ/FPS readout
+static mut SET_FPS30: bool = false; // never show a frame before its second vblank
 static mut SET_SPRINT_TOGGLE: bool = false; // L3 toggles sprint instead of auto-clearing
 static mut SET_SNEAK_TOGGLE: bool = false; // Circle toggles sneak instead of holding it
 /// Latched sneak state for the toggle option (session only).
@@ -1227,6 +1233,8 @@ const COORDS_ON: u8 = 1 << 4;
 const SPRINT_TOGGLE_ON: u8 = 1 << 5;
 /// Game flag: Circle toggles sneak.
 const SNEAK_TOGGLE_ON: u8 = 1 << 6;
+/// Game flag: the frame rate is held to 30.
+const FPS30_ON: u8 = 1 << 7;
 static mut SETTINGS_SAVE_STATUS: &str = "";
 /// The player has been told the card is blank and pressed SAVE SETTINGS again.
 static mut SETTINGS_FORMAT_OK: bool = false;
@@ -1368,7 +1376,7 @@ fn msg_code(m: &str) -> u32 {
     match m {
         "" => 0,
         "SAVING - DO NOT REMOVE THE CARD" => 1,
-        "SAVED" => 2,
+        "SAVED" | SAVED_NEW => 2,
         "BLANK CARD: SAVE AGAIN TO FORMAT" | "BLANK CARD: X AGAIN TO FORMAT" => 3,
         "NO MEMORY CARD IN SLOT 1" => 4,
         "MEMORY CARD FULL" => 5,
@@ -1574,7 +1582,8 @@ const EMPTY_GOURAUD_TRI: TriTexturedGouraud = TriTexturedGouraud {
 /// Close greedy faces are expanded into block-sized, clipped triangle cells.
 /// Four maximum-size visible faces can all take the slow path without dropping
 /// geometry; in normal play the high-water mark is far below this.
-const MAX_NEAR_TRIS: usize = 512;
+/// The busiest recorded frame uses 174 (a cell drawn whole counts as two).
+const MAX_NEAR_TRIS: usize = if WARP > 1 { 512 } else { 320 };
 static mut NEAR_TRIS: [[TriTexturedGouraud; MAX_NEAR_TRIS]; RENDER_ARENAS] = [
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
     [EMPTY_GOURAUD_TRI; MAX_NEAR_TRIS],
@@ -1616,7 +1625,10 @@ const AO_BAND: usize = 4;
 /// Separate packet pool for the AO faces: a Gouraud textured quad is 13 data
 /// words against the flat one's 9, so the two cannot share an array. Faces past
 /// this cap draw flat rather than not at all.
-const MAX_AO_QUADS: usize = 32; // 1024 -> ... -> 32: max edit-store branch; overflow draws flat
+const MAX_AO_QUADS: usize = match option_env!("VOXIDE_AO_QUADS") {
+    Some(s) => parse_const_i32(s) as usize,
+    None => 32,
+}; // 1024 -> ... -> 32: max edit-store branch; overflow draws flat
 static mut AO_QUADS: [[QuadTexturedGouraud; MAX_AO_QUADS]; RENDER_ARENAS] = [
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
     [QuadTexturedGouraud::EMPTY; MAX_AO_QUADS],
@@ -1717,6 +1729,19 @@ fn advance_streaming(budgeted: bool) {
     // On top of the tiers the frame clock holds slices back (see below): a
     // recorded walk had 78 of its 79 frames over the 30 fps quantum carry a
     // streaming burst, 200K to 800K cycles on top of a 600K render.
+    // The edits around the player are kept unpacked a page a frame, ahead of the
+    // chunks that need them; one that is late is unpacked when it is asked for.
+    let (bx, bz) = world::centre();
+    let spare = if budgeted {
+        (FRAME_TICKS - STREAM_TAIL).saturating_sub(slack::used()) / EDIT_TICKS
+    } else {
+        u32::MAX
+    } as usize;
+    unsafe {
+        EDITS.tick(world::dimension(), bx, bz, spare);
+        // Meshing looks for torches in the loaded chunks, and cannot unpack.
+        EDITS.hold(world::dimension(), bx, bz, 32);
+    }
     let (near, far) = world::stream_backlog();
     // Slices a frame may take whatever the clock says: a hole the player could
     // see (a chunk within SEE_BLOCKS), then a player's edit, then nothing.
@@ -1749,7 +1774,12 @@ fn advance_streaming(budgeted: bool) {
         // spread over the next frames, nearest chunk first, it is in before the
         // player is within SEE_BLOCKS of it. The title's world pump is not held
         // back.
-        if budgeted && sk >= guaranteed && unsafe { slack::used() + STREAM_EST > STREAM_END } {
+        let end = if STREAM_60 && unsafe { !SET_FPS30 } && slack::used() < FRAME_TICKS / 2 {
+            STREAM_END_60
+        } else {
+            STREAM_END
+        };
+        if budgeted && sk >= guaranteed && unsafe { slack::used() + STREAM_EST > end } {
             if sk > 0 {
                 break;
             }
@@ -1797,6 +1827,24 @@ fn advance_streaming(budgeted: bool) {
 /// recorded walk's frames over; 24K leaves 15.
 const FRAME_TICKS: u32 = 141_000;
 const STREAM_END: u32 = FRAME_TICKS - 24_000;
+/// Ticks an edit takes to unpack, 1.6K cycles.
+const EDIT_TICKS: u32 = 200;
+/// The same for the one-vblank frame: a frame still able to make 60 fps streams
+/// only what fits in it. One that has already missed fills its second vblank.
+const STREAM_END_60: u32 = FRAME_TICKS / 2 - 10_000;
+/// Lever: hold streaming inside the vblank the frame is in. VOXIDE_STREAM_60=0
+/// lets every frame stream up to the 30 fps quantum, as 1.4 did.
+const STREAM_60: bool = match option_env!("VOXIDE_STREAM_60") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+};
+/// Bench only: stream by the clock during playback, as live play does. A take
+/// can desync under it, so it is for timing walks and not for checking anything.
+const LIVE_STREAM: bool = cfg!(feature = "perf-bench")
+    && match option_env!("VOXIDE_LIVE_STREAM") {
+        Some(v) => v.as_bytes()[0] != b'0',
+        None => false,
+    };
 /// What a streaming slice is expected to cost, ticks; follows the measured
 /// dearest of the recent ones.
 static mut STREAM_EST: u32 = 18_000;
@@ -2089,7 +2137,6 @@ fn refresh_mat_ccmd() {
     while shade < SHADES {
         let dir = SHADE_DIR[shade];
         let lit = face_tint(dir);
-        let glow = torch_tint(dir);
         // Block light does not follow the sun: a torch is as bright at midnight as at noon. A face
         // shows whichever of the sky and the torch is brighter, a channel at a time. Ramping into
         // the fog keeps the order of two colours, so the ramp of the brighter is the brighter of
@@ -2107,7 +2154,7 @@ fn refresh_mat_ccmd() {
         }
         let mut i = 1;
         while i < 4 {
-            torch_tint[i] = tint_of(glow, TORCH_SCALE[i]);
+            torch_tint[i] = tint_of(torch_tint_at(dir, i), TORCH_SCALE[i]);
             torch_ramp[i] = ramp_row(torch_tint[i], &ramp_t, &ramp_f);
             i += 1;
         }
@@ -2198,8 +2245,35 @@ pub(crate) static mut STOCK: inventory::SlotInventory = inventory::SlotInventory
 // edits.rs holds 4,096 world-coordinate boxes. It used to be one flat log of
 // 1,024 that dropped every edit past the cap in silence, and a TNT chain's
 // craters reached it. Now a full store refuses the edit and says so.
-pub const MAX_EDITS: usize = edits::CAP;
-pub static mut EDITS: edits::Edits = edits::Edits::new();
+//
+// Most of them are compressed (pages.rs): only those near the player are
+// unpacked, and what limits a world is the bytes it takes on a memory card.
+pub static mut EDITS: edits::pages::Store = edits::pages::Store::new();
+
+/// The kinds of block that are looked for all over the world at a load: a page
+/// without any is not unpacked for it.
+pub const TAG_TORCH: u8 = 1;
+pub const TAG_CROP: u8 = 2;
+pub const TAG_CIRCUIT: u8 = 4;
+
+fn edit_tag(b: u8) -> u8 {
+    let b = bstate::migrate(b);
+    let k = kind_of(b);
+    if k == TORCH {
+        TAG_TORCH
+    } else if b == WHEAT || b == SAPLING {
+        TAG_CROP
+    } else if redstone::emits(k) {
+        TAG_CIRCUIT
+    } else {
+        0
+    }
+}
+
+/// Bytes of the card this world's edits take, and the most they may.
+pub fn edit_space() -> (usize, usize) {
+    unsafe { (EDITS.bytes().min(edits::pages::LIMIT), edits::pages::LIMIT) }
+}
 
 /// Edits held.
 pub fn edit_count() -> usize {
@@ -3123,6 +3197,7 @@ fn craft(i: usize, player: &mut Player) {
 
 #[cfg_attr(target_arch = "mips", no_mangle)]
 pub fn main() {
+    unsafe { EDITS.tag = Some(edit_tag) };
     tty::println("voxide: boot");
 
     gpu::init(VideoMode::Ntsc, Resolution::R320X240);
@@ -3299,6 +3374,7 @@ pub fn main() {
         // seeds all skipped a few hundred frames on every night slept through. One
         // counter cannot be both monotonic and skippable.
         let mut day: u32 = 0;
+        let (mut fps, mut fps_frames, mut fps_vbls) = (60u32, 0u32, 0u32);
         let mut prev_vbl = interrupts::vblank_count();
         // Game time runs on the shared psx-tick clock: one sim tick per VBlank,
         // and a frame catches up every tick owed since the last one, up to
@@ -3441,7 +3517,15 @@ pub fn main() {
             let now_vbl = interrupts::vblank_count();
             let dt = now_vbl.wrapping_sub(prev_vbl).max(1);
             prev_vbl = now_vbl;
-            let fps = (60 / dt).min(99);
+            // The rate shown is a count: frames started over the last half second
+            // or more, so one late frame no longer reads as "30" or "20".
+            fps_frames += 1;
+            fps_vbls += dt;
+            if fps_vbls >= 30 {
+                fps = ((fps_frames * 60 + fps_vbls / 2) / fps_vbls).min(99);
+                fps_frames = 0;
+                fps_vbls = 0;
+            }
             // Demo playback: recorded frames drive simulation/input; a playback
             // tick clock keeps their wall duration at one sim tick per VBlank so
             // a PC-recorded 60 Hz demo plays correctly on slower PS1 frames.
@@ -3454,13 +3538,13 @@ pub fn main() {
                     play_ticks = 0;
                 }
                 let elapsed = interrupts::vblank_count().wrapping_sub(play_start_vbl);
-                if elapsed < play_ticks {
+                if elapsed < play_ticks && !cfg!(feature = "perf-bench") {
                     play_hold = true;
                     None
                 } else {
                     let f = demo_run::next_playback_frame();
                     if let Some(st) = f {
-                        if elapsed > play_ticks {
+                        if elapsed > play_ticks && !cfg!(feature = "perf-bench") {
                             play_skip_render = true;
                         }
                         play_ticks = play_ticks.wrapping_add(st.sim_n as u32);
@@ -3530,13 +3614,21 @@ pub fn main() {
             } else {
                 // Wait for a tick rather than invent one: a frame shorter than a
                 // VBlank must not advance game time.
+                // The 30 fps limit waits for a second one: an even rate instead of
+                // one that swings between 60 and 30 with the view.
+                // An agent steps the PC's clock one VBlank at a time.
+                #[cfg(not(target_arch = "mips"))]
+                let stepped = psx_io::ui::agent_stepped();
+                #[cfg(target_arch = "mips")]
+                let stepped = false;
+                let least = if unsafe { SET_FPS30 } && !stepped { 2 } else { 1 };
                 let mut n = 0u32;
                 loop {
                     let now = interrupts::vblank_count();
                     while game_clock.due(now) {
                         n += 1;
                     }
-                    if n != 0 || frame_unlocked {
+                    if n >= least || frame_unlocked {
                         break;
                     }
                 }
@@ -5195,7 +5287,9 @@ pub fn main() {
             // Build only: the GPU is still rasterising the previous arena. Even GPU
             // register state such as dithering belongs in this frame's list.
             slack::idle_begin(); // the wait for the frame two back is spare time
+            telemetry::stage_begin(47); // the GPU still holds this arena
             psx_rt::present::wait_arena_free();
+            telemetry::stage_end(47);
             slack::idle_mark();
             ui_frame_begin();
             // SAFETY: slot 0 is empty right after the clear; the chain ends on the draw-done
@@ -5235,7 +5329,7 @@ pub fn main() {
             // residency advances identically on both passes regardless of frame
             // pacing. Live gameplay keeps the clock-aware throttling.
             if !render_only && recording_frame {
-                advance_streaming(!demo_run::input_semantic());
+                advance_streaming(LIVE_STREAM || !demo_run::input_semantic());
             }
             telemetry::stage_end(ST_MESH);
             telemetry::stage_end(ST_RENDER);
@@ -6165,11 +6259,12 @@ fn load_shared_settings() {
     if let Ok(loaded) = psx_settings::load(&mut save::card(), SETTINGS_FILE) {
         unsafe { SETTINGS_PROFILE = loaded };
     } else {
-        // Fresh card / no settings record: 0.7.2 defaults (tutorial off,
-        // 90% UI safe area). Existing saved profiles keep their own values.
+        // Fresh card / no settings record: tutorial off, 88% UI safe area, and
+        // on the console the 30 fps limit on. Existing saved profiles keep their own values.
         unsafe {
             SETTINGS_PROFILE.game_bytes[0] = UI_SAFE_DEFAULT;
             SETTINGS_PROFILE.set_game_flag(TUTORIAL_OFF, true);
+            SETTINGS_PROFILE.set_game_flag(FPS30_ON, cfg!(target_arch = "mips"));
             SETTINGS_PROFILE.move_deadzone = MOVE_DEADZONE as u8;
             SETTINGS_PROFILE.look_deadzone = LOOK_DEADZONE as u8;
         }
@@ -6187,6 +6282,7 @@ fn load_shared_settings() {
         TUT_ENABLED = SETTINGS_PROFILE.game_flags() & TUTORIAL_OFF == 0;
         SET_BOBBING = SETTINGS_PROFILE.game_flags() & BOBBING_ON != 0;
         SET_COORDS = SETTINGS_PROFILE.game_flags() & COORDS_ON != 0;
+        SET_FPS30 = SETTINGS_PROFILE.game_flags() & FPS30_ON != 0;
         SET_SPRINT_TOGGLE = SETTINGS_PROFILE.game_flags() & SPRINT_TOGGLE_ON != 0;
         SET_SNEAK_TOGGLE = SETTINGS_PROFILE.game_flags() & SNEAK_TOGGLE_ON != 0;
         sfx::set_volume_pct(SETTINGS_PROFILE.sfx_volume as i32);
@@ -6211,6 +6307,7 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
         SETTINGS_PROFILE.set_game_flag(TUTORIAL_OFF, !TUT_ENABLED);
         SETTINGS_PROFILE.set_game_flag(BOBBING_ON, SET_BOBBING);
         SETTINGS_PROFILE.set_game_flag(COORDS_ON, SET_COORDS);
+        SETTINGS_PROFILE.set_game_flag(FPS30_ON, SET_FPS30);
         SETTINGS_PROFILE.set_game_flag(SPRINT_TOGGLE_ON, SET_SPRINT_TOGGLE);
         SETTINGS_PROFILE.set_game_flag(SNEAK_TOGGLE_ON, SET_SNEAK_TOGGLE);
         SETTINGS_PROFILE.sfx_volume = sfx::volume_pct() as u8;
@@ -6287,6 +6384,7 @@ fn setting_adjust(row: usize, dir: i32) {
             S_INVERT_Y => SET_INVERT_Y = !SET_INVERT_Y,
             S_BOBBING => SET_BOBBING = !SET_BOBBING,
             S_COORDS => SET_COORDS = !SET_COORDS,
+            S_FPS30 => SET_FPS30 = !SET_FPS30,
             S_SPRINT_TOGGLE => SET_SPRINT_TOGGLE = !SET_SPRINT_TOGGLE,
             S_SNEAK_TOGGLE => SET_SNEAK_TOGGLE = !SET_SNEAK_TOGGLE,
             S_SFX => sfx::set_volume_pct(sfx::volume_pct() + dir * 25),
@@ -6345,11 +6443,12 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_LOOK_DEADZONE => (SET_LOOK_DZ as i32, false),
             S_LOOK_SPEED => (SET_LOOK_PCT, true),
             S_LOOK_SPEED_Y => (SET_LOOK_PCT_Y, true),
-            S_INVERT_Y | S_BOBBING | S_COORDS | S_SPRINT_TOGGLE | S_SNEAK_TOGGLE => {
+            S_INVERT_Y | S_BOBBING | S_COORDS | S_FPS30 | S_SPRINT_TOGGLE | S_SNEAK_TOGGLE => {
                 let on = match row {
                     S_INVERT_Y => SET_INVERT_Y,
                     S_BOBBING => SET_BOBBING,
                     S_COORDS => SET_COORDS,
+                    S_FPS30 => SET_FPS30,
                     S_SPRINT_TOGGLE => SET_SPRINT_TOGGLE,
                     _ => SET_SNEAK_TOGGLE,
                 };
@@ -6707,7 +6806,7 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
     #[cfg(not(target_arch = "mips"))]
     if psx_rt::host_skip_intro() {
         return FontAtlas::upload(
-            &psx_font::fonts::BASIC,
+            &font::FONT,
             TexturePage::new(320, 0, TextureDepth::Bit4),
             Clut::new(320, 256),
         );
@@ -6732,7 +6831,7 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
     // The game's own buffer tracking follows the splash's last swap.
     fb.follow(buffers);
     FontAtlas::upload(
-        &psx_font::fonts::BASIC,
+        &font::FONT,
         TexturePage::new(320, 0, TextureDepth::Bit4),
         Clut::new(320, 256),
     )
@@ -6749,7 +6848,7 @@ fn show_intro(fb: &mut screen::Screen) -> FontAtlas {
 #[inline(never)]
 fn show_intro(_fb: &mut screen::Screen) -> FontAtlas {
     FontAtlas::upload(
-        &psx_font::fonts::BASIC,
+        &font::FONT,
         TexturePage::new(320, 0, TextureDepth::Bit4),
         Clut::new(320, 256),
     )
@@ -7187,6 +7286,9 @@ fn enchant_next(p: &Player) -> u8 {
     }
 }
 
+/// The card did not hold this world, so the save made a file of its own there.
+const SAVED_NEW: &str = "SAVED AS A NEW WORLD";
+
 /// One frame of a save in progress (save.rs writes a card frame a game frame
 /// so the menu keeps drawing). The menu takes no new presses until it ends,
 /// so it cannot be closed, or a load started, under a half-written card.
@@ -7204,6 +7306,7 @@ fn save_step(pad: &mut ButtonState, previous: ButtonState) {
                 WORLD_DIRTY = false;
             }
             OPT_MSG = match &o {
+                save::Outcome::Saved if save::saved_as_new() => SAVED_NEW,
                 save::Outcome::Saved => "SAVED",
                 save::Outcome::DemoSaved => "DEMO SAVED",
                 save::Outcome::NeedFormat => "BLANK CARD: SAVE AGAIN TO FORMAT",
@@ -7574,7 +7677,7 @@ fn reset_chunks_now(
     regrow_from_edits();
     torch_forget();
     unsafe {
-        EDITS.for_each(|d, x, y, z, b| {
+        EDITS.for_kinds(TAG_TORCH, &mut |d, x, y, z, b| {
             if kind_of(b) == TORCH {
                 torch_note(x, y, z, d);
             }
@@ -9335,11 +9438,21 @@ fn render_world(cam: &Camera, held_torch: bool) -> (usize, usize) {
         NEAR_TRI_N = 0;
     }
     telemetry::stage_begin(ST_OTCLEAR); // TEMP: whole face-loop span
+    if world::VIEW_RECTS {
+        world::update_view_rects(cam, unsafe { CAM_ROWS });
+    }
     let face_work = world::for_visible_faces(cam, &mut count);
     // SAFETY: the face batch is dead once the face pass returns (see FullStack).
     unsafe { FullStack::run(|| render_near_block_shell(cam, held_torch)) };
     telemetry::stage_end(ST_OTCLEAR);
     let near_tris = unsafe { NEAR_TRI_N };
+    #[cfg(feature = "face-count")]
+    unsafe {
+        world::FC[1] = world::FC[1].max(count as u32);
+        world::FC[2] = world::FC[2].max(near_tris as u32);
+        world::FC[3] = world::FC[3].max(world::SURV_PEAK);
+        world::FC[4] = world::FC[4].max(PLANT_N as u32);
+    }
     (count + near_tris, face_work)
 }
 
@@ -9467,6 +9580,10 @@ fn emit_box_masked(
                 );
                 unsafe {
                     MOB_QUADS[RENDER_ARENA][*count] = packet;
+                    #[cfg(feature = "face-count")]
+                    {
+                        world::FC[5] = world::FC[5].max(*count as u32 + 1);
+                    }
                     OT[RENDER_ARENA].insert(
                         slot,
                         &mut MOB_QUADS[RENDER_ARENA][*count] as *mut QuadFlat as *mut u32,
@@ -10885,18 +11002,19 @@ fn render_arrows(cam: &Camera, count: &mut usize) {
 }
 
 // ---- Cross-sprite plants: wheat + saplings as X-billboards ----
-const CROSS_PLANTS: bool = true; // false = old cube rendering (A/B knob)
+const CROSS_PLANTS: bool = match option_env!("VOXIDE_PLANTS") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+}; // false = old cube rendering (A/B knob)
 /// Inside this squared distance a plant draws both diagonals; past it, one.
 /// 8 blocks -- beyond that a cross sprite is a few pixels wide.
 const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
-const MAX_PLANT_QUADS: usize = 128; // quads a frame across plants, shapes and dust
-/// Quads kept back from the cross-sprite plants for shaped blocks and dust: a
-/// meadow's tufts, drawn first in chunk order, must not starve a door. Leaves
-/// 112 for cross plants.
-const SHAPE_RESERVE: usize = 16;
-/// Cross-sprite plants get their own 112-quad budget; the other 16 stay
-/// available for shaped blocks and drops even when they were emitted first.
-const CROSS_PLANT_QUADS: usize = MAX_PLANT_QUADS - SHAPE_RESERVE;
+/// Quads a frame for built shapes, drops and dust, and for cross-sprite plants.
+/// Neither can use the other's: a meadow must not starve a door, and the fences
+/// round a field used to fill a pool of 128 between them and leave no wheat.
+const SHAPE_QUADS: usize = 160;
+const CROSS_PLANT_QUADS: usize = 224;
+const MAX_PLANT_QUADS: usize = SHAPE_QUADS + CROSS_PLANT_QUADS;
 /// Adaptive cross-sprite distance: when the cross-plant quads get near their
 /// budget (shaped blocks and drops do not count), shrink the far plant radius
 /// quickly; only grow it back after staying well under the budget for a while,
@@ -10913,6 +11031,9 @@ static mut PLANT_CROSS_N: usize = 0;
 static mut PLANT_QUADS: [[QuadTexturedMaterial; MAX_PLANT_QUADS]; RENDER_ARENAS] =
     [[EMPTY_QUAD; MAX_PLANT_QUADS], [EMPTY_QUAD; MAX_PLANT_QUADS]];
 static mut PLANT_N: usize = 0;
+/// Where `PLANT_N` stops for all but the plants: their share, past the plants'
+/// quads already in the pool.
+static mut SHAPE_LIMIT: usize = SHAPE_QUADS;
 
 #[inline(always)]
 fn plant_scaled_far(base_far: i32, scale_q8: u16) -> i32 {
@@ -11005,7 +11126,10 @@ fn render_plants(cam: &Camera, tick: u32) {
         return;
     }
     scene::load_translation(Vec3I32::new(0, 0, 0)); // camera-relative, like mobs
-    unsafe { PLANT_N = 0 };
+    unsafe {
+        PLANT_N = 0;
+        SHAPE_LIMIT = SHAPE_QUADS;
+    }
     render_drops(cam, tick);
     let bt = unsafe { &BLOCK_TEX };
     let tint = face_tint(2); // top-face shade -> plants track day/night light
@@ -11013,7 +11137,7 @@ fn render_plants(cam: &Camera, tick: u32) {
     // Pass 0: nearby shapes only. Pass 1: everything else.
     let mut pass = 0;
     while pass < 2 {
-    world::for_plants(cam, PLANT_SPRITE_FAR, |blk, wx, wy, wz| {
+    world::for_plants(cam, pass == 0, |blk, wx, wy, wz| {
         if pass == 0 && !(is_small_block(blk) && near_shape(cam, wx, wy, wz)) {
             return;
         }
@@ -11023,6 +11147,12 @@ fn render_plants(cam: &Camera, tick: u32) {
             // Solid shapes, not billboards: no near-cull (you can stand on one)
             // and they draw as far as the terrain does.
             if pass == 1 && near_shape(cam, wx, wy, wz) {
+                return;
+            }
+            // With the quads used up nothing more of a shape can be drawn, and a
+            // fenced field used to work out hundreds of faces past that point.
+            // A sign's words are not in that pool.
+            if unsafe { PLANT_N >= SHAPE_LIMIT } && !bstate::is_sign(blk) {
                 return;
             }
             if !cell_in_view(cam, wx, wy, wz) {
@@ -11063,7 +11193,7 @@ fn render_plants(cam: &Camera, tick: u32) {
         // shaving the already-tiny distant half of each cross.
         let near_enough = plant_d2 < PLANT_SINGLE_D2;
         let ncross = if near_enough { 2 } else { 1 };
-        if cross_n + 2 > CROSS_PLANT_QUADS || unsafe { PLANT_N } + 2 > MAX_PLANT_QUADS {
+        if cross_n + 2 > CROSS_PLANT_QUADS {
             return;
         }
         // Sphere-vs-frustum on the cell centre, one GTE MVMVA (the rotation is
@@ -11131,6 +11261,7 @@ fn render_plants(cam: &Camera, tick: u32) {
                         QuadTexturedMaterial::WORDS,
                     );
                     PLANT_N = n + 1;
+                    SHAPE_LIMIT += 1;
                 }
                 cross_n += 1;
             }
@@ -11244,7 +11375,7 @@ fn emit_portal(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
             while pu0 < pu1 && row < h {
                 let py0 = cy0.max(y0 + row * BLOCK);
                 let py1 = cy1.min(y0 + (row + 1) * BLOCK);
-                if py0 < py1 && unsafe { PLANT_N } < MAX_PLANT_QUADS {
+                if py0 < py1 && unsafe { PLANT_N < SHAPE_LIMIT } {
                     // The piece's texels within its cell, v down from the top.
                     let (cu, cy) = (u0 + col * BLOCK, y0 + (row + 1) * BLOCK);
                     let uv = (
@@ -11556,9 +11687,20 @@ fn turned_uv(u: (u8, u8), v: (u8, u8), t: u8) -> [(u8, u8); 4] {
 #[inline(never)]
 fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32, bias: i32) {
     let mut dir = 0usize;
+    // The same test as emit_part_face's, for all six faces before any is set up.
+    let edge = |axis: usize| {
+        let (o, c) = match axis {
+            0 => (wx, cam.x),
+            1 => (wy, cam.y),
+            _ => (wz, cam.z),
+        };
+        let (lo, hi) = (p.b[axis] as i32 * 4, p.b[axis + 3] as i32 * 4);
+        (c > o + hi - 8) as u32 | ((c < o + lo + 8) as u32) << 1
+    };
+    let facing = edge(0) | edge(1) << 2 | edge(2) << 4;
     while dir < 6 {
         let tile = p.tile[dir];
-        if tile != shape::NO_TILE {
+        if facing >> dir & 1 != 0 && tile != shape::NO_TILE {
             emit_part_face(cam, p, dir, wx, wy, wz, bias);
         }
         dir += 1;
@@ -11696,7 +11838,7 @@ fn push_world_quad(
     tint: (u8, u8, u8),
     bias: i32,
 ) {
-    if unsafe { PLANT_N } >= MAX_PLANT_QUADS {
+    if unsafe { PLANT_N >= SHAPE_LIMIT } {
         return;
     }
     let Some(q) = project_quad_gte(cam, verts) else {
@@ -12404,7 +12546,7 @@ fn tick_drops(player: &Player) {
 #[optimize(size)]
 fn emit_drop_sprite(cam: &Camera, item: u8, x: i32, y: i32, z: i32, tick: u32, i: usize) {
     let (cdx, cdz) = (x - cam.x, z - cam.z);
-    if cdx * cdx + cdz * cdz < 16 * 16 || unsafe { PLANT_N } >= MAX_PLANT_QUADS {
+    if cdx * cdx + cdz * cdz < 16 * 16 || unsafe { PLANT_N >= SHAPE_LIMIT } {
         return;
     }
     let phase = ((tick >> 3).wrapping_add(i as u32 * 3) & 7) as i32;
@@ -12778,8 +12920,12 @@ fn clip_quantized(p: &ClipVert) -> (i16, i16) {
     // divides per emitted vertex dominated the tessellated close-face path.
     // SAFETY: clipping keeps NEAR_Z <= z <= FAR_Z and RECIP_LEN = FAR_Z + 1.
     let r = unsafe { *(core::ptr::addr_of!(RECIP) as *const i32).add(p.z as usize) };
-    let x = (proj_cx() as i32 + ((p.x * r) >> 16)).clamp(0, screen_w() as i32) as i16;
-    let y = (CY as i32 + ((p.y * r) >> 16)).clamp(0, SCREEN_H as i32) as i16;
+    let (mut x, mut y) = (proj_cx() as i32 + ((p.x * r) >> 16), CY as i32 + ((p.y * r) >> 16));
+    if !GPU_CROP {
+        x = x.clamp(0, screen_w() as i32);
+        y = y.clamp(0, SCREEN_H as i32);
+    }
+    let (x, y) = (x as i16, y as i16);
     (x, y)
 }
 
@@ -12821,7 +12967,41 @@ struct NearGrid {
     vc: i32,
     denom: i32,
     row: &'static [u32; FOG_BANDS],
+    win: u32,
+    cl_hi: u32,
+    tp_hi: u32,
+    blended: bool,
 }
+
+/// A grid point of a near face. `near_ready` fills the second half in the first
+/// time a cell that is drawn needs it, and the other cells at the point reuse it.
+#[derive(Copy, Clone)]
+struct NearPt {
+    // Sixteen bytes: two rows of them live on the 1 KB scratchpad stack. A near
+    // face reaches 16 blocks past the draw distance at most, well inside i16.
+    x: i16,
+    y: i16,
+    z: i16,
+    /// Its `clip_code`.
+    code: u8,
+    /// 0 not worked out; else bit 0, and bit 1 when a cell may leave this corner
+    /// to the GPU's crop (see GPU_CROP).
+    ready: u8,
+    sx: i16,
+    sy: i16,
+    rgb: u32,
+}
+const _: () = assert!(core::mem::size_of::<NearPt>() == 16);
+const EMPTY_NEAR_PT: NearPt = NearPt {
+    x: 0,
+    y: 0,
+    z: 0,
+    code: 0,
+    sx: 0,
+    sy: 0,
+    rgb: 0,
+    ready: 0,
+};
 
 /// Camera-space position of grid point (u, v) of a near face.
 #[inline(always)]
@@ -12876,10 +13056,183 @@ fn cell_verdict(all: u32, any: u32) -> u32 {
     }
 }
 
+/// Grid point (u, v) with its clip code, not shaded or projected yet.
+#[inline(always)]
+fn near_pt(g: &NearGrid, u: usize, v: usize) -> NearPt {
+    let (x, y, z) = near_pos(g, u, v);
+    NearPt {
+        x: x as i16,
+        y: y as i16,
+        z: z as i16,
+        code: clip_code(x, y, z) as u8,
+        ..EMPTY_NEAR_PT
+    }
+}
+
+/// The colour of grid point (u, v) at depth z: its fog band's tint under the
+/// face's bilinear corner shading.
+#[inline(always)]
+fn near_colour(g: &NearGrid, u: usize, v: usize, z: i32) -> (i32, i32, i32) {
+    let (ui, vi) = (u as i32, v as i32);
+    let rgb = g.row[fog_band(z)] & 0x00FF_FFFF;
+    let f = if g.ao_flat {
+        g.ao[0]
+    } else {
+        let u0 = g.uc - ui;
+        let v0 = g.vc - vi;
+        (g.ao[0] * u0 * v0 + g.ao[1] * ui * v0 + g.ao[2] * u0 * vi + g.ao[3] * ui * vi) / g.denom
+    };
+    if f == 256 {
+        (
+            (rgb & 0xFF) as i32,
+            ((rgb >> 8) & 0xFF) as i32,
+            ((rgb >> 16) & 0xFF) as i32,
+        )
+    } else {
+        tint_factor(rgb, f)
+    }
+}
+
+/// Shade and project a grid point for `near_quad`, once.
+#[inline(never)]
+fn near_ready(g: &NearGrid, p: &mut NearPt, u: usize, v: usize) {
+    p.ready = 1;
+    // Behind the eye or past the far plane: only the clipper can use it.
+    if p.code & 3 != 3 {
+        return;
+    }
+    let (x, y, z) = (p.x as i32, p.y as i32, p.z as i32);
+    // SAFETY: NEAR_Z..=FAR_Z is inside RECIP.
+    let r = unsafe { *(core::ptr::addr_of!(RECIP) as *const i32).add(z as usize) };
+    p.sx = (proj_cx() as i32 + ((x * r) >> 16)) as i16;
+    p.sy = (CY as i32 + ((y * r) >> 16)) as i16;
+    let (cr, cg, cb) = near_colour(g, u, v, z);
+    p.rgb = cr as u32 | (cg as u32) << 8 | (cb as u32) << 16;
+    if GPU_CROP
+        && z >= EDGE_Z
+        && PROJ_H * x.abs() <= EDGE_X * z
+        && PROJ_H * y.abs() <= EDGE_Y * z
+    {
+        p.ready = 3;
+    }
+}
+
+/// One shaded quad from four ready grid points: what emit_clipped_cell draws for
+/// a cell that needs no clipping. `uv` is the far corner's texel, u | v << 8.
+#[inline(never)]
+#[export_name = "voxide_near_quad"] // placed by game/hot-text.order
+fn near_quad(g: &NearGrid, tl: &NearPt, tr: &NearPt, bl: &NearPt, br: &NearPt, uv: u32) {
+    let tri_n = unsafe { NEAR_TRI_N };
+    if tri_n + 2 > MAX_NEAR_TRIS {
+        return;
+    }
+    let (z0, z1, z2, z3) = (tl.z as i32, tr.z as i32, br.z as i32, bl.z as i32);
+    let mid = min(min(z0, z1), min(z2, z3)) + max(max(z0, z1), max(z2, z3));
+    let off = |z: i32| (z + z - mid).abs();
+    let (u, v) = (uv & 0xFF, uv & 0xFF00);
+    // The GPU splits a quad between its second and third corners.
+    let (c, t) = if min(off(z0), off(z2)) <= min(off(z1), off(z3)) {
+        ([tr, br, tl, bl], [u, u | v, 0, v])
+    } else {
+        ([tl, tr, bl, br], [0, u, v, u | v])
+    };
+    let mut x = [c[0].sx as i32, c[1].sx as i32, c[2].sx as i32, c[3].sx as i32];
+    let mut y = [c[0].sy as i32, c[1].sy as i32, c[2].sy as i32, c[3].sy as i32];
+    let command = if g.blended {
+        0x3E00_0000
+    } else {
+        if SEAL {
+            (x, y) = seal::grow_quad(x, y);
+        }
+        0x3C00_0000
+    };
+    // SAFETY: as in emit_clipped_cell.
+    unsafe {
+        let q = &mut *((core::ptr::addr_of_mut!(NEAR_TRIS) as *mut TriTexturedGouraud)
+            .add(RENDER_ARENA * MAX_NEAR_TRIS + tri_n)
+            as *mut QuadTexturedGouraud);
+        q.tex_window = g.win;
+        q.color0_cmd = command | c[0].rgb;
+        q.v0 = screen_xy(x[0], y[0]);
+        q.uv0_clut = t[0] | g.cl_hi;
+        q.color1 = c[1].rgb;
+        q.v1 = screen_xy(x[1], y[1]);
+        q.uv1_tpage = t[1] | g.tp_hi;
+        q.color2 = c[2].rgb;
+        q.v2 = screen_xy(x[2], y[2]);
+        q.uv2 = t[2];
+        q.color3 = c[3].rgb;
+        q.v3 = screen_xy(x[3], y[3]);
+        q.uv3 = t[3];
+        let slot = depth_slot(((z0 + z1 + z2 + z3) >> 2).max(NEAR_Z));
+        OT[RENDER_ARENA].insert(
+            slot,
+            q as *mut QuadTexturedGouraud as *mut u32,
+            QuadTexturedGouraud::WORDS,
+        );
+        NEAR_TRI_N = tri_n + 2;
+    }
+}
+
+/// Draw the cells `from`..`to` of a near face as one quad, or through the clipper
+/// when the quad would cross the eye or not fit the GPU's vertices.
+#[inline(always)]
+fn near_patch(
+    g: &NearGrid,
+    p0: &mut NearPt,
+    p1: &mut NearPt,
+    p2: &mut NearPt,
+    p3: &mut NearPt,
+    (u, v): (usize, usize),
+    (u1, v1): (usize, usize),
+    verdict: u32,
+) {
+    let (su, sv) = (((u1 - u) * 16) as i32, ((v1 - v) * 16) as i32);
+    if NEAR_QUADS {
+        if p0.ready == 0 {
+            near_ready(g, p0, u, v);
+        }
+        if p1.ready == 0 {
+            near_ready(g, p1, u1, v);
+        }
+        if p2.ready == 0 {
+            near_ready(g, p2, u, v1);
+        }
+        if p3.ready == 0 {
+            near_ready(g, p3, u1, v1);
+        }
+        if verdict == CELL_INSIDE || p0.ready & p1.ready & p2.ready & p3.ready & 2 != 0 {
+            near_quad(g, p0, p1, p2, p3, (su | sv << 8) as u32);
+            return;
+        }
+    }
+    near_clip(g, [p0, p1, p2, p3], (u, v), (u1, v1), verdict);
+}
+
+/// near_patch's way through the clipper.
+#[inline(never)]
+fn near_clip(
+    g: &NearGrid,
+    p: [&NearPt; 4],
+    (u, v): (usize, usize),
+    (u1, v1): (usize, usize),
+    verdict: u32,
+) {
+    let (su, sv) = (((u1 - u) * 16) as i32, ((v1 - v) * 16) as i32);
+    near_vertex(g, u, v, p[0].x as i32, p[0].y as i32, p[0].z as i32, 0, 0, CELL_TL);
+    near_vertex(g, u1, v, p[1].x as i32, p[1].y as i32, p[1].z as i32, su, 0, CELL_TR);
+    near_vertex(g, u, v1, p[2].x as i32, p[2].y as i32, p[2].z as i32, 0, sv, CELL_BL);
+    near_vertex(g, u1, v1, p[3].x as i32, p[3].y as i32, p[3].z as i32, su, sv, CELL_BR);
+    if NEAR_QUADS {
+        // near_patch has already found that it needs the clip.
+        clip_near_cell(g.win, g.cl_hi, g.tp_hi, g.blended, 0, false);
+    } else {
+        emit_clipped_cell(g.win, g.cl_hi, g.tp_hi, g.blended, 0, verdict == CELL_INSIDE);
+    }
+}
+
 /// Shade grid point (u, v) of a near face, at camera-space (x, y, z), and
 /// write it to clipper slot `slot`.
-/// inline(never): inlined at its call sites it made emit_near_face 8 KB,
-/// twice the instruction cache, so the patch loop evicted itself.
 #[inline(never)]
 fn near_vertex(
     g: &NearGrid,
@@ -12892,27 +13245,7 @@ fn near_vertex(
     tv: i32,
     slot: usize,
 ) {
-    let (ui, vi) = (u as i32, v as i32);
-    let rgb = g.row[fog_band(z)] & 0x00FF_FFFF;
-    // Equal corners skip the bilinear divide and its eight multiplies (most
-    // near plates are unoccluded ground), and a fully lit level (256) leaves
-    // the tint unchanged, so it skips those three multiplies too.
-    let f = if g.ao_flat {
-        g.ao[0]
-    } else {
-        let u0 = g.uc - ui;
-        let v0 = g.vc - vi;
-        (g.ao[0] * u0 * v0 + g.ao[1] * ui * v0 + g.ao[2] * u0 * vi + g.ao[3] * ui * vi) / g.denom
-    };
-    let (r, gg, b) = if f == 256 {
-        (
-            (rgb & 0xFF) as i32,
-            ((rgb >> 8) & 0xFF) as i32,
-            ((rgb >> 16) & 0xFF) as i32,
-        )
-    } else {
-        tint_factor(rgb, f)
-    };
+    let (r, gg, b) = near_colour(g, u, v, z);
     // SAFETY: slot < 4 <= CLIP_VERT_CAP; see set_clip_cell.
     unsafe {
         (clip_a() as *mut ClipVert).add(slot).write(ClipVert {
@@ -12946,11 +13279,131 @@ fn set_clip_cell(tl: ClipVert, tr: ClipVert, bl: ClipVert, br: ClipVert) {
     }
 }
 
+/// Lever: leave a close cell that only crosses the edges of the screen to the
+/// GPU, which crops to the drawing area for nothing, and clip only what crosses
+/// the eye or would not fit a GPU vertex. The software clip cost thousands of
+/// cycles a cell. Its new corners on the screen's edge also straightened the
+/// texture a little there. VOXIDE_GPU_CROP=0 clips as 1.4 did.
+const GPU_CROP: bool = match option_env!("VOXIDE_GPU_CROP") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+};
+/// The nearest corner such a cell may have, and how far from the screen's centre
+/// one may land: a triangle over 1023 x 511 pixels is not drawn at all.
+const EDGE_Z: i32 = 3 * BLOCK / 4;
+const EDGE_X: i32 = 500;
+const EDGE_Y: i32 = 250;
+
+/// Lever: draw a close cell that needs no clipping as one shaded quad, with the
+/// diagonal the triangles would have had, through a path of its own.
+/// VOXIDE_NEAR_QUADS=0 sends every cell through the polygon clipper, as 1.4 did.
+/// PS1 only: the PC renderer matches its smooth vertices to the triangles.
+const NEAR_QUADS: bool = cfg!(target_arch = "mips")
+    && match option_env!("VOXIDE_NEAR_QUADS") {
+        Some(v) => v.as_bytes()[0] != b'0',
+        None => true,
+    };
+
+/// Draw the close cell whose corners the caller wrote with set_clip_cell or
+/// near_vertex; `inside` when all of them are on screen.
+#[inline(never)]
+#[export_name = "voxide_near_cell"]
+fn emit_clipped_cell(
+    win: u32,
+    cl_hi: u32,
+    tp_hi: u32,
+    blended: bool,
+    depth_bias: i32,
+    inside: bool,
+) {
+    // SAFETY: the caller wrote four corners.
+    let a = unsafe { &*(clip_a() as *const [ClipVert; 4]) };
+    let whole = inside
+        || (GPU_CROP && {
+            let mut i = 0;
+            while i < 4 {
+                let p = &a[i];
+                let (x, y) = (PROJ_H * p.x.abs(), PROJ_H * p.y.abs());
+                if p.z < EDGE_Z || p.z > FAR_Z || x > EDGE_X * p.z || y > EDGE_Y * p.z {
+                    break;
+                }
+                i += 1;
+            }
+            i == 4
+        });
+    if !NEAR_QUADS || !whole {
+        return clip_near_cell(win, cl_hi, tp_hi, blended, depth_bias, whole);
+    }
+    let tri_n = unsafe { NEAR_TRI_N };
+    if tri_n + 2 > MAX_NEAR_TRIS {
+        return;
+    }
+    // The fan's pivot, the corner nearest the middle depth, picked the diagonal:
+    // the GPU splits a quad between its second and third corners.
+    let (z0, z1, z2, z3) = (a[0].z, a[1].z, a[2].z, a[3].z);
+    let mid = min(min(z0, z1), min(z2, z3)) + max(max(z0, z1), max(z2, z3));
+    let off = |z: i32| (z + z - mid).abs();
+    let order: [usize; 4] = if min(off(z0), off(z2)) <= min(off(z1), off(z3)) {
+        [CELL_TR, CELL_BR, CELL_TL, CELL_BL]
+    } else {
+        [CELL_TL, CELL_TR, CELL_BL, CELL_BR]
+    };
+    let mut x = [0i32; 4];
+    let mut y = [0i32; 4];
+    let mut i = 0;
+    while i < 4 {
+        // SAFETY: order holds 0..4; EDGE_Z..=FAR_Z is inside RECIP.
+        unsafe {
+            let p = a.get_unchecked(order[i]);
+            let r = *(core::ptr::addr_of!(RECIP) as *const i32).add(p.z as usize);
+            x[i] = proj_cx() as i32 + ((p.x * r) >> 16);
+            y[i] = CY as i32 + ((p.y * r) >> 16);
+        }
+        i += 1;
+    }
+    if !blended {
+        (x, y) = seal::grow_quad(x, y);
+    }
+    let command = if blended { 0x3E00_0000 } else { 0x3C00_0000 };
+    // SAFETY: two triangles' room (88 bytes) holds the quad's 56; the pool and
+    // the ordering table are this arena's.
+    unsafe {
+        let corner = |i: usize| a.get_unchecked(order[i]);
+        let colour = |p: &ClipVert| p.r as u32 | (p.g as u32) << 8 | (p.b as u32) << 16;
+        let uv = |p: &ClipVert| (p.u >> 8) as u32 | (p.v & 0xFF00) as u32;
+        let q = &mut *((core::ptr::addr_of_mut!(NEAR_TRIS) as *mut TriTexturedGouraud)
+            .add(RENDER_ARENA * MAX_NEAR_TRIS + tri_n)
+            as *mut QuadTexturedGouraud);
+        let (c0, c1, c2, c3) = (corner(0), corner(1), corner(2), corner(3));
+        q.tex_window = win;
+        q.color0_cmd = command | colour(c0);
+        q.v0 = screen_xy(x[0], y[0]);
+        q.uv0_clut = uv(c0) | cl_hi;
+        q.color1 = colour(c1);
+        q.v1 = screen_xy(x[1], y[1]);
+        q.uv1_tpage = uv(c1) | tp_hi;
+        q.color2 = colour(c2);
+        q.v2 = screen_xy(x[2], y[2]);
+        q.uv2 = uv(c2);
+        q.color3 = colour(c3);
+        q.v3 = screen_xy(x[3], y[3]);
+        q.uv3 = uv(c3);
+        let slot = depth_slot((((z0 + z1 + z2 + z3) >> 2) - depth_bias).max(NEAR_Z));
+        OT[RENDER_ARENA].insert_unchecked(
+            slot,
+            q as *mut QuadTexturedGouraud as *mut u32,
+            QuadTexturedGouraud::WORDS,
+        );
+        NEAR_TRI_N = tri_n + 2;
+    }
+}
+
 /// Clip one block-sized terrain cell against the near/far and display planes,
 /// then fan-triangulate the surviving convex polygon. The fan pivot is the
 /// vertex whose depth is closest to the rest, matching the diagonal choice
 /// that measured best on real PS1 affine texture interpolation.
-fn emit_clipped_cell(
+#[inline(never)] // the quad path stays small without it
+fn clip_near_cell(
     win: u32,
     cl_hi: u32,
     tp_hi: u32,
@@ -13482,13 +13935,23 @@ fn emit_near_face(f: u32, side: u16, dir: usize) {
         vc: vc as i32,
         denom,
         row: ccmd_row,
+        win,
+        cl_hi,
+        tp_hi,
+        blended,
     };
 
     // Start from the old, inexpensive 4x4-cell fallback, then refine only the
     // local patches that actually enter the GTE divide-saturation band. This
     // avoids turning the far end of one 16x8 greedy plate into 128 cells merely
     // because its nearest corner crosses the eye.
-    const COARSE_PATCH: usize = 4;
+    const COARSE_PATCH: usize = if WARP > 1 { 2 } else { 4 };
+    const ROW: usize = COARSE_PATCH + 1;
+    // The patch's four corners, then, if it is refined, its grid points: a row
+    // above and a row below the cells in hand. One buffer, never cleared, because
+    // the scratchpad stack has no room for two.
+    let mut pts = core::mem::MaybeUninit::<[NearPt; 2 * ROW]>::uninit();
+    let pts = pts.as_mut_ptr() as *mut NearPt;
     let mut v = 0usize;
     while v < vc {
         let v1 = (v + COARSE_PATCH).min(vc);
@@ -13498,80 +13961,78 @@ fn emit_near_face(f: u32, side: u16, dir: usize) {
             // The patch corners' camera-space positions only: shading them
             // (fog, AO, tint) is wasted on a patch that is dropped or refined
             // into cells of its own, which is most of them.
-            let (px0, py0, pz0) = near_pos(&grid, u, v);
-            let (px1, py1, pz1) = near_pos(&grid, u1, v);
-            let (px2, py2, pz2) = near_pos(&grid, u, v1);
-            let (px3, py3, pz3) = near_pos(&grid, u1, v1);
-            let coarse_min_z = pz0.min(pz1).min(pz2).min(pz3);
-            let (k0, k1, k2, k3) = (
-                clip_code(px0, py0, pz0),
-                clip_code(px1, py1, pz1),
-                clip_code(px2, py2, pz2),
-                clip_code(px3, py3, pz3),
+            // SAFETY: four different elements of the buffer, written before use.
+            let (c0, c1, c2, c3) = unsafe {
+                pts.write(near_pt(&grid, u, v));
+                pts.add(1).write(near_pt(&grid, u1, v));
+                pts.add(2).write(near_pt(&grid, u, v1));
+                pts.add(3).write(near_pt(&grid, u1, v1));
+                (&mut *pts, &mut *pts.add(1), &mut *pts.add(2), &mut *pts.add(3))
+            };
+            let coarse_min_z = c0.z.min(c1.z).min(c2.z).min(c3.z) as i32;
+            let (all, any) = (
+                (c0.code & c1.code & c2.code & c3.code) as u32,
+                (c0.code | c1.code | c2.code | c3.code) as u32,
             );
             // Reject the coarse patch before refining it. Close walls and
             // floors often have most of their merged plate behind the eye or
             // beyond one display edge; expanding those invisible regions into
             // sixteen cells was pure CPU work. (Some plane has all four
             // corners outside.)
-            if (k0 | k1 | k2 | k3) & 63 != 63 {
+            if any & 63 != 63 {
                 u = u1;
                 continue;
             }
             if coarse_min_z < NEAR_BLOCK_Z {
+                // The patch's grid points, a row above and a row below the cells
+                // in hand, each worked out once for the four cells it joins.
+                let points = |row: usize, v: usize| {
+                    let mut i = 0;
+                    while i <= u1 - u {
+                        // SAFETY: a patch is at most COARSE_PATCH cells wide.
+                        unsafe { pts.add(row * ROW + i).write(near_pt(&grid, u + i, v)) };
+                        i += 1;
+                    }
+                };
+                let mut top = 0usize;
+                points(0, v);
                 let mut cv = v;
                 while cv < v1 {
+                    points(top ^ 1, cv + 1);
                     let mut cu = u;
                     while cu < u1 {
-                        let (cx0, cy0, cz0) = near_pos(&grid, cu, cv);
-                        let (cx1, cy1, cz1) = near_pos(&grid, cu + 1, cv);
-                        let (cx2, cy2, cz2) = near_pos(&grid, cu, cv + 1);
-                        let (cx3, cy3, cz3) = near_pos(&grid, cu + 1, cv + 1);
-                        let cell_min_z = cz0.min(cz1).min(cz2).min(cz3);
+                        let i = cu - u;
+                        // SAFETY: i + 1 <= COARSE_PATCH, top < 2, and the four
+                        // points are different ones.
+                        let (p0, p1, p2, p3) = unsafe {
+                            let t = pts.add(top * ROW + i);
+                            let b = pts.add((top ^ 1) * ROW + i);
+                            (&mut *t, &mut *t.add(1), &mut *b, &mut *b.add(1))
+                        };
+                        let all = p0.code & p1.code & p2.code & p3.code;
+                        let any = p0.code | p1.code | p2.code | p3.code;
+                        let verdict = cell_verdict(all as u32, any as u32);
+                        if verdict == CELL_DROP {
+                            cu += 1;
+                            continue;
+                        }
+                        let cell_min_z = p0.z.min(p1.z).min(p2.z).min(p3.z) as i32;
                         // The bounded near shell emits these opaque source
                         // cubes authoritatively as individual faces after the
                         // greedy pass. Reject them before constructing four
                         // fully shaded vertices. Transparent terrain is not
                         // part of that shell and must still be emitted here.
-                        if !blended && cell_min_z < NEAR_BLOCK_Z && near_shell_owns(cu, cv) {
-                            cu += 1;
-                            continue;
-                        }
-                        let (j0, j1, j2, j3) = (
-                            clip_code(cx0, cy0, cz0),
-                            clip_code(cx1, cy1, cz1),
-                            clip_code(cx2, cy2, cz2),
-                            clip_code(cx3, cy3, cz3),
-                        );
-                        let verdict = cell_verdict(j0 & j1 & j2 & j3, j0 | j1 | j2 | j3);
-                        if verdict != CELL_DROP {
-                            near_vertex(&grid, cu, cv, cx0, cy0, cz0, 0, 0, CELL_TL);
-                            near_vertex(&grid, cu + 1, cv, cx1, cy1, cz1, 16, 0, CELL_TR);
-                            near_vertex(&grid, cu, cv + 1, cx2, cy2, cz2, 0, 16, CELL_BL);
-                            near_vertex(&grid, cu + 1, cv + 1, cx3, cy3, cz3, 16, 16, CELL_BR);
-                            emit_clipped_cell(
-                                win,
-                                cl_hi,
-                                tp_hi,
-                                blended,
-                                0,
-                                verdict == CELL_INSIDE,
-                            );
+                        if !(!blended && cell_min_z < NEAR_BLOCK_Z && near_shell_owns(cu, cv)) {
+                            near_patch(&grid, p0, p1, p2, p3, (cu, cv), (cu + 1, cv + 1), verdict);
                         }
                         cu += 1;
                     }
+                    top ^= 1;
                     cv += 1;
                 }
             } else {
-                // The patch goes straight into the clipper's input buffer, in
-                // its perimeter order (see emit_clipped_cell).
-                let (su, sv) = (((u1 - u) * 16) as i32, ((v1 - v) * 16) as i32);
-                near_vertex(&grid, u, v, px0, py0, pz0, 0, 0, CELL_TL);
-                near_vertex(&grid, u1, v, px1, py1, pz1, su, 0, CELL_TR);
-                near_vertex(&grid, u, v1, px2, py2, pz2, 0, sv, CELL_BL);
-                near_vertex(&grid, u1, v1, px3, py3, pz3, su, sv, CELL_BR);
-                let verdict = cell_verdict(k0 & k1 & k2 & k3, k0 | k1 | k2 | k3);
-                emit_clipped_cell(win, cl_hi, tp_hi, blended, 0, verdict == CELL_INSIDE);
+                let verdict = cell_verdict(all, any);
+                near_patch(&grid, c0, c1, c2, c3, (u, v), (u1, v1), verdict);
             }
             u = u1;
         }
@@ -13786,7 +14247,8 @@ fn emit_face(
     // body, inside codegen noise) -- the close-plate cost there is not
     // canopy-dominated, so the branch was dropped.
     if min_sz < NEAR_BLOCK_Z as u16
-        || (bl == 0
+        || (MID_SUBDIV
+            && bl == 0
             && min_sz < MID_SUBDIV_Z as u16
             && w.max(h) >= MID_SUBDIV_SPAN
             && unsafe { NEAR_TRI_N } < MID_SUBDIV_TRI_CAP)
@@ -13822,7 +14284,7 @@ fn emit_face(
     // Opaque faces only. The transparent materials draw with
     // BlendMode::Average, and overlapping two blended quads double-blends into
     // a seam that reads worse than the hairline does.
-    if bl == 0 {
+    if SEAL && bl == 0 {
         let (gx, gy) = seal::grow_quad([x0, x1, x2, x3], [y0, y1, y2, y3]);
         x0 = gx[0];
         x1 = gx[1];
@@ -14122,12 +14584,26 @@ const NEAR_BLOCK_Z: i32 = 2 * BLOCK;
 /// 6 blocks +102,464 (+6.5%). Frame-diff at the same vista: 4 blocks covers
 /// ~75% of the pixels 6 blocks changes; the remainder is a thin far strip
 /// where plates are already small on screen. 4 blocks is the keep.
-const MID_SUBDIV_Z: i32 = 4 * BLOCK;
-const MID_SUBDIV_SPAN: usize = 4;
+const MID_SUBDIV_Z: i32 = [4, 4, 6, 9][WARP as usize] * BLOCK;
+/// Lever: how hard texture bend is fought, VOXIDE_WARP=0..=3. 0 splits nothing past
+/// the near band, 1 is 1.4's split (plates of 4 blocks and up within 4 blocks, into
+/// 4x4 patches), 2 takes plates of 2 blocks and up within 6 blocks into 2x2 patches,
+/// 3 the same within 9 blocks.
+const WARP: u8 = match option_env!("VOXIDE_WARP") {
+    Some(v) => v.as_bytes()[0] - b'0',
+    None => 1,
+};
+const MID_SUBDIV: bool = WARP > 0;
+/// Lever: seal the hairlines between neighbouring faces (seal.rs). VOXIDE_SEAL=0.
+const SEAL: bool = match option_env!("VOXIDE_SEAL") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => true,
+};
+const MID_SUBDIV_SPAN: usize = if WARP > 1 { 2 } else { 4 };
 /// Graceful degrade: leave headroom in the shared NEAR_TRIS pool so mid-band
 /// subdivision cannot exhaust the near band packet budget. Past
 /// this watermark a mid-band plate draws as the plain single quad again.
-const MID_SUBDIV_TRI_CAP: usize = MAX_NEAR_TRIS - 256;
+const MID_SUBDIV_TRI_CAP: usize = MAX_NEAR_TRIS - 64;
 
 /// TEMP A/B toggle: route project_quad_gte through the software projector
 /// instead of COP2, for profiler comparisons. Ship = true.
@@ -15132,22 +15608,33 @@ fn draw_box_outline(cam: &Camera, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z
         (2, 6),
         (3, 7),
     ];
+    // Each corner once: three edges share it. `out` has a bit per clip plane the
+    // corner is behind, and an edge with none set needs no clipping.
+    let mut v = [EMPTY_CLIP_VERT; 8];
+    let mut out = [0u8; 8];
+    let mut i = 0;
+    while i < 8 {
+        let c = camera_space_world(cam, pts[i]);
+        v[i].x = c.0;
+        v[i].y = c.1;
+        v[i].z = c.2;
+        let mut plane = 0;
+        while plane < 6 {
+            out[i] |= ((clip_distance(&v[i], plane) < 0) as u8) << plane;
+            plane += 1;
+        }
+        i += 1;
+    }
     for &(a, b) in &edges {
-        let av = camera_space_world(cam, pts[a]);
-        let bv = camera_space_world(cam, pts[b]);
-        let va = ClipVert {
-            x: av.0,
-            y: av.1,
-            z: av.2,
-            ..EMPTY_CLIP_VERT
+        if out[a] & out[b] != 0 {
+            continue;
+        }
+        let cut = if out[a] | out[b] == 0 {
+            Some((v[a], v[b]))
+        } else {
+            clip_line_segment(v[a], v[b])
         };
-        let vb = ClipVert {
-            x: bv.0,
-            y: bv.1,
-            z: bv.2,
-            ..EMPTY_CLIP_VERT
-        };
-        if let Some((ca, cb)) = clip_line_segment(va, vb) {
+        if let Some((ca, cb)) = cut {
             let pa = clip_project(&ca);
             let pb = clip_project(&cb);
             ui_line_raw(pa.x, pa.y, pb.x, pb.y, 12, 12, 14);
@@ -15971,12 +16458,47 @@ pub(crate) fn rect_now(x: i16, y: i16, w: i16, h: i16, r: u8, g: u8, b: u8) {
     gpu::draw_rect_flat(x0, y0, w1, h1, r, g, b);
 }
 
-/// Immediate-mode text with the UI safe-area transform; fractional scaling
-/// keeps the 8px atlas crisp enough at the 90/80/75% steps.
+/// The UI SAFE AREA step (88%) whose letters have an alphabet of their own.
+const UI_NARROW: u16 = 224;
+
+/// Text at 88%, a packet at a time: the narrow alphabet (see `font`), pixel for
+/// pixel. `x` and `y` are unscaled.
+#[inline(never)]
+#[optimize(size)]
+fn text_narrow(
+    font: &FontAtlas,
+    x: i16,
+    y: i16,
+    text: &str,
+    tint: (u8, u8, u8),
+    mut emit: impl FnMut(&[u32]) -> bool,
+) {
+    let (left, y) = (ui_map_x(x), ui_map_y(y));
+    let _ = font.emit_text_packets(0, y, text, tint, |w: &[u32]| {
+        if w.len() != 4 {
+            return emit(w);
+        }
+        // The packet's x is eight pixels a letter from 0, spaces included.
+        let at = left + (w[1] as u16 / 8 * font::NARROW_W) as i16;
+        emit(&[
+            w[0],
+            xy(at, y),
+            w[2] + ((font::NARROW_V as u32) << 8),
+            (w[3] & 0xFFFF_0000) | font::NARROW_W as u32,
+        ])
+    });
+}
+
+/// Immediate-mode text with the UI safe-area transform.
 pub(crate) fn text_now(font: &FontAtlas, x: i16, y: i16, text: &str, tint: (u8, u8, u8)) {
     let s = unsafe { UI_SCALE_Q8 };
     if s == 256 {
         font.draw_text(x.wrapping_add(ui_offset_x()), y, text, tint);
+    } else if s == UI_NARROW {
+        text_narrow(font, x, y, text, tint, |w| {
+            psx_io::gpu::write_commands_when_ready(w);
+            true
+        });
     } else {
         font.draw_text_scaled_q8(ui_map_x(x), ui_map_y(y), text, s, s, tint);
     }
@@ -16067,6 +16589,9 @@ fn text_run(
     tint: (u8, u8, u8),
     board: Option<&[Proj; 4]>,
 ) {
+    if board.is_none() && unsafe { UI_SCALE_Q8 } == UI_NARROW {
+        return text_narrow(font, x, y, text, tint, ui_packet);
+    }
     let plain = unsafe { UI_SCALE_Q8 } == 256 && ui_offset_x() == 0;
     let n = text.len() as i32;
     let mut mode = 0;
@@ -17231,7 +17756,7 @@ fn regrow_from_edits() {
             SAP_T[k] = 0;
             k += 1;
         }
-        EDITS.for_each(|d, x, y, z, b| {
+        EDITS.for_kinds(TAG_CROP, &mut |d, x, y, z, b| {
             if b == WHEAT {
                 plant_crop_in(x, y, z, d);
             } else if b == SAPLING {
@@ -17512,6 +18037,28 @@ fn face_tint(dir: usize) -> (u8, u8, u8) {
 
 /// The face colour block light gives at full strength: the same Java face shading as the sky
 /// (top, sides, bottom), neutral, as Java's block light is (it only raises the brightness of the texture's own colours). Independent of the time of day.
+///
+/// With COLOUR_LIGHT it is a flame's: near white beside the torch and deeper amber
+/// as it dims, the way the colour of a fire falls off. The table carries it, so a
+/// frame costs the same either way.
+fn torch_tint_at(dir: usize, tier: usize) -> (u8, u8, u8) {
+    let s = torch_tint(dir);
+    if !COLOUR_LIGHT {
+        return s;
+    }
+    const FLAME: [(u32, u32, u32); 4] = [(0, 0, 0), (140, 88, 40), (138, 104, 62), (134, 118, 88)];
+    let f = FLAME[tier];
+    let k = |a: u8, b: u32| (a as u32 * b / 128).min(255) as u8;
+    (k(s.0, f.0), k(s.1, f.1), k(s.2, f.2))
+}
+
+/// Lever: warm torch light. VOXIDE_COLOUR_LIGHT=1.
+const COLOUR_LIGHT: bool = match option_env!("VOXIDE_COLOUR_LIGHT") {
+    Some(v) => v.as_bytes()[0] != b'0',
+    None => false,
+};
+
+/// Block light's face shading without a colour (see torch_tint_at).
 fn torch_tint(dir: usize) -> (u8, u8, u8) {
     let s = match dir {
         2 => 128u32,

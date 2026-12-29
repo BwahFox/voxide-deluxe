@@ -34,7 +34,7 @@ pub mod layout {
 pub mod introdata {
     include!(concat!(env!("OUT_DIR"), "/introdata.rs"));
 }
-/// The PS1 edit store (per-chunk, 4,096 edits, packed card format).
+/// The PS1 edit store: the record table and, in `pages`, the compressed world.
 pub mod edits {
     include!(concat!(env!("OUT_DIR"), "/edits.rs"));
 }
@@ -98,6 +98,7 @@ pub mod redstone {
 }
 pub mod render;
 pub mod save;
+pub mod store;
 pub mod sim;
 pub mod sdl;
 pub mod shim;

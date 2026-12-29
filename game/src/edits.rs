@@ -37,10 +37,45 @@
 /// budget is sized so a full store of five-byte world boxes still saves (see
 /// `CARD_MAX`); a store of seven-byte extended records can need more and is
 /// then refused rather than truncated.
-pub const CAP: usize = 20_000;
+// The bench build gives up records for its own code; the boot code has to fit.
+pub const CAP: usize = if !cfg!(target_arch = "mips") {
+    20_000
+} else if cfg!(feature = "demo-audit") {
+    // The fingerprints take room of their own.
+    6_000
+} else {
+    SLOTS
+};
+/// Lever: VOXIDE_EDIT_SLOTS, nine bytes of RAM each. Fewer make a dense town more
+/// likely to need its packed copy; the world holds as much either way. The PGO
+/// twin is larger than the game and has to be profiled with 8000.
+const SLOTS: usize = match option_env!("VOXIDE_EDIT_SLOTS") {
+    Some(v) => {
+        let (v, mut n, mut i) = (v.as_bytes(), 0, 0);
+        while i < v.len() {
+            n = n * 10 + (v[i] - b'0') as usize;
+            i += 1;
+        }
+        assert!(n >= 3_000 && n <= 20_000, "VOXIDE_EDIT_SLOTS: 3000 to 20000");
+        n
+    }
+    None => 11_000,
+};
 /// Home chunks / protected chunks the store can name at once.
 pub const CHUNKS: usize = 2_560;
-const _: () = assert!(CAP <= u16::MAX as usize);
+
+/// How far `Edits::read_packed_part` has got.
+#[derive(Default)]
+pub struct Part {
+    c: usize,
+    at: usize,
+    last: Option<(u8, i32, i32, i32, i32, i32)>,
+    pub more: bool,
+}
+/// Protected chunks named by this table: `pages` keeps them, and only an old
+/// save still lists them here on its way in.
+const NAMED: usize = if cfg!(target_arch = "mips") { 256 } else { CHUNKS };
+const _: () = assert!(CAP < u16::MAX as usize);
 const _: () = assert!(CHUNKS <= u16::MAX as usize);
 
 /// Records below which a store is admitted without walking its table. The
@@ -132,6 +167,21 @@ const WORLD_MIN: i32 = -16384;
 const WORLD_MAX: i32 = 16383;
 /// Largest extent (max - min) a box/line can hold on either horizontal axis.
 const MAX_EXT: i32 = 127;
+/// Home chunk columns the reach table tells apart (`Edits::reach`).
+const REACH_COLS: usize = 64;
+/// No record, in `Edits::find_around`'s answer.
+const NO_REC: u16 = u16::MAX;
+
+/// The record `find_around` found at an offset of -1..=1 from its cell.
+#[inline]
+fn at27(near: &[u16; 27], dx: i32, dy: i32, dz: i32) -> Option<usize> {
+    let i = near[((dx + 1) * 9 + (dy + 1) * 3 + dz + 1) as usize];
+    if i == NO_REC {
+        None
+    } else {
+        Some(i as usize)
+    }
+}
 
 /// One decoded box or diagonal line. Coordinates are inclusive world block
 /// cells; for a line `(x0,y0,z0)..(x1,y1,z1)` are its canonical endpoints.
@@ -150,7 +200,9 @@ struct Rec {
 /// Per-record metadata is 7 bits: the 5-bit shape kind (0..=16) plus the two
 /// y high bits v28 needs (y0 and y1 are 7 bits now). Packed into
 /// `Edits::kind`, so the biggest store pays 7/8 byte a record.
-const KIND_BITS: usize = 7;
+// A whole byte: packed to the 7 bits it needs, moving the tail on every insert
+// went bit by bit and took as long as the rest of the insert.
+const KIND_BITS: usize = 8;
 const KIND_BYTES: usize = (CAP * KIND_BITS + 7) / 8;
 const SHAPE_BITS: u8 = 5;
 const KIND_MASK: u8 = (1 << SHAPE_BITS) - 1;
@@ -297,7 +349,7 @@ pub struct Edits {
     lo: [u32; CAP],
     hi: [u32; CAP],
     /// Per-record bits: shape kind (5) and the y0/y1 high bits (1 each),
-    /// packed 7 bits to a record. One spare byte lets `meta` read two bytes.
+    /// a byte to a record. One spare byte lets `meta` read two bytes.
     kind: [u8; KIND_BYTES + 1],
     // Records are ordered dim 0, dim 1, dim 2; dim is implicit from these
     // counts. Within a dimension they are sorted by the key
@@ -308,15 +360,20 @@ pub struct Edits {
     /// so that an empty store stays all zeroes.
     pub held_back: usize,
     // Protected chunks (chunk coords, dim). Up to CHUNKS, linear scan.
-    pcx: [i16; CHUNKS],
-    pcz: [i16; CHUNKS],
-    pdim: [u8; CHUNKS],
+    pcx: [i16; NAMED],
+    pcz: [i16; NAMED],
+    pdim: [u8; NAMED],
     pn: usize,
     /// Distinct home chunks (dim + chunk coords) currently holding boxes.
     nck: usize,
     /// Scratch 16x16x16 bit grid (x fastest, then z, then y) for the save/load
     /// Edit coalescing pass; only live while `compact_blocks` runs.
     scratch: [u8; 512],
+    /// For the home chunk columns with x chunk = index mod REACH_COLS: how far
+    /// their records reach past their start corners, toward +x (plus one; zero
+    /// for no records), +z and -z. It only grows until the store is cleared, so
+    /// a lookup may scan too much but never too little.
+    reach: [[u8; 3]; REACH_COLS],
     /// The join pass `record_runs` leaves for `merge_pending`: the
     /// dimension, whether one is pending, and the key range it covers plus the
     /// next key to look at (see `merge_pending`).
@@ -324,7 +381,27 @@ pub struct Edits {
     pend_on: bool,
     pend_next: PendKey,
     pend_hi: PendKey,
+    /// Pages the last change touched, for `pages::Store`; `touched_all` if they
+    /// were too many to list. Records added since it last packed everything.
+    touched: [u32; TOUCHED],
+    touched_n: usize,
+    touched_all: bool,
+    grown: usize,
 }
+
+const TOUCHED: usize = 32;
+
+/// A home chunk's page (`pages`): dimension, chunk x and a quarter of chunk z,
+/// in the order the records are kept in.
+#[inline]
+fn page_key(dim: u8, hcx: i32, hcz: i32) -> u32 {
+    (dim as u32) << 20
+        | ((hcx - (WORLD_MIN >> 4)) as u32) << 9
+        | ((hcz - (WORLD_MIN >> 4)) as u32 >> 2)
+}
+
+#[path = "pages.rs"]
+pub mod pages;
 
 #[inline]
 #[optimize(size)]
@@ -1437,6 +1514,19 @@ fn subtract_chunk(r: &Rec, cx: i32, cz: i32, out: &mut [Rec; 4]) -> usize {
 }
 
 impl Edits {
+    /// Record `i` for the host tools: dim, x0, y0, z0, x1, y1, z1, block, kind.
+    #[cfg(not(target_arch = "mips"))]
+    pub fn raw(&self, i: usize) -> [i32; 9] {
+        let r = self.get_rec(i);
+        let mut d = 0;
+        let mut left = i;
+        while left >= self.dim_n[d] as usize {
+            left -= self.dim_n[d] as usize;
+            d += 1;
+        }
+        [d as i32, r.x0, r.y0, r.z0, r.x1, r.y1, r.z1, r.blk as i32, r.kind as i32]
+    }
+
     pub const fn new() -> Self {
         Self {
             lo: [0; CAP],
@@ -1445,12 +1535,13 @@ impl Edits {
             dim_n: [0; 3],
             n: 0,
             held_back: 0,
-            pcx: [0; CHUNKS],
-            pcz: [0; CHUNKS],
-            pdim: [0; CHUNKS],
+            pcx: [0; NAMED],
+            pcz: [0; NAMED],
+            pdim: [0; NAMED],
             pn: 0,
             nck: 0,
             scratch: [0; 512],
+            reach: [[0; 3]; REACH_COLS],
             pend_dim: 0,
             pend_on: false,
             pend_next: PendKey {
@@ -1467,7 +1558,31 @@ impl Edits {
                 z0: 0,
                 y0: 0,
             },
+            touched: [0; TOUCHED],
+            touched_n: 0,
+            touched_all: false,
+            grown: 0,
         }
+    }
+
+    /// Note that the records of a home chunk have changed.
+    #[inline(never)]
+    #[optimize(size)]
+    fn touch(&mut self, dim: u8, hcx: i32, hcz: i32) {
+        let k = page_key(dim, hcx, hcz);
+        let mut i = 0;
+        while i < self.touched_n {
+            if self.touched[i] == k {
+                return;
+            }
+            i += 1;
+        }
+        if i == TOUCHED {
+            self.touched_all = true;
+            return;
+        }
+        self.touched[i] = k;
+        self.touched_n = i + 1;
     }
 
     #[optimize(size)]
@@ -1476,7 +1591,22 @@ impl Edits {
         self.dim_n = [0; 3];
         self.pn = 0;
         self.nck = 0;
+        self.reach = [[0; 3]; REACH_COLS];
         self.pend_on = false;
+        self.touched_n = 0;
+        self.touched_all = false;
+        self.grown = 0;
+    }
+
+    /// The home chunks (first and last z) in column `hcx` whose records can
+    /// touch x >= `minx` and z in `minz..=maxz`, or None when none can.
+    #[inline]
+    fn window(&self, hcx: i32, minx: i32, minz: i32, maxz: i32) -> Option<(i32, i32)> {
+        let [rx, far, near] = self.reach[hcx as usize & (REACH_COLS - 1)];
+        if rx == 0 || hcx * 16 + 15 + (rx as i32 - 1) < minx {
+            return None;
+        }
+        Some(((minz - far as i32) >> 4, (maxz + near as i32) >> 4))
     }
 
     /// Storage records in use.
@@ -1521,11 +1651,14 @@ impl Edits {
     /// The 7-bit per-record word: shape kind in bits 0..4, y0/y1 high bits.
     #[inline]
     fn meta(&self, i: usize) -> u8 {
+        if KIND_BITS == 8 {
+            return self.kind[i];
+        }
         let bit = i * KIND_BITS;
         let at = bit >> 3;
         let sh = (bit & 7) as u32;
         let w = self.kind[at] as u16 | (self.kind[at + 1] as u16) << 8;
-        ((w >> sh) as u8) & ((1 << KIND_BITS) - 1)
+        ((w >> sh) as u8) & ((1u16 << KIND_BITS) - 1) as u8
     }
 
     /// Shape kind of record `i` (0 = box, 1 = line, 2..=16 = ribbon thickness).
@@ -1536,11 +1669,15 @@ impl Edits {
 
     #[inline]
     fn set_meta(&mut self, i: usize, m: u8) {
+        if KIND_BITS == 8 {
+            self.kind[i] = m;
+            return;
+        }
         let bit = i * KIND_BITS;
         let at = bit >> 3;
         let sh = (bit & 7) as u32;
         let w = self.kind[at] as u16 | (self.kind[at + 1] as u16) << 8;
-        let mask = (((1u16 << KIND_BITS) - 1) as u16) << sh;
+        let mask = ((1u16 << KIND_BITS) - 1) << sh;
         let w = (w & !mask) | ((m as u16) << sh);
         self.kind[at] = w as u8;
         self.kind[at + 1] = (w >> 8) as u8;
@@ -1562,6 +1699,10 @@ impl Edits {
     #[optimize(size)]
     fn move_shapes(&mut self, from: usize, to: usize, dst: usize) {
         if from == to {
+            return;
+        }
+        if KIND_BITS == 8 {
+            self.kind.copy_within(from..to, dst);
             return;
         }
         let nbits = (to - from) * KIND_BITS;
@@ -1652,6 +1793,11 @@ impl Edits {
 
     #[inline]
     fn put_rec(&mut self, i: usize, r: &Rec) {
+        let (_, bx1, bz0, bz1) = bbox(r);
+        let e = &mut self.reach[(r.x0 >> 4) as usize & (REACH_COLS - 1)];
+        e[0] = e[0].max((bx1 - r.x0).min(MAX_EXT) as u8 + 1);
+        e[1] = e[1].max((bz1 - r.z0).min(MAX_EXT) as u8);
+        e[2] = e[2].max((r.z0 - bz0).min(MAX_EXT) as u8);
         // Computed before the stores so the call clears caller-clobbered
         // register tracking in the link-time cache gate (linear scan).
         let (dir, len) = line_dir_len(r);
@@ -1690,13 +1836,17 @@ impl Edits {
 
     /// First record in `dim` whose (home_cx, home_cz) is >= (hcx, hcz).
     fn lower_bound_home(&self, dim: u8, hcx: i32, hcz: i32) -> usize {
+        // Both chunk numbers are the top 11 bits of the packed 15-bit offsets,
+        // so one compare orders them without decoding the record.
+        const BASE: i32 = WORLD_MIN >> 4;
+        let want = (hcx - BASE) * 2048 + (hcz - BASE).clamp(0, 2048);
         let mut a = self.dim_start(dim);
         let mut b = self.dim_end(dim);
         while a < b {
             let m = (a + b) / 2;
-            let r = self.get_rec(m);
-            let h = (r.x0 >> 4, r.z0 >> 4);
-            if h < (hcx, hcz) {
+            let w = self.lo[m];
+            let home = ((w >> 4 & 0x7FF) << 11 | w >> 19 & 0x7FF) as i32;
+            if home < want {
                 a = m + 1;
             } else {
                 b = m;
@@ -1771,7 +1921,7 @@ impl Edits {
         if self.is_protected(dim, cx, cz) {
             return true;
         }
-        if self.pn >= CHUNKS {
+        if self.pn >= NAMED {
             return false;
         }
         let i = self.pn;
@@ -1907,6 +2057,8 @@ impl Edits {
         if !dup {
             self.nck += 1;
         }
+        self.touch(dim, hcx, hcz);
+        self.grown += 1;
         let n = self.n;
         if pos < n {
             self.move_shapes(pos, n, pos + 1);
@@ -1929,6 +2081,7 @@ impl Edits {
         if !prev_same && !next_same {
             self.nck -= 1;
         }
+        self.touch(dim, hcx, hcz);
         let n = self.n;
         if pos + 1 < n {
             self.move_shapes(pos + 1, n, pos);
@@ -1946,6 +2099,22 @@ impl Edits {
         pos
     }
 
+    /// Whether the packed record `i`, starting at offsets (x0, z0), is a box
+    /// that misses the cells within `m` of offsets (ox, oz) and height y. Read
+    /// off the packed words: nearly every candidate of a search ends here.
+    #[inline(always)]
+    fn box_misses(&self, i: usize, x0: i32, z0: i32, ox: i32, y: i32, oz: i32, m: i32) -> bool {
+        let (a, b, k) = (self.lo[i], self.hi[i], self.meta(i));
+        if k & KIND_MASK != 0 {
+            return false;
+        }
+        x0 + ((b >> 4 & 0x7F) as i32) < ox - m
+            || z0 + ((b >> 11 & 0x7F) as i32) < oz - m
+            || z0 > oz + m
+            || (a >> 30 | (b & 0xF) << 2 | ((k & Y0_HI != 0) as u32) << 6) as i32 > y + m
+            || ((b >> 18 & 0x3F | ((k & Y1_HI != 0) as u32) << 6) as i32) < y - m
+    }
+
     /// Find the box or line covering a cell. Home chunks are only searched
     /// where a shape of extent at most MAX_EXT could have its start corner.
     fn find_box_idx(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<usize> {
@@ -1953,21 +2122,31 @@ impl Edits {
             return None;
         }
         let cx = x >> 4;
-        let lo_hcx = (x - MAX_EXT) >> 4;
-        let lo_hcz = (z - MAX_EXT) >> 4;
-        // A line may start in a higher z chunk and run toward -z (canonical
-        // start is smaller x first, so z can be either end).
-        let hi_hcz = (z + MAX_EXT) >> 4;
         let end = self.dim_end(dim);
-        let mut hcx = lo_hcx;
+        let (ox, oz) = (x - WORLD_MIN, z - WORLD_MIN);
+        let mut hcx = (x - MAX_EXT) >> 4;
         while hcx <= cx {
+            let Some((lo_hcz, hi_hcz)) = self.window(hcx, x, z, z) else {
+                hcx += 1;
+                continue;
+            };
+            let [rx, far, near] = self.reach[hcx as usize & (REACH_COLS - 1)];
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
-                let r = self.get_rec(i);
-                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > hi_hcz {
+                // The start corner alone rules nearly every record out.
+                let w = self.lo[i];
+                let x0 = (w & 0x7FFF) as i32;
+                let z0 = (w >> 15 & 0x7FFF) as i32;
+                if (x0 + WORLD_MIN) >> 4 != hcx || (z0 + WORLD_MIN) >> 4 > hi_hcz {
                     break;
                 }
-                if contains(&r, x, y, z) {
+                if x0 <= ox
+                    && ox - x0 < rx as i32
+                    && oz - z0 <= far as i32
+                    && z0 - oz <= near as i32
+                    && !self.box_misses(i, x0, z0, ox, y, oz, 0)
+                    && contains(&self.get_rec(i), x, y, z)
+                {
                     return Some(i);
                 }
                 i += 1;
@@ -1975,6 +2154,84 @@ impl Edits {
             hcx += 1;
         }
         None
+    }
+
+    /// `find_box_idx` for the 27 cells around and including (x, y, z) in one
+    /// pass: joining an edit to its neighbours asks for nearly all of them.
+    /// Indexed as `cell27`, NO_REC where no record is.
+    #[inline(never)]
+    fn find_around(&self, dim: u8, x: i32, y: i32, z: i32) -> [u16; 27] {
+        let mut out = [NO_REC; 27];
+        let end = self.dim_end(dim);
+        let (ox, oz) = (x - WORLD_MIN, z - WORLD_MIN);
+        let mut hcx = (x - 1 - MAX_EXT) >> 4;
+        while hcx <= (x + 1) >> 4 {
+            let Some((lo_hcz, hi_hcz)) = self.window(hcx, x - 1, z - 1, z + 1) else {
+                hcx += 1;
+                continue;
+            };
+            let [rx, far, near] = self.reach[hcx as usize & (REACH_COLS - 1)];
+            let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
+            while i < end {
+                let w = self.lo[i];
+                let x0 = (w & 0x7FFF) as i32;
+                let z0 = (w >> 15 & 0x7FFF) as i32;
+                if (x0 + WORLD_MIN) >> 4 != hcx || (z0 + WORLD_MIN) >> 4 > hi_hcz {
+                    break;
+                }
+                if x0 <= ox + 1
+                    && ox - x0 <= rx as i32
+                    && oz - z0 <= far as i32 + 1
+                    && z0 - oz <= near as i32 + 1
+                    && !self.box_misses(i, x0, z0, ox, y, oz, 1)
+                {
+                    self.mark_around(i, x, y, z, &mut out);
+                }
+                i += 1;
+            }
+            hcx += 1;
+        }
+        out
+    }
+
+    /// Enter record `i` for the cells of `find_around` it covers.
+    #[inline(never)]
+    fn mark_around(&self, i: usize, x: i32, y: i32, z: i32, out: &mut [u16; 27]) {
+        let r = self.get_rec(i);
+        let (y0, y1) = y_range(&r);
+        if y1 < y - 1 || y0 > y + 1 {
+            return;
+        }
+        if r.kind == KIND_BOX {
+            let (x0, x1) = (r.x0.max(x - 1) - x + 1, r.x1.min(x + 1) - x + 1);
+            let (y0, y1) = (y0.max(y - 1) - y + 1, y1.min(y + 1) - y + 1);
+            let (z0, z1) = (r.z0.max(z - 1) - z + 1, r.z1.min(z + 1) - z + 1);
+            let mut a = x0;
+            while a <= x1 {
+                let mut b = y0;
+                while b <= y1 {
+                    let mut c = z0;
+                    while c <= z1 {
+                        let e = &mut out[(a * 9 + b * 3 + c) as usize];
+                        if *e == NO_REC {
+                            *e = i as u16;
+                        }
+                        c += 1;
+                    }
+                    b += 1;
+                }
+                a += 1;
+            }
+            return;
+        }
+        let mut c = 0;
+        while c < 27 {
+            let (cx, cy, cz) = (x + c / 9 - 1, y + c / 3 % 3 - 1, z + c % 3 - 1);
+            if out[c as usize] == NO_REC && contains(&r, cx, cy, cz) {
+                out[c as usize] = i as u16;
+            }
+            c += 1;
+        }
     }
 
     /// Merge record `idx` with any adjacent same-block box or collinear line
@@ -2069,6 +2326,13 @@ impl Edits {
                     }
                 }
             } else {
+                // A lone cell asks for all its neighbours; a box for a few.
+                let lone = volume(&r) == 1;
+                let near = if lone {
+                    self.find_around(dim, r.x0, r.y0, r.z0)
+                } else {
+                    [NO_REC; 27]
+                };
                 let faces = [
                     (r.x1 + 1, r.y0, r.z0),
                     (r.x0 - 1, r.y0, r.z0),
@@ -2081,7 +2345,12 @@ impl Edits {
                 while d < 6 {
                     let (fx, fy, fz) = faces[d];
                     d += 1;
-                    if let Some(j) = self.find_box_idx(dim, fx, fy, fz) {
+                    let at = if lone {
+                        at27(&near, fx - r.x0, fy - r.y0, fz - r.z0)
+                    } else {
+                        self.find_box_idx(dim, fx, fy, fz)
+                    };
+                    if let Some(j) = at {
                         if j == idx {
                             continue;
                         }
@@ -2140,7 +2409,7 @@ impl Edits {
                 }
                 // A lone cell joins a diagonal line (or another lone cell)
                 // into a line, so a diagonal built cell by cell is one edit.
-                if found.is_none() && volume(&r) == 1 {
+                if found.is_none() && lone {
                     let (cx, cy, cz) = (r.x0, r.y0, r.z0);
                     let mut dx = -1;
                     while dx <= 1 && found.is_none() {
@@ -2150,11 +2419,9 @@ impl Edits {
                             while dz <= 1 && found.is_none() {
                                 let nz = (dx != 0) as u8 + (dy != 0) as u8 + (dz != 0) as u8;
                                 if nz >= 2 {
-                                    let nx = cx + dx;
                                     let ny = cy + dy;
-                                    let nzc = cz + dz;
                                     if (0..MAX_Y).contains(&ny) {
-                                        if let Some(j) = self.find_box_idx(dim, nx, ny, nzc) {
+                                        if let Some(j) = at27(&near, dx, dy, dz) {
                                             if j != idx {
                                                 let o = self.get_rec(j);
                                                 if o.blk == r.blk {
@@ -2202,7 +2469,7 @@ impl Edits {
     /// cell into a line) by one cell without needing a free record slot.
     #[inline(never)]
     #[optimize(size)]
-    fn try_grow_line(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8) -> bool {
+    fn try_grow_line(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8, near: &[u16; 27]) -> bool {
         let mut dx = -1;
         while dx <= 1 {
             let mut dy = -1;
@@ -2211,11 +2478,9 @@ impl Edits {
                 while dz <= 1 {
                     let nz = (dx != 0) as u8 + (dy != 0) as u8 + (dz != 0) as u8;
                     if nz >= 2 {
-                        let nx = x + dx;
                         let ny = y + dy;
-                        let nzc = z + dz;
                         if (0..MAX_Y).contains(&ny) {
-                            if let Some(pos) = self.find_box_idx(dim, nx, ny, nzc) {
+                            if let Some(pos) = at27(near, dx, dy, dz) {
                                 let o = self.get_rec(pos);
                                 if o.blk == b {
                                     let cand = if o.kind == KIND_LINE {
@@ -2250,7 +2515,7 @@ impl Edits {
     /// is still a box. Needs no new record.
     #[inline(never)]
     #[optimize(size)]
-    fn try_grow_box(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8) -> bool {
+    fn try_grow_box(&mut self, dim: u8, x: i32, y: i32, z: i32, b: u8, near: &[u16; 27]) -> bool {
         let dirs: [(i32, i32, i32); 6] = [
             (1, 0, 0),
             (-1, 0, 0),
@@ -2263,11 +2528,10 @@ impl Edits {
         while d < 6 {
             let (dx, dy, dz) = dirs[d];
             d += 1;
-            let (nx, ny, nz) = (x + dx, y + dy, z + dz);
-            if !(0..MAX_Y).contains(&ny) {
+            if !(0..MAX_Y).contains(&(y + dy)) {
                 continue;
             }
-            let Some(pos) = self.find_box_idx(dim, nx, ny, nz) else {
+            let Some(pos) = at27(near, dx, dy, dz) else {
                 continue;
             };
             let r = self.get_rec(pos);
@@ -2362,7 +2626,17 @@ impl Edits {
         if x < WORLD_MIN || x > WORLD_MAX || z < WORLD_MIN || z > WORLD_MAX {
             return false;
         }
-        if let Some(pos) = self.find_box_idx(dim, x, y, z) {
+        let near = if join {
+            self.find_around(dim, x, y, z)
+        } else {
+            [NO_REC; 27]
+        };
+        let here = if join {
+            at27(&near, 0, 0, 0)
+        } else {
+            self.find_box_idx(dim, x, y, z)
+        };
+        if let Some(pos) = here {
             let r = self.get_rec(pos);
             if r.blk == b {
                 return true;
@@ -2401,10 +2675,10 @@ impl Edits {
             }
             return true;
         }
-        if join && self.try_grow_box(dim, x, y, z, b) {
+        if join && self.try_grow_box(dim, x, y, z, b, &near) {
             return true;
         }
-        if join && self.try_grow_line(dim, x, y, z, b) {
+        if join && self.try_grow_line(dim, x, y, z, b, &near) {
             return true;
         }
         let cell = Rec {
@@ -2491,12 +2765,14 @@ impl Edits {
             i += 1;
         }
         let (lo_hcx, hi_hcx) = ((minx - MAX_EXT) >> 4, maxx >> 4);
-        // A diagonal may start past the batch and run back towards -z into it.
-        let (lo_hcz, hi_hcz) = ((minz - MAX_EXT) >> 4, (maxz + MAX_EXT) >> 4);
         let end = self.dim_end(dim);
         let mut left = k;
         let mut hcx = lo_hcx;
         while hcx <= hi_hcx && left > 0 {
+            let Some((lo_hcz, hi_hcz)) = self.window(hcx, minx, minz, maxz) else {
+                hcx += 1;
+                continue;
+            };
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
                 let o = self.get_rec(i);
@@ -2650,6 +2926,12 @@ impl Edits {
         self.n = end + k;
         self.dim_n[dim as usize] += k as u16;
         self.nck += nnew;
+        self.grown += k;
+        i = 0;
+        while i < nhomes {
+            self.touch(dim, homes[i].0, homes[i].1);
+            i += 1;
+        }
         // The batch's records answer lookups already; joining them with
         // themselves and their neighbours waits for `merge_pending`, since a
         // merge re-inserts a record and shifts the whole tail (a crate of boxes
@@ -2872,10 +3154,12 @@ impl Edits {
     fn chunk_has_edits(&self, dim: u8, cx: i32, cz: i32) -> bool {
         let end = self.dim_end(dim);
         let lo_hcx = (cx * 16 - MAX_EXT) >> 4;
-        let lo_hcz = (cz * 16 - MAX_EXT) >> 4;
-        let hi_hcz = (cz * 16 + 15 + MAX_EXT) >> 4;
         let mut hcx = lo_hcx;
         while hcx <= cx {
+            let Some((lo_hcz, hi_hcz)) = self.window(hcx, cx * 16, cz * 16, cz * 16 + 15) else {
+                hcx += 1;
+                continue;
+            };
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
                 let r = self.get_rec(i);
@@ -2898,10 +3182,12 @@ impl Edits {
         let mut n = 0usize;
         let end = self.dim_end(dim);
         let lo_hcx = (cx * 16 - MAX_EXT) >> 4;
-        let lo_hcz = (cz * 16 - MAX_EXT) >> 4;
-        let hi_hcz = (cz * 16 + 15 + MAX_EXT) >> 4;
         let mut hcx = lo_hcx;
         while hcx <= cx {
+            let Some((lo_hcz, hi_hcz)) = self.window(hcx, cx * 16, cz * 16, cz * 16 + 15) else {
+                hcx += 1;
+                continue;
+            };
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
                 let r = self.get_rec(i);
@@ -2949,7 +3235,7 @@ impl Edits {
         if self.is_protected(dim, cx, cz) {
             return true;
         }
-        if self.pn >= CHUNKS {
+        if self.pn >= NAMED {
             return false;
         }
         if !self.home_exists(dim, cx, cz) && self.header_count() >= CHUNKS {
@@ -3064,10 +3350,12 @@ impl Edits {
     ) {
         let end = self.dim_end(dim);
         let lo_hcx = (cx * 16 - MAX_EXT) >> 4;
-        let lo_hcz = (cz * 16 - MAX_EXT) >> 4;
-        let hi_hcz = (cz * 16 + 15 + MAX_EXT) >> 4;
         let mut hcx = lo_hcx;
         while hcx <= cx {
+            let Some((lo_hcz, hi_hcz)) = self.window(hcx, cx * 16, cz * 16, cz * 16 + 15) else {
+                hcx += 1;
+                continue;
+            };
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
                 let r = self.get_rec(i);
@@ -3445,10 +3733,12 @@ impl Edits {
         let end = self.dim_end(dim);
         let lo_hcx = (minx - MAX_EXT) >> 4;
         let hi_hcx = maxx >> 4;
-        let lo_hcz = (minz - MAX_EXT) >> 4;
-        let hi_hcz = (maxz + MAX_EXT) >> 4;
         let mut hcx = lo_hcx;
         while hcx <= hi_hcx {
+            let Some((lo_hcz, hi_hcz)) = self.window(hcx, minx, minz, maxz) else {
+                hcx += 1;
+                continue;
+            };
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
                 let o = self.get_rec(i);
@@ -4283,6 +4573,7 @@ impl Edits {
         mut edits: Option<&mut Edits>,
         fix: fn(u8) -> u8,
         direct: bool,
+        mut part: Option<&mut Part>,
     ) -> Option<usize> {
         let get16 = |at: usize| -> Option<u16> {
             Some(*src.get(at)? as u16 | (*src.get(at + 1)? as u16) << 8)
@@ -4305,8 +4596,22 @@ impl Edits {
         }
         let mut c = 0;
         let mut last_key: Option<(u8, i32, i32, i32, i32, i32)> = None;
+        if let Some(p) = part.as_deref_mut() {
+            if p.at != 0 {
+                (c, at, last_key) = (p.c, p.at, p.last);
+            }
+            p.more = false;
+        }
         while c < chunks {
             let (dim, cx, cz, records, protected);
+            if let (Some(p), Some(e)) = (part.as_deref_mut(), edits.as_deref()) {
+                // The count is the last two bytes of either kind of header.
+                let n = get16(at + if packed { 3 } else { 5 })? & !PROTECTED;
+                if e.n > 0 && e.n + n as usize > CAP - e.held_back || e.pn == NAMED {
+                    *p = Part { c, at, last: last_key, more: true };
+                    return Some(at);
+                }
+            }
             if packed {
                 let b0 = *src.get(at)?;
                 let b1 = *src.get(at + 1)?;
@@ -4670,14 +4975,14 @@ impl Edits {
     #[inline(never)]
     #[optimize(size)]
     pub fn validate_packed(src: &[u8]) -> Option<usize> {
-        Self::walk_packed(src, None, |b| b, false)
+        Self::walk_packed(src, None, |b| b, false, None)
     }
 
     /// `read_card` for the packed layout (merges old/legacy records).
     #[inline(never)]
     #[optimize(size)]
     pub fn read_packed(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
-        Self::walk_packed(src, Some(self), fix, false)
+        Self::walk_packed(src, Some(self), fix, false, None)
     }
 
     /// Fast reader for canonical v22+ packed saves. The card writer stores
@@ -4686,7 +4991,33 @@ impl Edits {
     #[inline(never)]
     #[optimize(size)]
     pub fn read_packed_direct(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
-        Self::walk_packed(src, Some(self), fix, true)
+        Self::walk_packed(src, Some(self), fix, true, None)
+    }
+
+    /// Put a copy `dx` blocks along x into `out`, for building test worlds. False
+    /// if it leaves the world.
+    #[cfg(not(target_arch = "mips"))]
+    pub fn shift_x_into(&self, dx: i32, out: &mut Edits) -> bool {
+        for dim in 0..3 {
+            for i in self.dim_start(dim)..self.dim_end(dim) {
+                let mut r = self.get_rec(i);
+                r.x0 += dx;
+                r.x1 += dx;
+                if !(-16_000..16_000).contains(&r.x0) {
+                    return false;
+                }
+                out.insert_sorted(dim, &r);
+            }
+        }
+        true
+    }
+
+    /// `read_packed_direct` for a store with less room than the save has edits:
+    /// stops before a chunk that does not fit, with `part.more` set, and goes on
+    /// from there at the next call. The caller empties the store in between.
+    #[optimize(size)]
+    pub fn read_packed_part(&mut self, src: &[u8], fix: fn(u8) -> u8, part: &mut Part) -> Option<usize> {
+        Self::walk_packed(src, Some(self), fix, true, Some(part))
     }
 
     /// Drop packed records whose shape does not touch any chunk for which
@@ -4929,6 +5260,88 @@ mod tests {
         assert_eq!(e.get(0, 5, 10, 7), Some(9));
         assert_eq!(e.get(1, 5, 10, 7), None);
         assert_eq!(e.get(0, 5, 11, 7), None);
+    }
+
+    #[test]
+    fn the_reach_window_finds_what_a_full_scan_finds() {
+        let mut e = Box::new(Edits::new());
+        let mut seed = 0x1234_5678u32;
+        let mut rnd = |n: i32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) % n as u32) as i32
+        };
+        let (mut hits, mut misses) = (0, 0);
+        for round in 0..6 {
+            e.clear();
+            for _ in 0..700 {
+                let (x, y, z) = (rnd(400) - 200, rnd(127), rnd(400) - 200);
+                let dim = rnd(3) as u8;
+                match rnd(4) {
+                    // Runs of cells along a line in each direction, short and long.
+                    0 => {
+                        let (sx, sy, sz) = LINE_DIRS[rnd(10) as usize];
+                        for t in 0..rnd(if round < 3 { 20 } else { 100 }) {
+                            if (0..128).contains(&(y + sy * t)) {
+                                e.record(dim, x + sx * t, y + sy * t, z + sz * t, 5);
+                            }
+                        }
+                    }
+                    1 if round > 0 => {
+                        for t in 0..rnd(120) {
+                            e.record(dim, x, y, z + t, 7);
+                        }
+                    }
+                    2 if round > 1 => {
+                        for t in 0..rnd(120) {
+                            e.record(dim, x + t, y, z, 8);
+                        }
+                    }
+                    _ => {
+                        e.record(dim, x, y, z, rnd(3) as u8);
+                    }
+                }
+            }
+            for _ in 0..60_000 {
+                // Half anywhere, half within a block of one of a record's cells.
+                let (mut x, mut y, mut z) = (rnd(560) - 280, rnd(128), rnd(560) - 280);
+                let mut dim = rnd(3) as u8;
+                if rnd(2) == 0 {
+                    let i = rnd(e.len() as i32) as usize;
+                    let r = e.get_rec(i);
+                    dim = (0..3).find(|&d| i < e.dim_end(d)).unwrap();
+                    let t = rnd(128);
+                    let mix = |a: i32, b: i32| a + (b - a).signum() * t.min((b - a).abs());
+                    x = mix(r.x0, r.x1) + rnd(3) - 1;
+                    y = mix(r.y0, r.y1);
+                    z = mix(r.z0, r.z1) + rnd(3) - 1;
+                }
+                let full = (e.dim_start(dim)..e.dim_end(dim))
+                    .find(|&i| contains(&e.get_rec(i), x, y, z));
+                assert_eq!(e.find_box_idx(dim, x, y, z), full, "{x} {y} {z}");
+                let near = e.find_around(dim, x, y, z);
+                for c in 0..27 {
+                    let (dx, dy, dz) = (c / 9 - 1, c / 3 % 3 - 1, c % 3 - 1);
+                    assert_eq!(
+                        at27(&near, dx, dy, dz),
+                        e.find_box_idx(dim, x + dx, y + dy, z + dz),
+                        "{x} {y} {z} {c}"
+                    );
+                }
+                if full.is_some() {
+                    hits += 1;
+                } else {
+                    misses += 1;
+                }
+            }
+            for i in 0..e.len() {
+                let r = e.get_rec(i);
+                let dim = (0..3).find(|&d| i < e.dim_end(d)).unwrap();
+                assert_eq!(e.find_box_idx(dim, r.x1, r.y1, r.z1), Some(i));
+                assert!(e.overlaps_any(dim, &r));
+                assert!(e.chunk_has_edits(dim, r.x1 >> 4, r.z1 >> 4));
+            }
+        }
+        assert!(hits > 10_000 && misses > 10_000, "{hits} {misses}");
     }
 
     #[test]

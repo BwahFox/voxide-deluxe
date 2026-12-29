@@ -166,6 +166,7 @@ fn each_live_setting_is_reachable_exactly_once() {
             S_LOOK_SPEED_Y,
             S_SPRINT_TOGGLE,
             S_SNEAK_TOGGLE,
+            S_FPS30,
         ] {
             let n = tree(at_title)
                 .into_iter()

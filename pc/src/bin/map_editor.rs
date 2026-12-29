@@ -380,7 +380,7 @@ impl Editor {
         mode::set_flat(flat);
         self.seed = seed;
         self.world.clear(seed, 0);
-        let empty = voxide_pc::edits::Edits::new();
+        let empty = voxide_pc::store::EditStore::new();
         let (bx, bz) = terrain::pick_spawn(seed, 8, 8);
         self.world.ensure_ring_order(bx, bz, &empty, 2);
         let px = bx * BLOCK + BLOCK / 2;
@@ -1041,10 +1041,10 @@ impl Editor {
             None => "NEW".to_string(),
         };
         let top = format!(
-            "VOXIDE MAP EDITOR  SEED {}  EDITS {}/{}  SLOT {}  ZOOM {}",
+            "VOXIDE MAP EDITOR  SEED {}  EDITS {} ({}%)  SLOT {}  ZOOM {}",
             self.seed,
             self.save.edits.len(),
-            voxide_pc::edits::CAP,
+            self.save.edits.percent(),
             slot_s,
             self.zoom
         );

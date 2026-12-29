@@ -560,11 +560,8 @@ fn test_demo(fb: &mut screen::Screen, font: &FontAtlas, run: u16, idx: u8, have_
     }
     crate::reset_session();
     let mut player = crate::spawn_player();
-    let snap_len = {
-        let scratch = save::demo_snapshot_scratch();
-        save::serialize_into(scratch, &mut player, 0)
-    };
-    if snap_len > save::demo_snapshot_scratch().len() || !save::payload_valid(&save::demo_snapshot_scratch()[..snap_len]) {
+    let snap_len = crate::demo_run::take_snapshot(&player, 0);
+    if snap_len == 0 || !save::payload_valid(crate::demo_run::snapshot(snap_len)) {
         d.push("ERR=SNAP");
         show_result(fb, font, run, idx, "DEMO", false, d.as_str());
         return false;

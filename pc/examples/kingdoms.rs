@@ -893,7 +893,7 @@ fn compact(ed: &mut Edits) {
     *ed = next;
 }
 
-fn count_cells(ed: &Edits) -> usize {
+fn count_cells(ed: &voxide_pc::store::EditStore) -> usize {
     let mut n = 0usize;
     ed.for_each(|_, _, _, _, _| n += 1);
     n
@@ -1096,7 +1096,8 @@ fn main() {
 
     let records = g.ed.len();
     let chunks = g.ed.chunks();
-    let cells = count_cells(&g.ed);
+    let mut cells = 0usize;
+    g.ed.for_each(|_, _, _, _, _| cells += 1);
     let bytes = g.ed.packed_bytes();
     println!(
         "showcase: {} records ({} free), {} cells, {} chunks, {} bytes",
@@ -1143,7 +1144,7 @@ fn main() {
     ws.day = day as u32;
     ws.respawn_bx = sx;
     ws.respawn_bz = sz;
-    ws.edits = Box::new(g.ed);
+    ws.edits = g.ed.into();
     // A pair of carts waiting at the terminus, one on each pair of tracks.
     ws.vehicles.push(vehicle::Vehicle::new(
         0,

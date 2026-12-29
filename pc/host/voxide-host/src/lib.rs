@@ -1192,6 +1192,11 @@ pub fn set_render_pacing(on: bool) {
     }
 }
 
+/// True when the clock moves only as an agent steps it.
+pub fn agent_stepped() -> bool {
+    host().agent.is_some()
+}
+
 /// True when the world loop may render frames between simulation ticks.
 pub fn frame_rate_unlocked() -> bool {
     let h = host();

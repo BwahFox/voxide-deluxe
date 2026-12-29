@@ -131,6 +131,8 @@ and on the in-game credits screen. No Mojang assets, code or data are used.
   shows the memory-card progress screen and reports `COPIED` or the reason it
   could not finish (including `MEMORY CARD FULL` before any write). Split-region
   experimental worlds cannot be copied because their region files share names.
+- Press **Start** on a saved world in the WORLDS list to rename it. A save from
+  an older version may first have to be loaded and saved once.
 - **DEMOS** are hidden from WORLDS; press **Triangle** on the worlds list to
   list them, play one with Cross, rename it with Triangle or delete it with
   Square. Recorded demos use one hidden card file each

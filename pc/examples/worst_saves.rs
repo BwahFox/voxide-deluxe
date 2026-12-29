@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use voxide_pc::card::{self, CardFile};
-use voxide_pc::edits::{CAP, CARD_MAX};
+use voxide_pc::edits::CAP;
 use voxide_pc::save::{self, Player, WorldSave};
 use voxide_pc::{PLANK, STONE};
 
@@ -94,8 +94,6 @@ fn main() {
     write_case(&out, "worst-card-two-cell-boxes", &mut w2, |ws| {
         assert_eq!(ws.edits.len(), CAP);
         assert_eq!(ws.edits.chunks(), 256);
-        let mut buf = vec![0u8; CARD_MAX];
-        assert_eq!(ws.edits.write_packed(&mut buf), CARD_MAX);
     });
 
     // 3. Maximum represented cells behind a full 4096-box store: 256 chunks
@@ -118,8 +116,6 @@ fn main() {
     write_case(&out, "max-cells-four-million", &mut w3, |ws| {
         assert_eq!(ws.edits.len(), CAP);
         assert_eq!(ws.edits.chunks(), 256);
-        let mut buf = vec![0u8; CARD_MAX];
-        assert_eq!(ws.edits.write_packed(&mut buf), CARD_MAX);
         let mut cells = 0usize;
         ws.edits.for_each(|_, _, _, _, _| cells += 1);
         assert_eq!(cells, 4_194_304);

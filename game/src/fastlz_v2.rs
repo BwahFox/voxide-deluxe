@@ -558,3 +558,138 @@ fn v2_put_match(
     }
     ok
 }
+
+/// Does the v2 stream `packed` decode to exactly `want`? The decoder of
+/// `psx_mc::v2`, comparing with the bytes already known instead of writing
+/// them out, so the proof needs no room for a second copy. Everything before
+/// the byte being checked has matched, so `want` is also its match window.
+#[inline(never)]
+pub fn v2_decodes_to(packed: &[u8], want: &[u8]) -> bool {
+    v2_len(packed) == Some(want.len())
+        && v2_walk(packed, want.len(), |at, d, byte| {
+            want[at] == if d == 0 { byte } else { want[at - d] }
+        })
+        .is_some()
+}
+
+/// Decode the first `out.len()` bytes of the v2 stream `packed`, which may be cut
+/// off anywhere after them. False if it is damaged or shorter.
+#[inline(never)]
+pub fn v2_prefix(packed: &[u8], out: &mut [u8]) -> bool {
+    let len = out.len();
+    v2_len(packed).is_some_and(|n| n >= len)
+        && v2_walk(packed, len, |at, d, byte| {
+            out[at] = if d == 0 { byte } else { out[at - d] };
+            true
+        })
+        .is_some()
+}
+
+/// The decoded length a v2 stream declares.
+fn v2_len(packed: &[u8]) -> Option<usize> {
+    let h = packed.get(..V2_HEADER)?;
+    (h[4] == 2).then(|| u32::from_le_bytes([h[0], h[1], h[2], h[3]]) as usize)
+}
+
+/// Decode `len` bytes of a v2 stream, handing each to `put` as its place and either
+/// the byte (distance 0) or how far back it is copied from. `None` if the stream
+/// is damaged or ends early, or `put` says no.
+fn v2_walk(
+    packed: &[u8],
+    len: usize,
+    mut put: impl FnMut(usize, usize, u8) -> bool,
+) -> Option<()> {
+    let hdr = packed.get(..V2_HEADER)?;
+    let whole = v2_len(packed)?;
+    let dist_at = 5 + (V2_SYMS + 1) / 2;
+    let lit = Canon::<V2_SYMS>::new(&hdr[5..dist_at])?;
+    let dist = Canon::<V2_DIST>::new(&hdr[dist_at..])?;
+    let mut r = BitReader { src: packed, bit: V2_HEADER * 8 };
+    let mut at = 0usize;
+    while at < len {
+        let sym = lit.symbol(&mut r)?;
+        if sym < V2_LIT {
+            if !put(at, 0, sym as u8) {
+                return None;
+            }
+            at += 1;
+            continue;
+        }
+        let run = if sym < 272 {
+            sym - V2_LIT + 3
+        } else {
+            let k = sym - 272;
+            *LEN_CLASS_BASE.get(k)? as usize + r.bits(LEN_CLASS_BITS[k])? as usize
+        };
+        let k = dist.symbol(&mut r)?;
+        let d = *DIST_BASE.get(k)? as usize + r.bits(DIST_BITS[k])? as usize;
+        if d > at || run > whole - at {
+            return None;
+        }
+        let end = (at + run).min(len);
+        while at < end {
+            if !put(at, d, 0) {
+                return None;
+            }
+            at += 1;
+        }
+    }
+    Some(())
+}
+
+struct BitReader<'a> {
+    src: &'a [u8],
+    bit: usize,
+}
+
+impl BitReader<'_> {
+    fn bits(&mut self, n: u32) -> Option<u32> {
+        let mut v = 0;
+        for _ in 0..n {
+            let b = *self.src.get(self.bit / 8)? >> (self.bit % 8) & 1;
+            self.bit += 1;
+            v = v << 1 | b as u32;
+        }
+        Some(v)
+    }
+}
+
+/// Canonical Huffman decoding: codes of each length, symbols in code order.
+struct Canon<const N: usize> {
+    count: [u16; V2_MAX_BITS + 1],
+    order: [u16; N],
+    total: usize,
+}
+
+impl<const N: usize> Canon<N> {
+    fn new(nibbles: &[u8]) -> Option<Self> {
+        let mut c = Canon { count: [0; V2_MAX_BITS + 1], order: [0; N], total: 0 };
+        for bits in 1..=V2_MAX_BITS {
+            for s in 0..N {
+                let byte = *nibbles.get(s / 2)?;
+                let l = if s % 2 == 0 { byte & 15 } else { byte >> 4 };
+                if l as usize == bits {
+                    *c.order.get_mut(c.total)? = s as u16;
+                    c.total += 1;
+                    c.count[bits] += 1;
+                }
+            }
+        }
+        Some(c)
+    }
+
+    fn symbol(&self, r: &mut BitReader) -> Option<usize> {
+        let (mut code, mut first, mut index) = (0u32, 0u32, 0usize);
+        for bits in 1..=V2_MAX_BITS {
+            code = code << 1 | r.bits(1)?;
+            let n = self.count[bits] as u32;
+            if code.wrapping_sub(first) < n {
+                let pick = index + (code - first) as usize;
+                return (pick < self.total).then(|| self.order[pick] as usize);
+            }
+            index += n as usize;
+            first = (first + n) << 1;
+        }
+        None
+    }
+}

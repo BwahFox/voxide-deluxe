@@ -117,7 +117,7 @@ fn game_spawn(
 fn pc_spawn_column(seed: i32, wbx: i32, wbz: i32) -> (i32, i32) {
     use voxide_pc::world::World;
     use voxide_pc::{kind_of, AIR, DIRT, GRASS, SAND, SNOW, STONE};
-    let edits = voxide_pc::edits::Edits::new();
+    let edits = voxide_pc::store::EditStore::new();
     let mut w = World::new(seed, 0);
     // The search reaches ±22 columns, so ±2 chunks hold every column it reads.
     w.ensure_around(wbx, wbz, &edits, 2);

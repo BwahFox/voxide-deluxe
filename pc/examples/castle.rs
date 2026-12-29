@@ -847,7 +847,7 @@ fn main() {
     ws.name = *b"CASTLETN";
     ws.flags = 2; // flat world
     ws.day = 18000;
-    ws.edits = Box::new(g.ed);
+    ws.edits = g.ed.into();
     let payload = save::serialize(&ws);
     fs::write("/tmp/opencode/castle.voxs", &payload).unwrap();
 
@@ -878,7 +878,7 @@ fn main() {
     println!("  reloaded: {} records, {} cells, name={}", back.edits.len(), count_cells(&back.edits), save::clean_name_str(&back.name));
 }
 
-fn count_cells(ed: &Edits) -> usize {
+fn count_cells(ed: &voxide_pc::store::EditStore) -> usize {
     let mut n = 0usize;
     ed.for_each(|_, _, _, _, _| n += 1);
     n
