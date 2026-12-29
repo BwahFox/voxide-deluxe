@@ -47,6 +47,16 @@ const WIN: i32 = 3;
 /// Frames a page in the window may wait for one with time for it.
 const PATIENCE: u8 = 12;
 
+/// What `Store::find_cell` came to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Find {
+    /// Dimension and true cell.
+    At(u8, i32, i32, i32),
+    /// Not in these pages; go on from this one.
+    More(usize),
+    None,
+}
+
 // ---- The coder: adaptive binary range coding with trained starting odds. ----
 
 const EG: usize = 29;
@@ -1322,6 +1332,57 @@ impl Store {
         }
     }
 
+    /// Look for a cell of `blk` that `is` accepts, from page `from` on, in the
+    /// pages that hold a block with one of these tags. It stops after about
+    /// `work` records; `More` is where to go on.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn find_cell(
+        &mut self,
+        tags: u8,
+        blk: u8,
+        from: usize,
+        work: usize,
+        is: &mut dyn FnMut(u8, i32, i32, i32) -> bool,
+    ) -> Find {
+        let mut hit = Find::None;
+        let (mut i, mut done) = (from, 0);
+        while i < self.np {
+            if done >= work {
+                return Find::More(i);
+            }
+            let (dim, _, _) = self.place(i);
+            let mut one = |r: &Rec| {
+                if r.blk == blk {
+                    cells(r, &mut |x, y, z| {
+                        if is(dim, x, y, z) {
+                            hit = Find::At(dim, x, y, z);
+                        }
+                    });
+                }
+            };
+            if self.key[i] & LOADED == 0 && self.tags[i] & tags != 0 {
+                done += self.cnt[i] as usize * 4; // unpacking is the slow part
+                self.unpack(i, &mut one);
+            }
+            if self.key[i] & (LOADED | DIRTY) != 0 {
+                let (a, b) = self.span(i);
+                done += b - a;
+                let mut k = a;
+                while k < b {
+                    one(&self.hot.get_rec(k));
+                    k += 1;
+                }
+            }
+            if hit != Find::None {
+                return hit;
+            }
+            done += 4;
+            i += 1;
+        }
+        Find::None
+    }
+
     /// Records in each page.
     #[cfg(not(target_arch = "mips"))]
     pub fn counts(&self) -> &[u16] {
@@ -2016,6 +2077,35 @@ mod tests {
             }
         }
         assert!(left.iter().all(|(k, b)| whole.get(k) == Some(b)));
+    }
+
+    #[test]
+    fn a_far_cell_is_found_a_few_pages_at_a_time() {
+        let mut s = store();
+        s.tag = Some(|b| (b == 44) as u8 * 8);
+        for i in 0..60 {
+            for x in 0..30 {
+                s.record(0, i * 90 + x * 2, 5 + i % 3, i * 41, 3);
+            }
+        }
+        let want = [(0, 7, 9, 3), (0, 5_000, 60, -900), (2, -3_000, 11, 4_000)];
+        for (d, x, y, z) in want {
+            assert!(s.record(d, x, y, z, 44));
+        }
+        s.tick(0, 2_000, 2_000, 1 << 20);
+        for at in want.into_iter().chain([(1, 0, 0, 0)]) {
+            let (mut from, mut steps) = (0, 0);
+            let got = loop {
+                steps += 1;
+                match s.find_cell(8, 44, from, 100, &mut |d, x, y, z| (d, x, y, z) == at) {
+                    Find::More(i) => from = i,
+                    got => break got,
+                }
+            };
+            let (d, x, y, z) = at;
+            assert_eq!(got, if d == 1 { Find::None } else { Find::At(d, x, y, z) });
+            assert!(steps < 40);
+        }
     }
 
     #[test]

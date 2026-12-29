@@ -16,6 +16,7 @@ extern crate psx_rt;
 // The scene core's program side (`__core_boot`, the header's entry): linked though no code names it.
 extern crate psx_core;
 
+mod bearing;
 mod blast;
 #[cfg(feature = "block-lab")]
 mod blocklab;
@@ -30,6 +31,7 @@ mod card_icon;
 mod cardhead;
 mod font;
 mod cheat;
+mod compass;
 mod controls;
 mod craft;
 mod demo;
@@ -494,6 +496,9 @@ const STICKY: u8 = 128;
 /// Pressure plates: stone feels creatures, wood feels anything.
 const PLATE_S: u8 = 129;
 const PLATE_W: u8 = 130;
+/// Points to the spawn, or to the lodestone it was used on (compass.rs).
+const COMPASS: u8 = 131;
+const LODESTONE: u8 = 132;
 const _: () = assert!(bstate::KINDS == inventory::ITEM_KINDS as usize);
 const _: () = assert!(bstate::KINDS == layoutfile::ITEM_LIMIT);
 /// Crafted music player: plays the soundtrack or an inserted audio CD.
@@ -1046,7 +1051,7 @@ pub(crate) fn tier_full(_p: &Player, _out: u8, _tier: u8) -> bool {
 
 // Blocks the hotbar lets you select and place (building set; ores/fluids excluded).
 // SEEDS is selectable but plants a crop instead of placing a block (see place path).
-const PLACEABLE: [u8; 74] = [
+const PLACEABLE: [u8; 75] = [
     GRASS,
     DIRT,
     STONE,
@@ -1081,6 +1086,7 @@ const PLACEABLE: [u8; 74] = [
     CHEST,
     FURNACE,
     JUKEBOX,
+    LODESTONE,
     SIGN,
     ENCHANT,
     BED,
@@ -2004,7 +2010,7 @@ fn init_mat_tables() {
     while b < 128 {
         let mut dir = 0;
         while dir < 6 {
-            let mat = face_material(b as u8, dir);
+            let mat = face_material(bstate::kind_of(b as u8), dir);
             unsafe { FACE_MAT[b][dir] = mat };
             dir += 1;
         }
@@ -2298,6 +2304,7 @@ pub static mut EDITS: edits::pages::Store = edits::pages::Store::new();
 pub const TAG_TORCH: u8 = 1;
 pub const TAG_CROP: u8 = 2;
 pub const TAG_CIRCUIT: u8 = 4;
+pub const TAG_LODESTONE: u8 = 8;
 
 fn edit_tag(b: u8) -> u8 {
     let b = bstate::migrate(b);
@@ -2308,6 +2315,8 @@ fn edit_tag(b: u8) -> u8 {
         TAG_CROP
     } else if redstone::emits(k) {
         TAG_CIRCUIT
+    } else if k == LODESTONE {
+        TAG_LODESTONE
     } else {
         0
     }
@@ -2628,6 +2637,7 @@ fn seat_statics(cloning: bool) {
         BOW_KICK, XP_PENDING, PLANT_SCALE, PLANT_RELAX, LIGHT, FOG_RGB, CAVE,
     );
     inv::seat_statics();
+    compass::seat_statics();
     craft::seat_statics();
     grid::seat_statics();
     bow::seat_statics();
@@ -4915,6 +4925,9 @@ pub fn main() {
                     } else if kind_of(tb) == BUTTON {
                         used = true;
                         blocks::use_button(pick.bx, pick.by, pick.bz);
+                    } else if kind_of(tb) == LODESTONE && held_item() == COMPASS {
+                        used = true;
+                        compass::bind(pick.bx, pick.by, pick.bz);
                     } else if kind_of(tb) == REPEATER {
                         used = true;
                         blocks::use_repeater(pick.bx, pick.by, pick.bz);
@@ -5651,6 +5664,7 @@ pub fn main() {
             // Splitscreen: neither HUD shows round a pause menu. With both of them the
             // UI's packets ran out before the longest page was drawn.
             if !(duo::ON && paused) {
+                compass::tick();
                 unsafe { FullStack::run(|| draw_all_hud(&font, player, menu, hud_tool_now)) };
             }
             if SHOW_FPS && !cheat::hud_hidden() {
@@ -8868,6 +8882,17 @@ fn use_flint(player: &mut Player, pick: &Pick) {
 static mut BLAST_KICK_X: i32 = 0;
 static mut BLAST_KICK_Z: i32 = 0;
 
+/// A shove a tick later: an eighth less. The last 1 to 7 go at once, as an
+/// eighth of those is nothing: they pushed the player slowly east or south for
+/// the rest of the session.
+pub(crate) fn fade(v: i32) -> i32 {
+    if (1..8).contains(&v) {
+        0
+    } else {
+        v - (v >> 3)
+    }
+}
+
 /// Fold the knockback the blasts of this tick gave the player into his motion
 /// (Java adds the blast's push to his velocity): sideways into the decaying
 /// shove, up into his vertical speed.
@@ -9581,8 +9606,8 @@ fn update_player(
     // A blast's shove rides on top of the walk and dies away (apply_blast_kick).
     let (kick_x, kick_z) = unsafe { (BLAST_KICK_X, BLAST_KICK_Z) };
     unsafe {
-        BLAST_KICK_X -= BLAST_KICK_X >> 3;
-        BLAST_KICK_Z -= BLAST_KICK_Z >> 3;
+        BLAST_KICK_X = fade(BLAST_KICK_X);
+        BLAST_KICK_Z = fade(BLAST_KICK_Z);
     }
     let qx = (((sy * forward) + (cy * strafe)) >> 12) + player.x_frac + kick_x;
     let qz = (((cy * forward) - (sy * strafe)) >> 12) + player.z_frac + kick_z;
@@ -13385,7 +13410,7 @@ fn block_particle_color(b: u8) -> (u8, u8, u8) {
         WATER | WATER_F1..=WATER_F7 => (70, 110, 200),
         SNOW => (232, 234, 244),
         LAVA | LAVA_F1..=LAVA_F3 | FIRE => (220, 110, 40),
-        STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | BUTTON | REPEATER | PLATE_S => {
+        STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | BUTTON | REPEATER | PLATE_S | LODESTONE => {
             (132, 132, 132)
         }
         _ => (140, 122, 102),
@@ -16406,6 +16431,8 @@ fn icon_tile(item: u8) -> u8 {
         STICKY => tex::T_I_STICKY,
         PLATE_S => tex::T_I_PLATE_S,
         PLATE_W => tex::T_I_PLATE_W,
+        COMPASS => tex::T_I_COMPASS,
+        LODESTONE => tex::T_LODESTONE,
         FLINT_STEEL => tex::T_I_FLINT,
         BOTTLE => tex::T_I_BOTTLE,
         POTION_AWKWARD => tex::T_I_POT_AWKWARD,
@@ -17869,8 +17896,7 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
     }
     if menu == 0 {
         bars_link(&player, tool);
-        #[cfg(feature = "duo")]
-        avatar::draw_locator();
+        compass::draw(&player);
     } else {
         // These menus draw the hotbar over their dimming.
         bars_build(&player, tool, menu != MENU_INV && menu != MENU_WRITE && !(1..=3).contains(&menu));
@@ -18339,7 +18365,7 @@ fn is_pushable(b: u8) -> bool {
         && !bstate::piston_extended(b)
         && !matches!(
             k,
-            PISTON_HEAD | CHEST | FURNACE | JUKEBOX | SIGN | OBSIDIAN | ENCHANT | PORTAL | VOID_PORTAL
+            PISTON_HEAD | CHEST | FURNACE | JUKEBOX | LODESTONE | SIGN | OBSIDIAN | ENCHANT | PORTAL | VOID_PORTAL
         )
 }
 
@@ -18360,7 +18386,7 @@ pub(crate) fn blast_resistance100(b: u8) -> i32 {
         GLASS | LUMISTONE => 30,
         CHEST | CRAFT_TABLE | JUKEBOX => 250,
         PLANK | FENCE | FENCE_GATE | DOOR_C | SIGN => 300,
-        FURNACE => 350,
+        FURNACE | LODESTONE => 350,
         PISTON | STICKY | PISTON_HEAD => 150,
         LEVER | BUTTON | PLATE_S | PLATE_W => 50,
         WOOL | ORANGE_WOOL..=BLACK_WOOL => 80,
@@ -18757,6 +18783,7 @@ fn face_tile(block: u8, dir: usize) -> u8 {
         STICKY => tex::T_STICKY,
         PLATE_S => tex::T_STONE,
         PLATE_W => tex::T_PLANK,
+        LODESTONE => tex::T_LODESTONE,
         TNT => tex::T_TNT,               // red body with a white band
         WHEAT => tex::T_LEAVES,          // young crop: green
         WHEAT_RIPE => tex::T_WHEAT_RIPE, // golden stalks
@@ -19226,6 +19253,8 @@ fn block_name(block: u8) -> &'static str {
         STICKY => "STICKY PISTON",
         PLATE_S => "STONE PLATE",
         PLATE_W => "WOOD PLATE",
+        COMPASS => "COMPASS",
+        LODESTONE => "LODESTONE",
         TNT => "TNT",
         WHEAT | WHEAT_RIPE | WHEAT_ITEM => "WHEAT",
         SEEDS => "SEEDS",
@@ -19728,7 +19757,7 @@ fn block_hardness100(block: u8) -> i32 {
         SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => 200, // cobblestone slab and stairs
         CHEST | CRAFT_TABLE => 250,
         COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE | VOID_STONE | DOOR_C => 300,
-        FURNACE => 350,
+        FURNACE | LODESTONE => 350,
         ENCHANT => 500,
         OBSIDIAN => 5000,
         _ => -1,
@@ -19749,7 +19778,7 @@ fn can_harvest(_p: &Player, block: u8) -> bool {
     let (class, tier) = held_tool();
     match kind_of(block) {
         STONE | COBBLE | BRICK | SLAB | STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W | FURNACE
-        | PLATE_S | ENCHANT | CINDERSTONE | VOID_STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE
+        | PLATE_S | LODESTONE | ENCHANT | CINDERSTONE | VOID_STONE | COAL_ORE | IRON_ORE | GOLD_ORE | DIAMOND_ORE
         | OBSIDIAN => class == TOOL_PICK && tier >= mine_min_tier(block).max(1),
         SNOW => class == TOOL_SHOVEL && tier >= 1,
         _ => true,
@@ -19793,7 +19822,7 @@ fn break_ticks(p: &Player, block: u8, h100: i32, wet_head: bool, grounded: bool)
 /// nothing. ponytail: one generic tool, so tier stands in for tool class.
 fn mine_min_tier(block: u8) -> u8 {
     match kind_of(block) {
-        STONE | COBBLE | PISTON | STICKY | PISTON_HEAD | PLATE_S | FURNACE | COAL_ORE | ENCHANT => 1,
+        STONE | COBBLE | PISTON | STICKY | PISTON_HEAD | PLATE_S | LODESTONE | FURNACE | COAL_ORE | ENCHANT => 1,
         IRON_ORE => 2,
         GOLD_ORE | DIAMOND_ORE => 3,
         OBSIDIAN => 4, // diamond only, as in Java
@@ -19850,7 +19879,7 @@ const TOOL_SWORD: u8 = 4;
 fn tool_for(block: u8) -> u8 {
     match kind_of(block) {
         STONE | COBBLE | BRICK | OBSIDIAN | FURNACE | ENCHANT | SLAB | STAIRS_N | STAIRS_E
-        | STAIRS_S | STAIRS_W | PISTON | STICKY | PISTON_HEAD | PLATE_S | CINDERSTONE | VOID_STONE | COAL_ORE
+        | STAIRS_S | STAIRS_W | PISTON | STICKY | PISTON_HEAD | PLATE_S | LODESTONE | CINDERSTONE | VOID_STONE | COAL_ORE
         | IRON_ORE | GOLD_ORE | DIAMOND_ORE => TOOL_PICK,
         WOOD | PLANK | FENCE | FENCE_GATE | CHEST | CRAFT_TABLE | JUKEBOX | SIGN | DOOR_C | LADDER
         | PLATE_W | BED => TOOL_AXE,

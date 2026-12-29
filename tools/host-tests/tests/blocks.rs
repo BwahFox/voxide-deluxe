@@ -30,6 +30,7 @@ pub const BUTTON: u8 = 47;
 pub const STICKY: u8 = 128;
 pub const PLATE_S: u8 = 129;
 pub const PLATE_W: u8 = 130;
+pub const LODESTONE: u8 = 132;
 pub const STONE: u8 = 3;
 pub const GLASS: u8 = 14;
 pub const DIRS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];

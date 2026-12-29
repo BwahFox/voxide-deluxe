@@ -303,11 +303,8 @@ const TAG_REACH: i32 = 30 * BLOCK;
 /// Over the feet: the model's height and a little.
 const TAG_UP: i32 = 138;
 
-/// Where the other player is, for the locator bar: along the bar (-256 to 256,
-/// its ends being to the side and anywhere behind), blocks up, and near or not.
-static mut LOCATOR: Option<(i32, i32, bool)> = None;
-/// Nearer than this the locator's mark is the large one.
-const LOCATOR_NEAR: i32 = 48;
+/// Where the other player is, for the locator bar.
+static mut LOCATOR: Option<compass::Mark> = None;
 
 /// Work out `LOCATOR`. It hides whoever sneaks, as the name does.
 #[inline(never)]
@@ -315,55 +312,18 @@ fn find_locator(cam: &Camera, l: &Look) {
     if l.sneaking || world::dim_of(world_to_block_x(l.at.0)) != world::dimension() {
         return;
     }
-    let (mut dx, mut dz) = (l.at.0 - cam.x, l.at.2 - cam.z);
-    // Far apart the turn below would not fit 32 bits.
-    let far = dx.abs() > 1 << 17 || dz.abs() > 1 << 17;
-    if far {
-        (dx, dz) = (dx >> 8, dz >> 8);
-    }
-    let x = (dx * cam.cy - dz * cam.sy) >> 12;
-    let z = (dx * cam.sy + dz * cam.cy) >> 12;
-    let along = if z > 0 {
-        (x << 8) / (x.abs() + z)
-    } else if x < 0 {
-        -256
-    } else {
-        256
-    };
-    let near = !far && dx.abs().max(dz.abs()) < LOCATOR_NEAR * BLOCK;
+    let (dx, dz) = (l.at.0 - cam.x, l.at.2 - cam.z);
+    let near = dx.abs().max(dz.abs()) < compass::NEAR;
     // From eye to feet is not a difference in height.
     let up = (l.at.1 + 104 - cam.y) / BLOCK;
-    unsafe { LOCATOR = Some((along, up, near)) };
+    unsafe { LOCATOR = Some((bearing::along(dx, dz, cam.sy, cam.cy), up, near)) };
 }
 
 /// The locator bar of Minecraft 1.21.6: the other player's mark, in the colour
-/// of his shirt, on the experience bar. An arrow if he is well above or below.
-#[inline(never)]
-pub fn draw_locator() {
-    let Some((along, up, near)) = (unsafe { LOCATOR }) else { return };
-    let x = HOTBAR_X0 + HOTBAR_W / 2 + (along * (HOTBAR_W as i32 / 2 - 3) / 256) as i16;
-    let y = HUD_XP_Y + 1;
-    let (cr, cg, cb) = [(60, 220, 230), (250, 90, 80)][duo::seat() ^ 1];
-    let h = if near { 2 } else { 1 };
-    if up.abs() < 4 {
-        rect(x - h - 1, y - h - 1, h * 2 + 3, h * 2 + 3, 0, 0, 0);
-        rect(x - h, y - h, h * 2 + 1, h * 2 + 1, cr, cg, cb);
-        return;
-    }
-    // Three steps from the point to the foot.
-    let to_foot = if up > 0 { 1 } else { -1 };
-    let mut pass = 0;
-    while pass < 2 {
-        let edge = 1 - pass;
-        let mut i = 0i16;
-        while i < 3 {
-            let cy = y + (i - 1) * 2 * to_foot;
-            let (w, c) = (i + edge, if pass == 0 { (0, 0, 0) } else { (cr, cg, cb) });
-            rect(x - w, cy - 1 - edge, w * 2 + 1, 2 + edge * 2, c.0, c.1, c.2);
-            i += 1;
-        }
-        pass += 1;
-    }
+/// of their shirt, on the experience bar (compass.rs draws it).
+pub fn locator() -> Option<(compass::Mark, (u8, u8, u8))> {
+    let ink = [(60, 220, 230), (250, 90, 80)][duo::seat() ^ 1];
+    unsafe { LOCATOR }.map(|m| (m, ink))
 }
 
 /// Work out `TAG`. Not `project_world`, which ends at the far plane.

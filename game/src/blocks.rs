@@ -336,6 +336,7 @@ pub fn place_item(player: &Player, pick: &Pick) -> Option<(i32, i32, i32)> {
         // Placeable only so that the hotbar offers it: it is not a block, and
         // 1.3 put a white cube in the world for it.
         BOTTLE => return None,
+        crate::LODESTONE => bstate::make(item, 0),
         _ => item,
     };
     // The body must be clear of what goes in the cell(s).

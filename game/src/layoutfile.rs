@@ -21,7 +21,7 @@ pub const CRAFT_TAB_COUNT: usize = 4;
 /// All inventory-catalogue entries in one file (item ids 1..=127).
 pub const MAX_CATALOG: usize = 128;
 /// Item ids a layout may name (`inventory::ITEM_KINDS`).
-pub const ITEM_LIMIT: usize = 131;
+pub const ITEM_LIMIT: usize = 133;
 /// Furnace UI item-list entries.
 pub const MAX_FURNACE: usize = 16;
 /// Crafting recipes in one layout revision.

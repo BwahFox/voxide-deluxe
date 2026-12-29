@@ -15,6 +15,16 @@
   mark on the experience bar, in the colour of their shirt. It is at one end
   when they are beside or behind you, smaller past 48 blocks, and an arrow when
   they are well above or below. Sneaking hides it, and so does another dimension.
+- **Compass and lodestone.** A compass on the hotbar (4 iron, 1 redstone) puts a
+  white mark on the experience bar for the world's spawn. Use it on a lodestone
+  (8 stone, 1 iron) and its mark turns gold and points there instead, with an
+  arrow for up or down. It drifts about in another dimension, or if the
+  lodestone is gone.
+- **CALIBRATE STICKS** in STICK SETTINGS, for a worn pad that turns faster one
+  way than the other. Also, a stick held a little while the game started was
+  taken as centred, which slowed one side for the whole session.
+- **No more slow drift after being hit or blown up.** The last bit of a shove to
+  the east or south never died away.
 - **View bobbing works.** One sway took 192 blocks of walking, so all it did was
   tilt the view. It now has Minecraft's timing and movement, and the hand moves
   with it. Still off by default (VIDEO SETTINGS).

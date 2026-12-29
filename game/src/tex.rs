@@ -12,17 +12,18 @@ use psx_vram::{upload_bytes, Clut, Color555, TextureDepth, TexturePage, VramRect
 pub const TILE: usize = 16;
 const TILES_PER_ROW: usize = 16;
 // Eight full rows of 16 (seven until the armour icons, five before the second
-// icon set), plus row 8's twelve extra tiles (boats, minecarts, rails, the placed
+// icon set), plus row 8's fourteen extra tiles (boats, minecarts, rails, the placed
 // furnace face, the fence gate, and the repeater's top and the repeater and
 // button icons, a sticky piston's face and
-// icon, and the two pressure plates' icons). The atlas sits at VRAM (384,0); a 4bpp page
+// icon, the two pressure plates' icons, the lodestone
+// and the compass). The atlas sits at VRAM (384,0); a 4bpp page
 // is 256x256 texels, so the page could hold SIXTEEN rows (256 tiles). The original
 // 128 tiles fill the main CLUT band at y=256..511 exactly; the extra tiles park
-// their opaque/alpha CLUTs in free columns x=400..591 at rows 256/257, clear of
+// their opaque/alpha CLUTs in free columns x=400..623 at rows 256/257, clear of
 // the portal bank strip (row 430) and colored wool (x=640..655, y=256..270).
 // Everything here stays clear of the framebuffers (x<320) and font page (x=320).
 pub const BASE_TILES: usize = 128;
-pub const TILE_COUNT: usize = 140;
+pub const TILE_COUNT: usize = 142;
 
 /// Colored wool uses the one wool tile with its own CLUT per color. White is
 /// the tile's own CLUT, so the other 15 colors are extra material rows past
@@ -261,6 +262,8 @@ pub const T_STICKY: u8 = 136; // sticky piston face: planks under slime
 pub const T_I_STICKY: u8 = 137; // sticky piston item/hotbar icon
 pub const T_I_PLATE_S: u8 = 138; // stone pressure plate icon
 pub const T_I_PLATE_W: u8 = 139; // wooden pressure plate icon
+pub const T_LODESTONE: u8 = 140; // cut stone around an iron eye
+pub const T_I_COMPASS: u8 = 141; // compass item/hotbar icon
 
 // VRAM placement: framebuffers own x<320, the font page sits at x=320, so the
 // next free 4-bit page column is x=384. CLUTs live in the band at y=256.
@@ -912,7 +915,7 @@ fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
             p[5] = (110, 80, 46);
             p[6] = (230, 230, 236);
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_PLATE_W => {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_COMPASS => {
             if let Some(icon) = icon_of(tile) {
                 let mut i = 0;
                 while i < 8 {
@@ -1302,7 +1305,7 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
             }
             0
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_PLATE_W => match icon_of(tile) {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_COMPASS => match icon_of(tile) {
             Some(icon) => {
                 let b = icon.px[y * 8 + x / 2];
                 if x & 1 == 0 {
@@ -2167,6 +2170,8 @@ fn icon_of(tile: u8) -> Option<&'static Icon> {
         T_I_STICKY => Some(&I_STICKY),
         T_I_PLATE_S => Some(&I_PLATE_S),
         T_I_PLATE_W => Some(&I_PLATE_W),
+        T_LODESTONE => Some(&I_LODESTONE),
+        T_I_COMPASS => Some(&I_COMPASS),
         T_FURNACE => Some(&I_FURNACE),
         _ => None,
     }
@@ -3402,6 +3407,68 @@ const I_PLATE_S: Icon = icon(
         b"................",
         b"................",
         b"................",
+        b"................",
+    ],
+);
+/// A lodestone: a border of cut stone, a groove, and iron in the middle.
+const I_LODESTONE: Icon = icon(
+    [
+        (170, 170, 172),
+        (140, 140, 143),
+        (112, 112, 116),
+        (76, 76, 82),
+        (214, 218, 226),
+        (150, 156, 170),
+        (98, 102, 116),
+        (0, 0, 0),
+    ],
+    [
+        b"1111111111111112",
+        b"1222232222322223",
+        b"1244444444444423",
+        b"1243332222333423",
+        b"1243222222223423",
+        b"1342277777722423",
+        b"1242275555672423",
+        b"1242275666672423",
+        b"1242275666672423",
+        b"1342275666672423",
+        b"1242276666772423",
+        b"1242277777722423",
+        b"1243222222223423",
+        b"1243332232333423",
+        b"1244444444444423",
+        b"2333333333333333",
+    ],
+);
+/// A compass.
+const I_COMPASS: Icon = icon(
+    [
+        (206, 210, 216),
+        (150, 154, 162),
+        (92, 96, 106),
+        (52, 54, 66),
+        (220, 48, 40),
+        (236, 236, 240),
+        (120, 20, 18),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b".....333333.....",
+        b"...3311111133...",
+        b"..312222222213..",
+        b"..312444444523..",
+        b".31244444455413.",
+        b".31244444554413.",
+        b".31244445544413.",
+        b".31244466444413.",
+        b".31244664444413.",
+        b".31246644444413.",
+        b"..326444444423..",
+        b"..312222222213..",
+        b"...3311111133...",
+        b".....333333.....",
         b"................",
     ],
 );

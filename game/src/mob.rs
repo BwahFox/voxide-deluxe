@@ -2484,8 +2484,8 @@ fn step_mob(i: usize, px: i32, py: i32, pz: i32, night: bool) {
     unsafe {
         if KICK_X[i] != 0 || KICK_Z[i] != 0 {
             let (kx, kz) = (KICK_X[i] >> 8, KICK_Z[i] >> 8);
-            KICK_X[i] -= KICK_X[i] >> 3;
-            KICK_Z[i] -= KICK_Z[i] >> 3;
+            KICK_X[i] = crate::fade(KICK_X[i]);
+            KICK_Z[i] = crate::fade(KICK_Z[i]);
             if kx != 0 {
                 if aabb_collides_dims(m.x + kx, m.y, m.z, hw, h) {
                     KICK_X[i] = 0;

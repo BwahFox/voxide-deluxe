@@ -38,7 +38,7 @@ by stays whole. Try it with budgets of 800 and 4,000. Castle Town runs at 18-27 
 
 ## The UI in a half
 
-The locator bar (`avatar::find_locator`, `draw_locator`) is drawn after the kept bars, not into them: it
+The locator bar (`avatar::find_locator`, `compass::draw`) is drawn after the kept bars, not into them: it
 moves every frame.
 
 SPLIT UI SIZE (`duo::UI_SIZE`, a player's own, in his profile's `game_bytes[2]` above the split's bit) shrinks
