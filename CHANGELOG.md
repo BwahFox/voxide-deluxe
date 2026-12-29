@@ -7,7 +7,7 @@
   (up to 8 on a card, kept with the settings), with their own inventory,
   position, health and settings; a world remembers everyone who played it, and
   also opens in the one-player game. SPLIT in the pause menu puts the views one
-  above the other or side by side. The view reaches 8 blocks. The players may
+  above the other or side by side. The view reaches 12 blocks. The players may
   be in different dimensions at once, and can hurt each other with weapons and
   arrows, except in Creative. Their names show over their heads, unless they
   sneak, and SPLIT UI SIZE in VIDEO SETTINGS makes a player's own HUD smaller.

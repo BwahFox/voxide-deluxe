@@ -244,7 +244,7 @@ const CHU: usize = 128;
 const CHUNK_VOL: usize = CWU * CWU * CHU; // 32768
 pub const GRID: i32 = 3; // 3x3 loaded ring (~48 blocks); render ring is 3x3
 const GRIDU: usize = 3;
-const NCHUNKS: usize = GRIDU * GRIDU; // 9
+const NCHUNKS: usize = if crate::duo::ON { 12 } else { GRIDU * GRIDU }; // 9 for one player
 const MAX_FACES: usize = 3000; // headroom: meshing the sea floor (faces vs water) adds faces/chunk
 
 // Blocks are stored as per-column runs (world/rle.rs). They were 7-bit packed,
@@ -393,7 +393,11 @@ static mut CHUNKS: [Chunk; NCHUNKS] = [EMPTY_CHUNK; NCHUNKS];
 // frees the rest and alloc/reserve evict any stragglers -- so nothing beyond this
 // is ever touched. It was 28, a leftover from the 5x5 mesh ring, which left 18
 // slots (~350 KB) that only a RENDER_R of 2 could reach.
-const POOL: usize = ((2 * RENDER_R + 1) * (2 * RENDER_R + 1) + 1) as usize;
+const POOL: usize = if crate::duo::ON {
+    NCHUNKS + 1
+} else {
+    ((2 * RENDER_R + 1) * (2 * RENDER_R + 1) + 1) as usize
+};
 const NO_SLOT: u16 = u16::MAX;
 /// Face storage for every pool slot, shared. A slot's faces live contiguously
 /// at ARENA_F[POOL_BASE[p]..][..POOL_CAP[p]], so RAM follows the faces meshes
@@ -407,6 +411,8 @@ const NO_SLOT: u16 = u16::MAX;
 /// same failure the fixed slots have at MAX_FACES).
 const ARENA_PER_SLOT: usize = if cfg!(feature = "ram-stress") {
     500
+} else if crate::duo::ON {
+    1100 // more chunks to share it: one crowded chunk weighs less, and `duo_shed`
 } else {
     1150
 };
@@ -576,7 +582,9 @@ fn in_render_range(s: usize) -> bool {
             return false;
         }
         if crate::duo::ON {
-            return duo_wanted(CHUNKS[s].cx, CHUNKS[s].cz);
+            // A chunk nobody wants keeps its mesh until its slot is claimed: a
+            // player who turns back finds it there. There is a pool slot for each.
+            return true;
         }
         (CHUNKS[s].cx - PLAYER_CX).abs() <= RENDER_R && (CHUNKS[s].cz - PLAYER_CZ).abs() <= RENDER_R
     }
@@ -1249,12 +1257,13 @@ fn slot(cx: i32, cz: i32) -> usize {
     sz * GRIDU + sx
 }
 
-// ---- The duo build's ring (duo.rs): the four chunks nearest each player.
+// ---- The duo build's ring (duo.rs): the chunks that matter most to the two players.
 //
-// Two rings of nine do not fit in RAM. At half the draw distance they need not:
-// the 2x2 of chunks nearest a player always reaches 8 blocks past him, so two
-// players anywhere need at most 8 of the 9 chunks. A chunk has no fixed slot
-// here; `slot` looks for it.
+// Two rings of nine do not fit in RAM. The 2x2 of chunks nearest a player always
+// reaches 8 blocks past him; those eight are always wanted. The slots left over (four,
+// or more when the two are close together) go to the players in turn, for the chunks
+// inside the draw distance that lie the way each is looking. A chunk has no fixed
+// slot here; `slot` looks for it.
 
 /// Lowest chunk of each seat's 2x2, and the block column he stands in.
 static mut CORNER: [(i32, i32); 2] = [(0, 0); 2];
@@ -1278,6 +1287,9 @@ pub fn stand(seat: usize, bx: i32, bz: i32) {
     unsafe {
         let c = CORNER[seat];
         CORNER[seat] = (corner_of(c.0, bx), corner_of(c.1, bz));
+        if CORNER[seat] != c {
+            WANT_MAX = NCHUNKS;
+        }
         STAND[seat] = (bx, bz);
     }
 }
@@ -1287,18 +1299,93 @@ pub fn gather(bx: i32, bz: i32) {
     if crate::duo::ON {
         stand(0, bx, bz);
         stand(1, bx, bz);
+        duo_choose();
     }
 }
 
-/// The `k`th of the eight chunks the players need (the two fours may overlap).
-fn duo_wants(k: usize) -> (i32, i32) {
-    let c = unsafe { CORNER[k >> 2] };
-    (c.0 + (k & 1) as i32, c.1 + (k >> 1 & 1) as i32)
-}
+/// The chunks wanted, the first `WANT_N` of them; and which way each seat looks (Q12
+/// sine and cosine of the yaw).
+static mut WANT: [(i32, i32); NCHUNKS] = [(0, 0); NCHUNKS];
+static mut WANT_N: usize = 0;
+/// The first of them that are no extras, and how many may be wanted at present:
+/// fewer after `duo_shed` until a player gets somewhere else.
+static mut WANT_BASE: usize = 0;
+static mut WANT_MAX: usize = NCHUNKS;
+static mut LOOKS: [(i32, i32); 2] = [(0, 4096); 2];
 
 fn duo_wanted(cx: i32, cz: i32) -> bool {
-    let near = |c: (i32, i32)| (cx - c.0) as u32 <= 1 && (cz - c.1) as u32 <= 1;
-    unsafe { near(CORNER[0]) || near(CORNER[1]) }
+    let mut k = 0;
+    while k < unsafe { WANT_N } {
+        if unsafe { WANT[k] } == (cx, cz) {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// Work out `WANT` from where the players stand and look.
+#[inline(never)]
+fn duo_choose() {
+    unsafe {
+        let old = WANT;
+        let old_n = WANT_N;
+        WANT_N = 0;
+        let mut k = 0;
+        while k < 8 {
+            let c = CORNER[k >> 2];
+            let at = (c.0 + (k & 1) as i32, c.1 + (k >> 1 & 1) as i32);
+            if !duo_wanted(at.0, at.1) {
+                WANT[WANT_N] = at;
+                WANT_N += 1;
+            }
+            k += 1;
+        }
+        WANT_BASE = WANT_N;
+        let mut seat = 0;
+        let mut none = 0;
+        while WANT_N < WANT_MAX && none < 2 {
+            let (bx, bz) = STAND[seat];
+            let (sy, cy) = LOOKS[seat];
+            let (pcx, pcz) = (floor_div(bx, CW), floor_div(bz, CW));
+            let (mut best, mut best_v) = ((0, 0), i32::MIN);
+            let mut i = 0;
+            while i < 9 {
+                let at = (pcx + i % 3 - 1, pcz + i / 3 - 1);
+                i += 1;
+                if duo_wanted(at.0, at.1) {
+                    continue;
+                }
+                let (mx, mz) = (at.0 * CW + CW / 2 - bx, at.1 * CW + CW / 2 - bz);
+                let gap = (mx.abs().max(mz.abs()) - CW / 2).max(0);
+                if gap >= crate::DRAW_BLOCKS {
+                    continue;
+                }
+                // How far ahead of him it is, less how far off; and one already
+                // here is kept over one a little better.
+                let mut v = ((mx * sy + mz * cy) >> 12) - gap;
+                let mut k = 0;
+                while k < old_n {
+                    if old[k] == at {
+                        v += 6;
+                    }
+                    k += 1;
+                }
+                if v > best_v {
+                    best_v = v;
+                    best = at;
+                }
+            }
+            if best_v == i32::MIN {
+                none += 1;
+            } else {
+                none = 0;
+                WANT[WANT_N] = best;
+                WANT_N += 1;
+            }
+            seat ^= 1;
+        }
+    }
 }
 
 fn resident(cx: i32, cz: i32) -> bool {
@@ -1332,7 +1419,8 @@ fn duo_find(cx: i32, cz: i32) -> usize {
 }
 
 /// The slot to make chunk (cx, cz) in: its own if it has one, else the unwanted
-/// chunk farthest from both players. There is always one: eight are wanted.
+/// chunk farthest from both players. There is always one: no more are wanted than
+/// there are slots, and this one is wanted and has none.
 #[inline(never)]
 fn duo_claim(cx: i32, cz: i32) -> usize {
     let (mut best, mut best_d) = (0, -1);
@@ -1365,6 +1453,51 @@ fn duo_claim(cx: i32, cz: i32) -> usize {
     best
 }
 
+/// The faces or the blocks of chunk `keep` have no room left: throw out a chunk, one
+/// nobody wants or else the last extra. Losing the far end of a view beats holes in
+/// the ground near by. False if there is none to spare.
+#[inline(never)]
+#[optimize(size)]
+fn duo_shed(keep: usize) -> bool {
+    unsafe {
+        let busy = |s: usize| s == keep || s == MESH_S || s == EDIT_MESH_S || s == GEN_S;
+        let mut v = usize::MAX;
+        let mut s = 0;
+        while s < NCHUNKS {
+            if CHUNKS[s].loaded && !busy(s) && !duo_wanted(CHUNKS[s].cx, CHUNKS[s].cz) {
+                v = s;
+            }
+            s += 1;
+        }
+        if v == usize::MAX {
+            if WANT_N <= WANT_BASE {
+                return false;
+            }
+            WANT_N -= 1;
+            WANT_MAX = WANT_N;
+            let (cx, cz) = WANT[WANT_N];
+            v = slot(cx, cz);
+            if !resident(cx, cz) || busy(v) {
+                return false;
+            }
+        }
+        if MESH_SCRATCH_OWNER == v {
+            MESH_SCRATCH_OWNER = usize::MAX;
+        }
+        if CHUNKS[v].face_slot != NO_SLOT {
+            POOL_OWNER[CHUNKS[v].face_slot as usize] = usize::MAX;
+            CHUNKS[v].face_slot = NO_SLOT;
+        }
+        CHUNKS[v].loaded = false;
+        CHUNKS[v].dirty = false;
+        CHUNKS[v].cx = i32::MIN + v as i32;
+        CHUNKS[v].cz = i32::MIN;
+        CHUNK_SRC_N[v] = 0;
+        rle::free(v);
+        true
+    }
+}
+
 /// No slot holds a chunk any more: give each a place no lookup asks for.
 fn duo_forget() {
     if crate::duo::ON {
@@ -1382,12 +1515,9 @@ fn duo_forget() {
 /// Every chunk the loaded ring should have, `f(cx, cz)` until it returns false.
 fn ring(mut f: impl FnMut(i32, i32) -> bool) {
     let mut k = 0;
-    while k < 8 {
-        let (cx, cz) = duo_wants(k);
-        // The other four may have named it already.
-        let c = unsafe { CORNER[0] };
-        let twice = k >= 4 && (cx - c.0) as u32 <= 1 && (cz - c.1) as u32 <= 1;
-        if !twice && !f(cx, cz) {
+    while k < unsafe { WANT_N } {
+        let (cx, cz) = unsafe { WANT[k] };
+        if !f(cx, cz) {
             return;
         }
         k += 1;
@@ -4460,6 +4590,9 @@ static mut CLAIM_ONLY: u32 = 0;
 /// cosine of the yaw), once a frame before the streaming.
 pub fn set_view(x: i32, z: i32, sy: i32, cy: i32) {
     unsafe { VIEW = (x, z, sy, cy) };
+    if crate::duo::ON {
+        unsafe { LOOKS[crate::duo::seat()] = (sy, cy) };
+    }
 }
 
 /// Could any of chunk (cx, cz) be on screen? The test the renderer applies to
@@ -6452,7 +6585,13 @@ fn mesh_dir(s: usize, dir: usize, mut n: usize) -> usize {
 /// to the renderer and to a streaming commit already part-way through its copy.
 #[inline(never)]
 fn arena_alloc(p: usize, n: usize) -> usize {
-    let got = arena_alloc_inner(p, n);
+    let mut got = arena_alloc_inner(p, n);
+    if crate::duo::ON {
+        while got < n && duo_shed(unsafe { POOL_OWNER[p] }) {
+            unsafe { POOL_CAP[p] = 0 };
+            got = arena_alloc_inner(p, n);
+        }
+    }
     #[cfg(feature = "ram-stress")]
     arena_check(p, got);
     got
@@ -7257,6 +7396,7 @@ pub fn recenter(wx: i32, wz: i32) {
     }
     if crate::duo::ON {
         stand(crate::duo::seat(), wx, wz);
+        duo_choose();
     }
     free_far_slots(); // give back slots of chunks now out of view
                       // Start the amortized gen of at most ONE missing chunk (gen_tick fills it over

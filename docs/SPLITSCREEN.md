@@ -24,13 +24,17 @@ before the next dimension, at 16,352 in the Overworld and 8,160 in the others.
 In an old world split into region files only one dimension fits in
 RAM, so nobody travels there in splitscreen.
 
-## Raising the draw distance
+## The draw distance
 
-8 blocks (`DRAW_BLOCKS`). Speed is not the limit: Castle Town runs at 22-30 fps in the emulator against a
-target of 15-20. Chunks are: RAM holds 9, two players far apart need the 2x2 nearest each, and a 2x2 always
-reaches 8 blocks and no more. Ways on: 12 or more chunk slots (each needs room in `rle::BLK`, about 6 KB,
-`ARENA_F`/`ARENA_S` and `LIGHT_MAPS`), with a third pair of chunks on the side a player looks at; or all
-nine chunks and a longer view while the two are close together.
+12 blocks (`DRAW_BLOCKS`). RAM holds 12 chunks (`NCHUNKS`). The 2x2 nearest each player is always wanted; the
+rest go to the players in turn, for the chunks each is looking at (`world::duo_choose`). A chunk nobody wants
+stays, mesh and all, until its slot is claimed, so turning back costs nothing at first.
+
+Faces and blocks are shared pools (`ARENA_PER_SLOT`, `BLK_BUDGET`), sized just over the most seen on wooded
+hills with the players apart: 14,464 faces, 56 KB of blocks. When one is full `duo_shed` throws out a chunk,
+the last extra if need be, and fewer are wanted until a player moves on: the view is shorter, the ground near
+by stays whole. Try it with budgets of 800 and 4,000. Castle Town runs at 18-27 fps in the emulator (22-30 at
+8 blocks), new terrain at 23-28.
 
 ## The UI in a half
 
@@ -51,4 +55,4 @@ sign keyboards at once are the other heavy case, so look at both after adding to
 - Not tested: sleeping with two players, and old region worlds.
 - Never run on a console.
 
-Free RAM (`psoxide-pgo ram MAP`): 67 KB here, 87 KB in the one-player game (2026-12-29).
+Free RAM (`psoxide-pgo ram MAP`): 30 KB here, 87 KB in the one-player game (2026-12-29).

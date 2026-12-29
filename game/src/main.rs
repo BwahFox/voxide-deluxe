@@ -279,7 +279,7 @@ fn sync_screen_mode() {
 // cut, the fog ramp and the meshed ring (world::RENDER_R) together.
 const DRAW_BLOCKS: i32 = match option_env!("VOXIDE_DRAW_BLOCKS") {
     Some(s) => parse_const_i32(s),
-    None if duo::ON => 8,
+    None if duo::ON => 12,
     None => 16,
 };
 const _: () = assert!(
