@@ -1152,11 +1152,12 @@ fn serialize_into_with(
 ) -> usize {
     buf[..4].copy_from_slice(&MAGIC);
     put_u16(buf, 4, VERSION);
-    buf[6] = crate::world::dimension();
+    let (dim, _) = crate::world::true_x(crate::world_to_block_x(p.x));
+    buf[6] = dim;
     // Bit 1 marked a world the cheats had touched (0.2.1 to 0.3.0); Java keeps
     // no such mark, so it is written 0 and ignored.
     buf[7] = crate::mob::dragon_slain() as u8;
-    put_i32(buf, 8, p.x);
+    put_i32(buf, 8, p.x - crate::world::off(dim) * crate::BLOCK);
     put_i32(buf, 12, p.y);
     put_i32(buf, 16, p.z);
     put_u16(buf, 20, p.yaw);
@@ -1214,7 +1215,7 @@ fn serialize_into_with(
         buf[o] = r.dim;
         buf[o + 1] = r.sit as u8;
         put_i16(buf, o + 2, r.hp);
-        put_i32(buf, o + 4, r.x);
+        put_i32(buf, o + 4, r.x - crate::world::off(r.dim) * crate::BLOCK);
         put_i32(buf, o + 8, r.y);
         put_i32(buf, o + 12, r.z);
         w += 1;
@@ -1248,7 +1249,7 @@ fn serialize_into_with(
     while i < MAX_CHESTS {
         unsafe {
             if CHEST_USED[i] {
-                put_i16(buf, off, CHEST_X[i] as i16);
+                put_i16(buf, off, (CHEST_X[i] - crate::world::off(CHEST_D[i])) as i16);
                 put_i16(buf, off + 2, CHEST_Y[i] as i16);
                 put_i16(buf, off + 4, CHEST_Z[i] as i16);
                 buf[off + 6] = CHEST_D[i];
@@ -1266,7 +1267,7 @@ fn serialize_into_with(
     while i < MAX_FURNACES {
         unsafe {
             if FURN_USED[i] {
-                put_i16(buf, off, FURN_X[i] as i16);
+                put_i16(buf, off, (FURN_X[i] - crate::world::off(FURN_D[i])) as i16);
                 put_i16(buf, off + 2, FURN_Y[i] as i16);
                 put_i16(buf, off + 4, FURN_Z[i] as i16);
                 buf[off + 6] = FURN_D[i];
@@ -2174,7 +2175,7 @@ pub(crate) fn load_payload(p: &mut Player, buf: &[u8]) -> Option<(u8, WorldMeta)
                 used: true,
                 dim: buf[o].min(crate::world::DIM_VOID),
                 hp: get_i16(buf, o + 2).max(1),
-                x: get_i32(buf, o + 4),
+                x: get_i32(buf, o + 4) + crate::world::off(buf[o].min(crate::world::DIM_VOID)) * crate::BLOCK,
                 y: get_i32(buf, o + 8),
                 z: get_i32(buf, o + 12),
                 sit: buf[o + 1] & 1 != 0,
@@ -2401,6 +2402,7 @@ fn read_contents(buf: &[u8], l: Layout) -> bool {
             CHEST_Y[i] = get_i16(buf, off + 2) as i32;
             CHEST_Z[i] = get_i16(buf, off + 4) as i32;
             CHEST_D[i] = buf[off + 6];
+            CHEST_X[i] += crate::world::off(CHEST_D[i]);
             let slots = inventory::read_chest_slots(&buf[off + l.pos..])
                 .unwrap_or([ItemStack::EMPTY; CHEST_SLOTS]);
             CHEST_INV[i] = slots;
@@ -2417,6 +2419,7 @@ fn read_contents(buf: &[u8], l: Layout) -> bool {
             FURN_Y[i] = get_i16(buf, off + 2) as i32;
             FURN_Z[i] = get_i16(buf, off + 4) as i32;
             FURN_D[i] = buf[off + 6];
+            FURN_X[i] += crate::world::off(FURN_D[i]);
             let o = off + l.pos;
             FURN_IN[i] = kind(buf[o]);
             FURN_OUT[i] = kind(buf[o + 1]);
@@ -2471,7 +2474,7 @@ fn note_torches() {
     unsafe {
         EDITS.for_kinds(crate::TAG_TORCH, &mut |d, x, y, z, b| {
             if crate::kind_of(b) == crate::TORCH {
-                crate::torch_note(x, y, z, d);
+                crate::torch_note(x + crate::world::off(d), y, z, d);
             }
         });
     }
@@ -2494,6 +2497,9 @@ fn clear_containers() {
 #[inline(never)]
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 pub fn apply_edits() {
+    if crate::duo::ON {
+        return; // every chunk is made with its edits on
+    }
     let dim = crate::world::dimension();
     let (bx, bz) = crate::world::centre();
     // Only the loaded ring has blocks to set; circuits further off are noted.

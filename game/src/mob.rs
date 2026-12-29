@@ -613,7 +613,7 @@ fn try_spawn(px: i32, pz: i32, sky: i32) {
     if count_kind(monster) >= if monster { MONSTER_CAP } else { ANIMAL_CAP } {
         return;
     }
-    let dim = world::dimension();
+    let dim = world::dim_of(bx);
     let mut sy = top;
     let kind = if dim == world::DIM_VOID {
         if !monster || crate::block_light(bx, sy, bz) > 0 {
@@ -1074,6 +1074,10 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
     }
     if unsafe { BURN_TICK } % secs(1) as u16 == 0 {
         unpark_near(px, pz);
+        if crate::duo::ON {
+            let p = crate::duo::position(crate::duo::seat() ^ 1);
+            unpark_near(p.0, p.2);
+        }
         pack_pick_skeleton(px, pz);
     }
     let mut i = 0;
@@ -1420,7 +1424,7 @@ pub fn is_tamed(i: usize) -> bool {
 /// Put a tamed wolf on the parked list. False when the list is full (the
 /// wolf is then lost: Java keeps any number, the PS1 build keeps four).
 fn park(m: &Mob) -> bool {
-    let dim = world::dimension();
+    let dim = world::dim_of(world_to_block_x(m.x));
     unsafe {
         let mut k = 0;
         while k < TAMED_CAP {
@@ -1445,6 +1449,9 @@ fn park(m: &Mob) -> bool {
 /// Leaving this dimension: tamed wolves go on the parked list, everything
 /// else in the pool belonged to this dimension and is dropped.
 pub fn leave_dimension() {
+    if crate::duo::ON {
+        return; // someone may still be there; what nobody is near goes by itself
+    }
     let mut i = 0;
     while i < CAP {
         if is_tamed(i) {
@@ -1459,12 +1466,11 @@ pub fn leave_dimension() {
 /// Bring parked wolves of this dimension back once their spot is inside the
 /// loaded ring again.
 fn unpark_near(px: i32, pz: i32) {
-    let dim = world::dimension();
     let mut k = 0;
     while k < TAMED_CAP {
         let p = unsafe { PARKED[k] };
         if p.used
-            && p.dim == dim
+            && world::in_ram(p.dim)
             && (p.x - px).abs() < DESPAWN_R - 4 * BLOCK
             && (p.z - pz).abs() < DESPAWN_R - 4 * BLOCK
         {
@@ -1502,11 +1508,11 @@ pub fn tamed_list(out: &mut [Parked; TAMED_CAP]) -> usize {
         }
         k += 1;
     }
-    let dim = world::dimension();
     let mut i = 0;
     while i < CAP {
         if is_tamed(i) && n < TAMED_CAP {
             let m = unsafe { MOBS[i] };
+            let dim = world::dim_of(world_to_block_x(m.x));
             out[n] = Parked {
                 used: true,
                 dim,

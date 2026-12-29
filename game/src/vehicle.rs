@@ -160,7 +160,7 @@ fn cell_of(i: usize) -> (i32, i32, i32) {
 pub fn at_cell(dim: u8, bx: i32, by: i32, bz: i32) -> Option<usize> {
     let mut i = 0;
     while i < MAX_VEH {
-        if unsafe { USED[i] && DIM[i] == dim } {
+        if unsafe { USED[i] && (crate::duo::ON || DIM[i] == dim) } {
             let (vx, vy, vz) = cell_of(i);
             if vx == bx && vy == by && vz == bz {
                 return Some(i);
@@ -318,7 +318,7 @@ pub fn tick(player: &mut Player, forward: i32, strafe: i32) {
         // reads as air, and a boat would sink through it.
         if unsafe {
             USED[i]
-                && DIM[i] == dim
+                && (crate::duo::ON || DIM[i] == dim)
                 && world::column_loaded(world_to_block_x(X[i]), world_to_block_z(Z[i]))
         } {
             let kind = unsafe { KIND[i] };
@@ -819,7 +819,7 @@ pub fn save(out: &mut [u8]) -> usize {
                 let yaw = YAW[i].to_le_bytes();
                 out[at + 2] = yaw[0];
                 out[at + 3] = yaw[1];
-                let xb = X[i].to_le_bytes();
+                let xb = (X[i] - world::off(DIM[i]) * BLOCK).to_le_bytes();
                 let yb = Y[i].to_le_bytes();
                 let zb = Z[i].to_le_bytes();
                 out[at + 4..at + 8].copy_from_slice(&xb);
@@ -863,7 +863,7 @@ pub fn load(src: &[u8]) {
                     DIM[i] = dim;
                     KIND[i] = kind;
                     YAW[i] = yaw & 0x0FFF;
-                    X[i] = x;
+                    X[i] = x + world::off(dim) * BLOCK;
                     Y[i] = y;
                     Z[i] = z;
                     VX[i] = 0;

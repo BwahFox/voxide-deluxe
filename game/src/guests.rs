@@ -113,12 +113,13 @@ mod seats {
     #[inline(never)]
     fn pack(i: usize, p: &Player) {
         let r = rec(i);
-        put(r, 8, p.x);
+        let (dim, _) = world::true_x(world_to_block_x(p.x));
+        put(r, 8, p.x - world::off(dim) * BLOCK);
         put(r, 12, p.y);
         put(r, 16, p.z);
         r[20..22].copy_from_slice(&p.yaw.to_le_bytes());
         r[22..24].copy_from_slice(&p.pitch.to_le_bytes());
-        r[24] = world::dimension();
+        r[24] = dim;
         r[26] = p.health.clamp(0, 255) as u8;
         r[27] = p.food.clamp(0, 255) as u8;
         r[28] = p.efficiency;
@@ -136,13 +137,15 @@ mod seats {
     }
 
     /// Give the pass record `i`'s player. `near` is where someone stands who
-    /// is in the world now: a player left in another dimension, or dead,
-    /// starts beside them.
+    /// is in the world now: a dead player starts beside them, and so does one
+    /// left in another dimension of an old world, whose dimensions are files of
+    /// their own.
     #[inline(never)]
     fn unpack(i: usize, p: &mut Player, near: (i32, i32, i32)) {
         let r = rec(i);
-        let here = r[24] == world::dimension() && r[26] != 0;
-        (p.x, p.y, p.z) = if here { (get(r, 8), get(r, 12), get(r, 16)) } else { near };
+        let there = r[24] == world::dim_of(world_to_block_x(near.0));
+        let here = r[26] != 0 && r[24] <= world::DIM_VOID && (there || save::world_regions() < 2);
+        (p.x, p.y, p.z) = if here { (get(r, 8) + world::off(r[24]) * BLOCK, get(r, 12), get(r, 16)) } else { near };
         p.fall_peak = p.y;
         p.yaw = u16::from_le_bytes([r[20], r[21]]) & 0x0FFF;
         p.pitch = i16::from_le_bytes([r[22], r[23]]);

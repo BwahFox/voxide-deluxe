@@ -1778,9 +1778,10 @@ fn advance_streaming(budgeted: bool) {
         u32::MAX
     } as usize;
     unsafe {
-        EDITS.tick(world::dimension(), bx, bz, spare);
+        let (dim, bx) = world::true_x(bx);
+        EDITS.tick(dim, bx, bz, spare);
         // Meshing looks for torches in the loaded chunks, and cannot unpack.
-        EDITS.hold(world::dimension(), bx, bz, 32);
+        EDITS.hold(dim, bx, bz, 32);
     }
     let (near, far) = world::stream_backlog();
     // Slices a frame may take whatever the clock says: a hole the player could
@@ -2335,8 +2336,9 @@ pub fn edit_log_clear() {
 /// Would an edit of the cell at (x, y, z) be lost for want of room? A cell
 /// already edited always fits.
 pub fn edit_blocked(x: i32, y: i32, z: i32) -> bool {
+    let (dim, tx) = world::true_x(x);
     !regions::inside(x, z)
-        || unsafe { !EDITS.has_room_for(world::dimension(), x, y, z) }
+        || unsafe { !EDITS.has_room_for(dim, tx, y, z) }
 }
 
 /// `edit_blocked` turned around, with the toast: may the player edit this cell?
@@ -2393,7 +2395,8 @@ fn record_edit(wx: i32, wy: i32, wz: i32, b: u8) -> bool {
     // Side effects read the block the record held before this write, so they
     // run first (a blast calls the same function before its crater is logged).
     edit_side_effects(wx, wy, wz, b);
-    unsafe { EDITS.record(world::dimension(), wx, wy, wz, b) }
+    let (dim, tx) = world::true_x(wx);
+    unsafe { EDITS.record(dim, tx, wy, wz, b) }
 }
 
 /// What a block edit needs besides the record itself: sign and torch slots
@@ -2401,8 +2404,8 @@ fn record_edit(wx: i32, wy: i32, wz: i32, b: u8) -> bool {
 /// cell as it breaks one and logs the whole crater at the end
 /// (`edit_log_runs`), so the cells do not shift the store one at a time.
 pub(crate) fn edit_side_effects(wx: i32, wy: i32, wz: i32, b: u8) {
-    let d = world::dimension();
-    let old = unsafe { EDITS.get(d, wx, wy, wz) };
+    let (d, tx) = world::true_x(wx);
+    let old = unsafe { EDITS.get(d, tx, wy, wz) };
     if let Some(ob) = old {
         if bstate::is_sign(ob) && (!bstate::is_sign(b) || bstate::sign_slot(ob) != bstate::sign_slot(b)) {
             sign::free_slot(bstate::sign_slot(ob));
@@ -2438,9 +2441,9 @@ pub(crate) fn edit_merge_pending(max_merges: usize) -> usize {
 /// notes and without guessing a join with its neighbours (the crater's boxes
 /// are joined later, see `edit_merge_pending`).
 pub(crate) fn edit_log_cell_plain(wx: i32, wy: i32, wz: i32, b: u8) {
-    let dim = unsafe { crate::world::dimension() };
+    let (dim, tx) = world::true_x(wx);
     unsafe {
-        EDITS.record_plain(dim, wx, wy, wz, b);
+        EDITS.record_plain(dim, tx, wy, wz, b);
     }
 }
 
@@ -2448,7 +2451,8 @@ pub(crate) fn edit_log_cell_plain(wx: i32, wy: i32, wz: i32, b: u8) {
 /// notes (the blast's break pass ran those already).
 pub(crate) fn edit_log_cell(wx: i32, wy: i32, wz: i32, b: u8) {
     unsafe {
-        EDITS.record(world::dimension(), wx, wy, wz, b);
+        let (dim, tx) = world::true_x(wx);
+        EDITS.record(dim, tx, wy, wz, b);
     }
     mark_world_dirty();
 }
@@ -2958,7 +2962,7 @@ pub(crate) fn mark_world_dirty() {
 #[optimize(size)]
 pub(crate) fn note_death(x: i32, y: i32, z: i32, dim: u8) {
     unsafe {
-        LAST_DEATH = [x, y, z];
+        LAST_DEATH = [x - world::off(dim), y, z];
         LAST_DEATH_DIM = dim;
         HAS_DEATH = true;
         DEATH_TOAST_T = 0;
@@ -3193,7 +3197,7 @@ fn draw_tutorial(font: &FontAtlas) {
     let x = if duo::tall() { (SCREEN_W as i16 - w) / 2 } else { SCREEN_W as i16 - 6 - w };
     let more = if rest.is_empty() { 0 } else { 10 };
     // Below the dragon's boss bar (text at 4, bar to 21) when there is one.
-    let y = if mob::dragon_status().is_some() {
+    let y = if boss_up() {
         26i16
     } else {
         6i16
@@ -3606,6 +3610,8 @@ pub fn main() {
             guests::enter(1, &names[1], &mut player);
             profiles::apply(1);
             duo_gather(&first, &player, &mut fb, &font);
+            let away = if world::dim_of(world_to_block_x(first.x)) == world::DIM_VOID { &first } else { &player };
+            settle_dragon(world::dim_of(world_to_block_x(away.x)), away);
             duo::begin();
             Seat {
                 player: first,
@@ -3626,20 +3632,10 @@ pub fn main() {
             }
         };
         #[cfg(feature = "duo")]
-        let (mut frame_sim_n, mut dim_was, mut get_off) = (1u32, world::dimension(), false);
+        let mut frame_sim_n = 1u32;
         loop {
             #[cfg(feature = "duo")]
             {
-                // A journey takes both players along.
-                if world::dimension() != dim_was {
-                    dim_was = world::dimension();
-                    let p = &mut other.player;
-                    (p.x, p.y, p.z, p.vy, p.fall_peak) = (player.x, player.y, player.z, 0, player.y);
-                    other.portal_dwell = PORTAL_IMMUNE;
-                    // His seat's turn to get off what he rode there.
-                    get_off = true;
-                    world::gather(world_to_block_x(p.x), world_to_block_z(p.z));
-                }
                 duo::note_position(duo::seat(), (player.x, player.y, player.z), menu != MENU_DEAD);
                 guests::note(&player);
                 let full = |m: u8| matches!(m, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS);
@@ -3664,10 +3660,8 @@ pub fn main() {
                     core::mem::swap(&mut mine_x, &mut other.mine_at.0);
                     core::mem::swap(&mut mine_y, &mut other.mine_at.1);
                     core::mem::swap(&mut mine_z, &mut other.mine_at.2);
-                    if core::mem::take(&mut get_off) {
-                        vehicle::leave();
-                    }
                 }
+                world::sit(world_to_block_x(player.x));
                 duo::half_view();
             }
             #[cfg(not(target_arch = "mips"))]
@@ -4063,10 +4057,10 @@ pub fn main() {
                         // overworld, as Java's does, not at the overworld spawn's
                         // coordinates inside the other dimension.
                         let away = world::dimension() != world::DIM_OVERWORLD;
-                        // Two players share the one dimension in RAM: who dies
-                        // away from home wakes beside a partner still standing,
-                        // rather than taking him along.
-                        let beside = duo::ON && away && duo::alive(duo::seat() ^ 1);
+                        // An old world has one dimension in RAM, for both: who
+                        // dies away from home wakes beside a partner still
+                        // standing, rather than taking him along.
+                        let beside = one_dimension() && away && duo::alive(duo::seat() ^ 1);
                         let away = away && !beside;
                         // Without the overworld's file there is nowhere to wake
                         // up: the death screen waits for the card.
@@ -4088,7 +4082,7 @@ pub fn main() {
                             mob::leave_dimension();
                             enter_dimension(world::DIM_OVERWORLD, rbx, rbz, &mut fb, &font);
                             save::apply_edits();
-                            mob::settle_dragon(false, 0, 0);
+                            settle_dragon(world::DIM_OVERWORLD, &player);
                         }
                         // A death ends the ride; the boat or cart stays behind.
                         vehicle::leave();
@@ -4291,7 +4285,7 @@ pub fn main() {
                         }
                         cheat::Act::Death => {
                             if let Some((dim, dx, dy, dz)) = last_death() {
-                                if regions::leave_for(
+                                if may_travel(dim) && regions::leave_for(
                                     &player,
                                     dim,
                                     false,
@@ -4299,8 +4293,11 @@ pub fn main() {
                                     &mut fb,
                                     &font,
                                 ) {
+                                    let dx = dx + world::off(dim);
                                     mob::leave_dimension();
-                                    clear_world_entities();
+                                    if !duo::ON {
+                                        clear_world_entities();
+                                    }
                                     enter_dimension(dim, dx, dz, &mut fb, &font);
                                     save::apply_edits();
                                     player.x = block_to_world_x(dx) + BLOCK / 2;
@@ -4310,7 +4307,7 @@ pub fn main() {
                                     player.vy = 0;
                                     player.fall_peak = player.y;
                                     world::recenter(dx, dz);
-                                    mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
+                                    settle_dragon(dim, &player);
                                     portal_dwell = PORTAL_IMMUNE;
                                     menu = 0;
                                 }
@@ -4447,6 +4444,7 @@ pub fn main() {
                     update_survival(&mut player);
                     mob::set_lure(player.selected); // animals follow their held food
                     if duo::ON {
+                        keep_in_dimension(&mut player);
                         duo::note_position(duo::seat(), (player.x, player.y, player.z), true);
                     }
                     if duo::first_pass() {
@@ -5679,10 +5677,11 @@ pub fn main() {
 #[inline(never)]
 #[optimize(size)] // a menu transition: its bytes are worth more than its cycles
 fn quit_to_title(fb: &mut screen::Screen, font: &FontAtlas, entropy: u32) {
-    if world::dimension() != world::DIM_OVERWORLD {
+    if !duo::ON && world::dimension() != world::DIM_OVERWORLD {
         mob::leave_dimension();
         enter_dimension(world::DIM_OVERWORLD, 0, 0, fb, font);
     }
+    world::sit(0);
     reset_session();
     world::prepare_new_world(entropy as i32 | 1);
     let (bx, bz) = if SPAWN_GREEN {
@@ -6397,6 +6396,12 @@ fn duo_gather(a: &Player, b: &Player, fb: &mut screen::Screen, font: &FontAtlas)
     world::stand(0, at(a).0, at(a).1);
     world::stand(1, at(b).0, at(b).1);
     world::recenter(at(a).0, at(a).1);
+    duo_fill(fb, font);
+}
+
+/// Make every chunk the two players need, behind the loading bar.
+#[cfg(feature = "duo")]
+fn duo_fill(fb: &mut screen::Screen, font: &FontAtlas) {
     let (mut most, mut tries) = (1, 0);
     loop {
         advance_streaming(false);
@@ -7798,7 +7803,7 @@ fn reset_chunk_select(
             let cx = pcx + dx;
             let cz = pcz + dz;
             if world::column_loaded(cx * 16, cz * 16) && n < LIST_MAX {
-                let count = unsafe { EDITS.count_chunk(dim, cx, cz) };
+                let count = unsafe { EDITS.count_chunk(dim, world::true_cx(cx).1, cz) };
                 if count > 0 {
                     if cx == pcx && cz == pcz {
                         cur_idx = n;
@@ -7828,7 +7833,7 @@ fn reset_chunk_select(
         music::tick();
         let pad = poll_pad().buttons;
         let (sel_cx, sel_cz, _) = unsafe { *list.get_unchecked(sel) };
-        let sel_protected = unsafe { EDITS.is_protected(dim, sel_cx, sel_cz) };
+        let sel_protected = unsafe { EDITS.is_protected(dim, world::true_cx(sel_cx).1, sel_cz) };
         if confirm {
             if pad.pressed_since(prev, button::CIRCLE) {
                 confirm = false;
@@ -7849,7 +7854,7 @@ fn reset_chunk_select(
             sel = (sel + 1) % n;
             sfx::blip();
         } else if pad.pressed_since(prev, button::TRIANGLE) {
-            unsafe { EDITS.set_protected(dim, sel_cx, sel_cz, !sel_protected) };
+            unsafe { EDITS.set_protected(dim, world::true_cx(sel_cx).1, sel_cz, !sel_protected) };
             mask &= !(1u32 << sel);
             sfx::blip();
         } else if pad.pressed_since(prev, button::SQUARE) {
@@ -7891,7 +7896,7 @@ fn reset_chunk_select(
             let mut ln = 0usize;
             if single {
                 push_bytes(&mut row_buf, &mut ln, b"RESET CHUNK ");
-                push_i32(&mut row_buf, &mut ln, scx);
+                push_i32(&mut row_buf, &mut ln, world::true_cx(scx).1);
                 push_bytes(&mut row_buf, &mut ln, b",");
                 push_i32(&mut row_buf, &mut ln, scz);
                 push_bytes(&mut row_buf, &mut ln, b"?");
@@ -7948,7 +7953,7 @@ fn reset_chunk_select(
                 let y = MENU_ROWS_Y + i as i16 * MENU_ROW_H as i16 + 12;
                 let (cx, cz, count) = unsafe { *list.get_unchecked(idx) };
                 let mut ln = 0usize;
-                let prefix: &[u8] = if unsafe { EDITS.is_protected(dim, cx, cz) } {
+                let prefix: &[u8] = if unsafe { EDITS.is_protected(dim, world::true_cx(cx).1, cz) } {
                     b"[P] "
                 } else if mask & (1u32 << idx) != 0 {
                     b"[X] "
@@ -7957,7 +7962,7 @@ fn reset_chunk_select(
                 };
                 push_bytes(&mut row_buf, &mut ln, prefix);
                 push_bytes(&mut row_buf, &mut ln, b"CHUNK ");
-                push_i32(&mut row_buf, &mut ln, cx);
+                push_i32(&mut row_buf, &mut ln, world::true_cx(cx).1);
                 push_bytes(&mut row_buf, &mut ln, b",");
                 push_i32(&mut row_buf, &mut ln, cz);
                 if cx == pcx && cz == pcz {
@@ -8052,15 +8057,15 @@ fn reset_chunks_now(
     while i < n {
         if mask & (1u32 << i) != 0 {
             let (cx, cz, _) = unsafe { *list.get_unchecked(i) };
-            if !unsafe { EDITS.is_protected(dim, cx, cz) } {
+            if !unsafe { EDITS.is_protected(dim, world::true_cx(cx).1, cz) } {
                 unsafe {
-                    EDITS.for_chunk(dim, cx, cz, |_, _, _, b| {
+                    EDITS.for_chunk(dim, world::true_cx(cx).1, cz, |_, _, _, b| {
                         if bstate::is_sign(b) {
                             sign::free_slot(bstate::sign_slot(b));
                         }
                     });
                 }
-                if unsafe { EDITS.clear_chunk(dim, cx, cz) } > 0 {
+                if unsafe { EDITS.clear_chunk(dim, world::true_cx(cx).1, cz) } > 0 {
                     remove_chunk_containers(dim, cx, cz);
                     chunks += 1;
                 }
@@ -8091,9 +8096,16 @@ fn reset_chunks_now(
     unsafe {
         EDITS.for_kinds(TAG_TORCH, &mut |d, x, y, z, b| {
             if kind_of(b) == TORCH {
-                torch_note(x, y, z, d);
+                torch_note(x + world::off(d), y, z, d);
             }
         });
+    }
+    #[cfg(feature = "duo")]
+    {
+        let p = duo::position(duo::seat() ^ 1);
+        world::stand(duo::seat() ^ 1, world_to_block_x(p.0), world_to_block_z(p.2));
+        world::recenter(bx, bz);
+        duo_fill(fb, font);
     }
     world::recenter(bx, bz);
     unstuck_player(player);
@@ -8152,6 +8164,7 @@ fn restore_world_state(
     player.eff_strength = 0;
     player.eff_regen = 0;
     player.eff_fire = 0;
+    player.x += world::off(dim) * BLOCK;
     let (bx, bz) = (world_to_block_x(player.x), world_to_block_z(player.z));
     mob::reset();
     clear_world_entities();
@@ -8176,7 +8189,8 @@ fn restore_world_state(
     regrow_from_edits();
     world::recenter(bx, bz);
     if dim == world::DIM_VOID {
-        build_return_portal(0, world::surface_y(0, 0), 0);
+        let x = world::off(dim);
+        build_return_portal(x, world::surface_y(x, 0), 0);
     } else if dim == world::DIM_INFERNO {
         let by = world_to_block_y(player.y);
         if !portal_near(bx, by, bz) {
@@ -8242,7 +8256,9 @@ fn load_game(
 fn enter_dimension(dim: u8, bx: i32, bz: i32, fb: &mut screen::Screen, font: &FontAtlas) {
     settle_gpu();
     let view = duo::whole();
-    music::jukebox_stop();
+    if !duo::ON {
+        music::jukebox_stop();
+    }
     vehicle::leave(); // it stays behind in its own dimension
     loading::set_kind(match dim {
         world::DIM_INFERNO => loading::Kind::Inferno,
@@ -8253,6 +8269,9 @@ fn enter_dimension(dim: u8, bx: i32, bz: i32, fb: &mut screen::Screen, font: &Fo
     world::set_dimension(dim, bx, bz, |done, total| {
         draw_loading(fb, font, done, total)
     });
+    #[cfg(feature = "duo")]
+    duo_fill(fb, font);
+    #[cfg(not(feature = "duo"))]
     finish_loading(fb, font);
     duo::put_back(view);
 }
@@ -8519,7 +8538,7 @@ fn portal_travel(player: &mut Player, day: u32, fb: &mut screen::Screen, font: &
     // Auto-protect the chunk the portal you are leaving from lives in; a
     // chunk holding a portal is easy to reset by accident and strands the
     // player. Triangle in RESET CHUNK still clears it.
-    let _ = unsafe { EDITS.set_protected(here, bx >> 4, bz >> 4, true) };
+    let _ = unsafe { EDITS.set_protected(here, world::true_x(bx).1 >> 4, bz >> 4, true) };
     let to = if here != world::DIM_OVERWORLD {
         world::DIM_OVERWORLD
     } else if sheet == VOID_PORTAL {
@@ -8530,13 +8549,60 @@ fn portal_travel(player: &mut Player, day: u32, fb: &mut screen::Screen, font: &
     travel_to(player, to, day, fb, font);
 }
 
+/// The dragon is in the air while someone is in the Void to fight it: `player`
+/// has just arrived in `dim`.
+#[optimize(size)]
+fn settle_dragon(dim: u8, player: &Player) {
+    let other = duo::position(duo::seat() ^ 1);
+    let kept = duo::ON && world::dim_of(world_to_block_x(other.0)) == world::DIM_VOID;
+    if dim == world::DIM_VOID || !kept {
+        mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
+    }
+}
+
+/// Splitscreen in an old split world, whose dimensions are card files of
+/// their own: only one of them fits in RAM.
+fn one_dimension() -> bool {
+    duo::ON && save::world_regions() >= 2
+}
+
+/// May this player go to `to` by himself? Says why not.
+#[optimize(size)]
+fn may_travel(to: u8) -> bool {
+    if one_dimension() && to != world::dimension() {
+        unsafe {
+            EQUIP_MSG = "OLD WORLD: TRAVEL IN ONE PLAYER";
+            EQUIP_T = 100;
+        }
+        sfx::blip();
+        return false;
+    }
+    true
+}
+
+/// Hold the player in the part of space his dimension has in splitscreen.
+#[inline(never)]
+fn keep_in_dimension(p: &mut Player) {
+    let (bx, bz) = (world_to_block_x(p.x), world_to_block_z(p.z));
+    let (x, z) = world::keep_in(world::dimension(), bx, bz);
+    if x != bx {
+        p.x = block_to_world_x(x) + BLOCK / 2;
+    }
+    if z != bz {
+        p.z = block_to_world_z(z) + BLOCK / 2;
+    }
+}
+
 /// Cross to dimension `to` from wherever the player stands, as a portal
 /// does: the ring regenerated behind a loading screen, the player on the
 /// ground at the scaled position, a return portal built there.
 #[inline(never)]
 #[optimize(size)] // a load, not a gameplay frame: its bytes are worth more than its cycles
 fn travel_to(player: &mut Player, to: u8, day: u32, fb: &mut screen::Screen, font: &FontAtlas) {
-    let bx = world_to_block_x(player.x);
+    if !may_travel(to) {
+        return;
+    }
+    let (_, bx) = world::true_x(world_to_block_x(player.x));
     let bz = world_to_block_z(player.z);
     let here = world::dimension();
     // Java's 8:1 scaling: the Inferno is eight times smaller, so a long
@@ -8556,13 +8622,16 @@ fn travel_to(player: &mut Player, to: u8, day: u32, fb: &mut screen::Screen, fon
     } else {
         (nx, nz)
     };
+    let (nx, nz) = if duo::ON { world::keep_in(to, nx + world::off(to), nz) } else { (nx, nz) };
     if !regions::leave_for(player, to, false, day, fb, font) {
         return;
     }
     // The mobs belong to the dimension being left; tamed wolves are parked
     // there and come back when you do.
     mob::leave_dimension();
-    clear_world_entities();
+    if !duo::ON {
+        clear_world_entities();
+    }
     enter_dimension(to, nx, nz, fb, font);
     // The regenerated ring starts from terrain; put the edit log back over it
     // so whatever the player built at the destination (the linked portal you
@@ -8579,7 +8648,7 @@ fn travel_to(player: &mut Player, to: u8, day: u32, fb: &mut screen::Screen, fon
     player.vy = 0;
     player.fall_peak = player.y;
     unsafe { SNEAK_LATCH = false };
-    mob::settle_dragon(to == world::DIM_VOID, player.x, player.z);
+    settle_dragon(to, player);
     sfx::splash();
     regions::arrived(player, day, fb, font);
 }
@@ -8636,7 +8705,7 @@ fn build_return_portal(bx: i32, by: i32, bz: i32) {
     // Protect the chunk the arrival portal starts in by default. The player
     // can still clear the flag from RESET CHUNK with Triangle.
     let _ = unsafe {
-        EDITS.set_protected(world::dimension(), bx >> 4, bz >> 4, true)
+        EDITS.set_protected(world::dim_of(bx), world::true_x(bx).1 >> 4, bz >> 4, true)
     };
 }
 
@@ -17881,6 +17950,9 @@ fn render_dragon(cam: &Camera, m: mob::MobView, hw: i32, h: i32, count: &mut usi
 #[inline(never)]
 #[optimize(size)]
 fn draw_boss_bar(font: &FontAtlas) {
+    if !boss_up() {
+        return;
+    }
     let (hp, max) = match mob::dragon_status() {
         Some(v) => v,
         None => return,
@@ -17895,6 +17967,11 @@ fn draw_boss_bar(font: &FontAtlas) {
     }
 }
 
+/// Is there a dragon to show this player a bar for?
+fn boss_up() -> bool {
+    (!duo::ON || world::dimension() == world::DIM_VOID) && mob::dragon_status().is_some()
+}
+
 /// The current chunk coordinate, matching the RESET CHUNK list's "CHUNK x,z"
 /// rows, above the HUD stack and hotbar.
 #[inline(never)]
@@ -17905,7 +17982,7 @@ fn draw_chunk_label(font: &FontAtlas, player: &Player) {
     let mut buf = [0u8; 32];
     let mut ln = 0usize;
     push_bytes(&mut buf, &mut ln, b"CHUNK ");
-    push_i32(&mut buf, &mut ln, cx);
+    push_i32(&mut buf, &mut ln, world::true_cx(cx).1);
     push_bytes(&mut buf, &mut ln, b",");
     push_i32(&mut buf, &mut ln, cz);
     let s = unsafe {
@@ -17913,7 +17990,7 @@ fn draw_chunk_label(font: &FontAtlas, player: &Player) {
     };
     let w = ln as i16 * 8;
     let x = (SCREEN_W as i16 - w) / 2;
-    let y = if mob::dragon_status().is_some() {
+    let y = if boss_up() {
         HUD_CHUNK_Y + 22
     } else {
         HUD_CHUNK_Y
@@ -18181,7 +18258,7 @@ static mut CROP_T: [u16; MAX_CROPS] = [0; MAX_CROPS]; // 0 = free slot, else sta
 static mut CROP_D: [u8; MAX_CROPS] = [0; MAX_CROPS]; // the dimension it was planted in
 
 fn plant_crop(x: i32, y: i32, z: i32) {
-    plant_crop_in(x, y, z, world::dimension());
+    plant_crop_in(x, y, z, world::dim_of(x));
 }
 
 fn plant_crop_in(x: i32, y: i32, z: i32, d: u8) {
@@ -18307,6 +18384,7 @@ fn regrow_from_edits() {
             k += 1;
         }
         EDITS.for_kinds(TAG_CROP, &mut |d, x, y, z, b| {
+            let x = x + world::off(d);
             if b == WHEAT {
                 plant_crop_in(x, y, z, d);
             } else if b == SAPLING {
@@ -18328,7 +18406,7 @@ fn crop_tick() {
             // dimension, waits: get() answers AIR (or the other dimension's
             // block) there, which used to free the slot, so walking away or
             // taking a portal left the farm never growing again.
-            if CROP_T[i] > 0 && CROP_D[i] == world::dimension() && world::column_loaded(x, z) {
+            if CROP_T[i] > 0 && world::in_ram(CROP_D[i]) && world::column_loaded(x, z) {
                 if get_block_i32(x, y, z) != WHEAT {
                     CROP_T[i] = 0; // harvested or blown up: free the slot
                 } else if world_rand() % RANDOM_TICK_ODDS == 0
@@ -18357,7 +18435,7 @@ static mut SAP_T: [u16; MAX_SAPS] = [0; MAX_SAPS]; // 0 = free slot
 static mut SAP_D: [u8; MAX_SAPS] = [0; MAX_SAPS]; // the dimension it was planted in
 
 fn plant_sapling(x: i32, y: i32, z: i32) {
-    plant_sapling_in(x, y, z, world::dimension());
+    plant_sapling_in(x, y, z, world::dim_of(x));
 }
 
 fn plant_sapling_in(x: i32, y: i32, z: i32, d: u8) {
@@ -18385,7 +18463,7 @@ fn sap_tick() {
         unsafe {
             let (x, y, z) = (SAP_X[i], SAP_Y[i], SAP_Z[i]);
             // Unloaded or in another dimension: wait, as crop_tick does.
-            if SAP_T[i] > 0 && SAP_D[i] == world::dimension() && world::column_loaded(x, z) {
+            if SAP_T[i] > 0 && world::in_ram(SAP_D[i]) && world::column_loaded(x, z) {
                 if get_block_i32(x, y, z) != SAPLING {
                     SAP_T[i] = 0; // broken or blown up
                 } else if world_rand() % RANDOM_TICK_ODDS == 0 && plant_light(x, y + 1, z) >= 9 {
@@ -18719,7 +18797,7 @@ fn day_light(t: u32, rain: i32, thunder: i32) -> u8 {
 /// 3 blocks, because scanning Java's full 15-block reach is 29^3 block reads
 /// per attempt. Walls do not stop the light here.
 pub(crate) fn block_light(x: i32, y: i32, z: i32) -> i32 {
-    let d = world::dimension();
+    let d = world::dim_of(x);
     let mut best = 0;
     unsafe {
         let mut i = 0;
@@ -19169,7 +19247,7 @@ fn inv_take(block: u8) -> bool {
 
 /// The chest at x,y,z in the current dimension.
 fn chest_find(x: i32, y: i32, z: i32) -> Option<usize> {
-    chest_find_in(x, y, z, world::dimension())
+    chest_find_in(x, y, z, world::dim_of(x))
 }
 
 fn chest_find_in(x: i32, y: i32, z: i32, d: u8) -> Option<usize> {
@@ -19243,7 +19321,7 @@ fn container_room(item: u8) -> bool {
 }
 
 fn chest_register(x: i32, y: i32, z: i32) {
-    chest_register_in(x, y, z, world::dimension());
+    chest_register_in(x, y, z, world::dim_of(x));
 }
 
 fn chest_register_in(x: i32, y: i32, z: i32, d: u8) {
@@ -19302,7 +19380,7 @@ fn chest_remove(x: i32, y: i32, z: i32) {
 
 /// The furnace at x,y,z in the current dimension.
 fn furn_find(x: i32, y: i32, z: i32) -> Option<usize> {
-    furn_find_in(x, y, z, world::dimension())
+    furn_find_in(x, y, z, world::dim_of(x))
 }
 
 #[optimize(size)]
@@ -19322,7 +19400,7 @@ fn furn_find_in(x: i32, y: i32, z: i32, d: u8) -> Option<usize> {
 
 #[optimize(size)]
 fn furn_register(x: i32, y: i32, z: i32) {
-    furn_register_in(x, y, z, world::dimension());
+    furn_register_in(x, y, z, world::dim_of(x));
 }
 
 fn furn_register_in(x: i32, y: i32, z: i32, d: u8) {

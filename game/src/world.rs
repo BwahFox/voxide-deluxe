@@ -869,7 +869,8 @@ fn collect_torches_of(cx: i32, cz: i32, dx: i32, dz: i32) {
         return;
     }
     unsafe {
-        crate::EDITS.for_held_chunk(DIM, cx, cz, |lx, ly, lz, b| {
+        let (dim, tcx) = true_cx(cx);
+        crate::EDITS.for_held_chunk(dim, tcx, cz, |lx, ly, lz, b| {
             if crate::kind_of(b) == TORCH {
                 let x = lx as i32 + dx * CW;
                 let z = lz as i32 + dz * CW;
@@ -2283,7 +2284,7 @@ pub const PRECIP_RAIN: u8 = 1;
 pub const PRECIP_SNOW: u8 = 2;
 #[inline(never)]
 pub fn precipitation(wx: i32, wz: i32) -> u8 {
-    if unsafe { DIM } != DIM_OVERWORLD {
+    if dim_of(wx) != DIM_OVERWORLD {
         return PRECIP_NONE;
     }
     if crate::mode::flat() || crate::mode::sky() {
@@ -2737,8 +2738,80 @@ pub const DIM_INFERNO: u8 = 1;
 pub const DIM_VOID: u8 = 2;
 static mut DIM: u8 = DIM_OVERWORLD;
 
+/// The dimension of whoever this is asked for: in splitscreen, the pass's player.
 pub fn dimension() -> u8 {
     unsafe { DIM }
+}
+
+// In splitscreen the players may be in two dimensions at once. All of RAM is then
+// one space: the Inferno lies `STRIP` blocks east of the Overworld and the Void as
+// far west, so that blocks, mobs, fluids and the rest stay apart by being far
+// apart. Coordinates are "placed" while the game runs and true in what is kept:
+// the edit store, the save, and what the player reads. An i16 holds a placed
+// column. In the one-player build the two are the same.
+const STRIP: i32 = 24_576;
+/// Half the room of the Inferno and the Void, less the view's reach; and of the
+/// Overworld, which ends where the edit store does.
+const STRIP_HALF: i32 = 8_192 - 32;
+const MAIN_HALF: i32 = 16_384 - 32;
+
+/// What to add to a true block column x of dimension `dim` to place it.
+#[inline(always)]
+pub fn off(dim: u8) -> i32 {
+    if !crate::duo::ON || dim == DIM_OVERWORLD {
+        0
+    } else if dim == DIM_INFERNO {
+        STRIP
+    } else {
+        -STRIP
+    }
+}
+
+/// The dimension the placed block column x is in.
+#[inline(always)]
+pub fn dim_of(bx: i32) -> u8 {
+    if !crate::duo::ON {
+        unsafe { DIM }
+    } else if bx >= STRIP - 8_192 {
+        DIM_INFERNO
+    } else if bx < 8_192 - STRIP {
+        DIM_VOID
+    } else {
+        DIM_OVERWORLD
+    }
+}
+
+/// The dimension of placed column x, and its true x.
+#[inline(always)]
+pub fn true_x(bx: i32) -> (u8, i32) {
+    let d = dim_of(bx);
+    (d, bx - off(d))
+}
+
+/// `true_x` for a chunk.
+#[inline(always)]
+pub fn true_cx(cx: i32) -> (u8, i32) {
+    let d = dim_of(cx * CW);
+    (d, cx - off(d) / CW)
+}
+
+/// Is a thing kept with dimension `d` in RAM's world now?
+#[inline(always)]
+pub fn in_ram(d: u8) -> bool {
+    crate::duo::ON || d == unsafe { DIM }
+}
+
+/// The pass's player stands in placed column x.
+pub fn sit(bx: i32) {
+    if crate::duo::ON {
+        unsafe { DIM = dim_of(bx) };
+    }
+}
+
+/// The nearest placed column to (x, z) in dimension `dim`'s room.
+pub fn keep_in(dim: u8, x: i32, z: i32) -> (i32, i32) {
+    let h = if dim == DIM_OVERWORLD { MAIN_HALF } else { STRIP_HALF };
+    (x.clamp(off(dim) - h, off(dim) + h), z.clamp(-h, h))
 }
 
 /// Switch dimensions and rebuild the ring around `(bx, bz)`. The caller moves
@@ -2750,6 +2823,12 @@ pub fn dimension() -> u8 {
 /// writes -- the return portal above all -- would land in an unloaded slot and
 /// be silently dropped, leaving the player in the Inferno with no way home.
 pub fn set_dimension<F: FnMut(usize, usize)>(dim: u8, bx: i32, bz: i32, mut progress: F) {
+    if crate::duo::ON {
+        // The other player's chunks stay; main's `duo_fill` makes this one's.
+        unsafe { DIM = dim };
+        recenter(bx, bz);
+        return;
+    }
     unsafe {
         if DIM == dim {
             return;
@@ -2937,7 +3016,8 @@ fn gen_end_column(blk: &mut [u8; CHUNK_VOL], lx: usize, lz: usize, wx: i32, wz: 
 fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     let end = (from + count).min(CHUNK_AREA);
-    if unsafe { DIM } == DIM_VOID {
+    let (dim, ox) = true_x(ox);
+    if dim == DIM_VOID {
         let mut col = from;
         while col < end {
             let lx = col % CWU;
@@ -2947,7 +3027,7 @@ fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
         }
         return col;
     }
-    if unsafe { DIM } == DIM_INFERNO {
+    if dim == DIM_INFERNO {
         let mut col = from;
         while col < end {
             let lx = col % CWU;
@@ -3081,7 +3161,7 @@ fn decorate_columns(cx: i32, cz: i32, from: usize, count: usize) -> usize {
     let oz = cz * CW;
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     let end = (from + count).min(CHUNK_AREA);
-    if unsafe { DIM } != DIM_OVERWORLD {
+    if dim_of(ox) != DIM_OVERWORLD {
         return end; // no trees, flowers or grass off-world
     }
     let mut col = from;
@@ -3134,7 +3214,8 @@ fn publish_chunk(s: usize, cx: i32, cz: i32) {
         // walked up to were dead until something beside them changed.
         if GEN_CIRCUITS {
             GEN_CIRCUITS = false;
-            crate::EDITS.for_chunk(DIM, cx, cz, |lx, ly, lz, b| {
+            let (dim, tcx) = true_cx(cx);
+            crate::EDITS.for_chunk(dim, tcx, cz, |lx, ly, lz, b| {
                 let b = crate::bstate::migrate(b);
                 if crate::redstone::emits(crate::kind_of(b)) {
                     crate::redstone::note(cx * CW + lx as i32, ly as i32, cz * CW + lz as i32, b);
@@ -3176,7 +3257,7 @@ const SYNC_ROOM: usize = 2048;
 /// Called when generation reaches the pack phase, and by `finish_chunk` before
 /// its whole-chunk pack.
 fn replay_edits(cx: i32, cz: i32) {
-    let dim = unsafe { DIM };
+    let (dim, tcx) = true_cx(cx);
     let (x0, z0) = (cx * CW, cz * CW);
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     unsafe {
@@ -3193,11 +3274,11 @@ fn replay_edits(cx: i32, cz: i32) {
         // full store cannot put the whole spike back -- and waits while the
         // store has room to spare.
         if crate::EDITS.room() < SYNC_ROOM && (cx ^ cz) & 3 == 0 {
-            crate::EDITS.sync_chunk(dim, cx, cz, |cell, b| {
+            crate::EDITS.sync_chunk(dim, tcx, cz, |cell, b| {
                 crate::bstate::migrate(b) != blk[cell as usize]
             });
         }
-        crate::EDITS.for_chunk(dim, cx, cz, |lx, ly, lz, b| {
+        crate::EDITS.for_chunk(dim, tcx, cz, |lx, ly, lz, b| {
             let b = crate::bstate::migrate(b);
             blk[lidx(lx, ly, lz)] = b;
             GEN_CIRCUITS |= crate::redstone::emits(crate::kind_of(b));
@@ -3210,7 +3291,7 @@ fn replay_edits(cx: i32, cz: i32) {
 
 fn finish_chunk(s: usize, cx: i32, cz: i32) {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
-    if unsafe { DIM } == DIM_OVERWORLD && !crate::mode::flat() {
+    if dim_of(cx * CW) == DIM_OVERWORLD && !crate::mode::flat() {
         carve_caves(cx, cz);
         // Rooms are overworld terrain: a Sky Islands world is thin floating
         // columns, and a room there would hollow the island rather than sit in
@@ -4176,7 +4257,7 @@ fn blast_column(job: &BlastJob, x: i32, z: i32, mask: u32) {
 fn blast_log(job: &BlastJob) {
     let r = crate::blast::REACH_CELLS;
     let side = crate::blast::SIDE as i32;
-    let dim = dimension();
+    let dim = dim_of(job.cx);
     let (lo_x, hi_x) = (job.cx - r, job.cx + r);
     let (lo_z, hi_z) = (job.cz - r, job.cz + r);
     let out = unsafe {
@@ -4239,7 +4320,7 @@ fn blast_log(job: &BlastJob) {
                             y0 = y0.max(1);
                             y1 = y1.min(CH - 1);
                             out[n] = crate::edits::Run {
-                                x: x as i16,
+                                x: (x - off(dim)) as i16,
                                 z: z as i16,
                                 y0: y0 as u8,
                                 y1: y1 as u8,
@@ -4293,7 +4374,7 @@ fn blast_log_flush(dim: u8, runs: &[crate::edits::Run]) {
     let mut i = 0usize;
     while i < runs.len() {
         if ov[i] {
-            blast_log_cells(&runs[i..i + 1]);
+            blast_log_cells(dim, &runs[i..i + 1]);
             i += 1;
             continue;
         }
@@ -4305,7 +4386,7 @@ fn blast_log_flush(dim: u8, runs: &[crate::edits::Run]) {
         let ok = crate::edit_log_runs(dim, &runs[start..i]);
         if !ok {
             // No room after all: this stretch has to go in a cell at a time.
-            blast_log_cells(&runs[start..i]);
+            blast_log_cells(dim, &runs[start..i]);
         }
     }
 }
@@ -4314,7 +4395,7 @@ fn blast_log_flush(dim: u8, runs: &[crate::edits::Run]) {
 /// split the record it lands in).
 #[inline(never)]
 #[optimize(size)]
-fn blast_log_cells(runs: &[crate::edits::Run]) {
+fn blast_log_cells(dim: u8, runs: &[crate::edits::Run]) {
     let mut i = 0;
     while i < runs.len() {
         let r = runs[i];
@@ -4322,7 +4403,7 @@ fn blast_log_cells(runs: &[crate::edits::Run]) {
         while z <= r.z as i32 + r.dz as i32 {
             let mut y = r.y0 as i32;
             while y <= r.y1 as i32 {
-                crate::edit_log_cell_plain(r.x as i32, y, z, AIR);
+                crate::edit_log_cell_plain(r.x as i32 + off(dim), y, z, AIR);
                 y += 1;
             }
             z += 1;
@@ -4775,8 +4856,10 @@ pub fn fluid_tick() {
     // of lava cannot spin.
     // Lava every 6th step (Java's 30 game ticks) in the overworld, every 2nd
     // (the Nether's 10) in the Inferno (minecraft.wiki/w/Lava).
-    let lava_every = if unsafe { DIM } == DIM_INFERNO { 2 } else { 6 };
-    let lava_turn = unsafe { FLUID_PHASE % lava_every == 0 };
+    let phase = unsafe { FLUID_PHASE };
+    let turn = |x: i32| phase % if dim_of(x) == DIM_INFERNO { 2 } else { 6 } == 0;
+    #[cfg(not(feature = "duo"))]
+    let lava_turn = turn(0);
     unsafe { FLUID_PHASE = FLUID_PHASE.wrapping_add(1) };
     let mut t = Touched {
         n: 0,
@@ -4796,6 +4879,8 @@ pub fn fluid_tick() {
             FQ_LEN -= 1;
             (FQ_X[i], FQ_Y[i], FQ_Z[i])
         };
+        #[cfg(feature = "duo")]
+        let lava_turn = turn(x);
         if !lava_turn && is_lava(get(x, y, z)) {
             fq_push(x, y, z);
             deferred += 1;
@@ -5354,7 +5439,7 @@ pub fn dirty_loaded() {
 /// Top ground block (surface + 1) at a column, for spawning. Skips fluids and
 /// vegetation so a tree trunk never reads as the surface.
 pub fn surface_y(wx: i32, wz: i32) -> i32 {
-    if unsafe { DIM } == DIM_INFERNO {
+    if dim_of(wx) == DIM_INFERNO {
         // Scanning down from the roof would land you inside it. Walk UP from
         // the floor to the first open pair of blocks instead.
         let mut y = 1;
@@ -7267,7 +7352,7 @@ pub fn gen_tick() {
                 if GEN_COL >= CHUNK_AREA {
                     // Caves need every column in place, and ores come after them
                     // so a vein can show in a cave wall (as in Alpha).
-                    GEN_PHASE = if DIM == DIM_OVERWORLD && !crate::mode::flat() {
+                    GEN_PHASE = if dim_of(GEN_CX * CW) == DIM_OVERWORLD && !crate::mode::flat() {
                         CAVE_I = 0;
                         CAVE_T = -1;
                         1
@@ -7299,7 +7384,7 @@ pub fn gen_tick() {
             }
             2 => {
                 let (cx, cz, from) = (GEN_CX, GEN_CZ, GEN_COL);
-                if crate::mode::flat() && DIM == DIM_OVERWORLD {
+                if crate::mode::flat() && dim_of(GEN_CX * CW) == DIM_OVERWORLD {
                     GEN_COL = CHUNK_AREA;
                 } else {
                     GEN_COL = StreamStack::run(|| decorate_columns(cx, cz, from, DECORATE_BATCH));
