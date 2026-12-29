@@ -81,6 +81,11 @@ pub fn id(buf: &[u8]) -> Option<u8> {
     validate(buf).then(|| buf[OFF_ID])
 }
 
+/// The id of a layout that has been validated, without checking it again.
+pub fn id_of_valid(buf: &[u8]) -> u8 {
+    buf[OFF_ID]
+}
+
 /// Validate a complete layout file against the current format.
 pub fn validate(buf: &[u8]) -> bool {
     if buf.len() != FILE_LEN || buf[..4] != MAGIC {
