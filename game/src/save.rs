@@ -2237,8 +2237,7 @@ fn load_v25(p: &mut Player, buf: &[u8], l: Layout) -> bool {
     };
     unsafe { STOCK = inv };
     p.selected = unsafe { STOCK.selected_stack().item };
-    read_contents(buf, l);
-    true
+    read_contents(buf, l)
 }
 
 /// Are the chests, furnaces and edits of this payload whole and in range?
@@ -2273,7 +2272,7 @@ fn check_contents(buf: &[u8], l: Layout) -> bool {
 /// Replace the chests, furnaces and edits with a checked payload's.
 #[inline(never)]
 #[optimize(size)]
-fn read_contents(buf: &[u8], l: Layout) {
+fn read_contents(buf: &[u8], l: Layout) -> bool {
     let chests = buf[l.counts] as usize;
     let furnaces = buf[l.counts + 1] as usize;
     let edits = get_u16(buf, l.counts + 2) as usize;
@@ -2321,8 +2320,6 @@ fn read_contents(buf: &[u8], l: Layout) {
         i += 1;
     }
     unsafe {
-        // Checked whole above, so this fills the store, unless the world is from
-        // before pages and has more edits than fit unpacked.
         let fix = if get_u16(buf, 4) < 30 {
             bstate::migrate_pre30
         } else {
@@ -2337,11 +2334,15 @@ fn read_contents(buf: &[u8], l: Layout) {
             let sign_len = crate::sign::load(&buf[off + n..]);
             crate::vehicle::load(&buf[off + n + sign_len..]);
         } else {
+            // Never go on with an empty list: the next save would write it over
+            // the world.
             EDITS.clear();
+            return false;
         }
     }
     note_torches();
     let _ = edits;
+    true
 }
 
 /// Tell the mob spawner where the loaded edits put torches.

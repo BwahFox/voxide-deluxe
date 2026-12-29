@@ -48,6 +48,15 @@ pub const CAP: usize = if !cfg!(target_arch = "mips") {
 };
 /// Home chunks / protected chunks the store can name at once.
 pub const CHUNKS: usize = 2_560;
+
+/// How far `Edits::read_packed_part` has got.
+#[derive(Default)]
+pub struct Part {
+    c: usize,
+    at: usize,
+    last: Option<(u8, i32, i32, i32, i32, i32)>,
+    pub more: bool,
+}
 /// Protected chunks named by this table: `pages` keeps them, and only an old
 /// save still lists them here on its way in.
 const NAMED: usize = if cfg!(target_arch = "mips") { 256 } else { CHUNKS };
@@ -4549,6 +4558,7 @@ impl Edits {
         mut edits: Option<&mut Edits>,
         fix: fn(u8) -> u8,
         direct: bool,
+        mut part: Option<&mut Part>,
     ) -> Option<usize> {
         let get16 = |at: usize| -> Option<u16> {
             Some(*src.get(at)? as u16 | (*src.get(at + 1)? as u16) << 8)
@@ -4571,8 +4581,22 @@ impl Edits {
         }
         let mut c = 0;
         let mut last_key: Option<(u8, i32, i32, i32, i32, i32)> = None;
+        if let Some(p) = part.as_deref_mut() {
+            if p.at != 0 {
+                (c, at, last_key) = (p.c, p.at, p.last);
+            }
+            p.more = false;
+        }
         while c < chunks {
             let (dim, cx, cz, records, protected);
+            if let (Some(p), Some(e)) = (part.as_deref_mut(), edits.as_deref()) {
+                // The count is the last two bytes of either kind of header.
+                let n = get16(at + if packed { 3 } else { 5 })? & !PROTECTED;
+                if e.n > 0 && e.n + n as usize > CAP - e.held_back || e.pn == NAMED {
+                    *p = Part { c, at, last: last_key, more: true };
+                    return Some(at);
+                }
+            }
             if packed {
                 let b0 = *src.get(at)?;
                 let b1 = *src.get(at + 1)?;
@@ -4936,14 +4960,14 @@ impl Edits {
     #[inline(never)]
     #[optimize(size)]
     pub fn validate_packed(src: &[u8]) -> Option<usize> {
-        Self::walk_packed(src, None, |b| b, false)
+        Self::walk_packed(src, None, |b| b, false, None)
     }
 
     /// `read_card` for the packed layout (merges old/legacy records).
     #[inline(never)]
     #[optimize(size)]
     pub fn read_packed(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
-        Self::walk_packed(src, Some(self), fix, false)
+        Self::walk_packed(src, Some(self), fix, false, None)
     }
 
     /// Fast reader for canonical v22+ packed saves. The card writer stores
@@ -4952,7 +4976,15 @@ impl Edits {
     #[inline(never)]
     #[optimize(size)]
     pub fn read_packed_direct(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
-        Self::walk_packed(src, Some(self), fix, true)
+        Self::walk_packed(src, Some(self), fix, true, None)
+    }
+
+    /// `read_packed_direct` for a store with less room than the save has edits:
+    /// stops before a chunk that does not fit, with `part.more` set, and goes on
+    /// from there at the next call. The caller empties the store in between.
+    #[optimize(size)]
+    pub fn read_packed_part(&mut self, src: &[u8], fix: fn(u8) -> u8, part: &mut Part) -> Option<usize> {
+        Self::walk_packed(src, Some(self), fix, true, Some(part))
     }
 
     /// Drop packed records whose shape does not touch any chunk for which

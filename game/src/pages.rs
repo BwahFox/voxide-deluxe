@@ -1298,6 +1298,25 @@ impl Store {
         }
     }
 
+    /// Pages the world is cut into.
+    #[cfg(not(target_arch = "mips"))]
+    pub fn pages(&self) -> usize {
+        self.np
+    }
+
+    /// Every protected chunk.
+    #[cfg(not(target_arch = "mips"))]
+    pub fn for_protected(&self, mut f: impl FnMut(u8, i32, i32)) {
+        for i in 0..self.np {
+            let (dim, hcx, hcz) = self.place(i);
+            for k in 0..4 {
+                if self.is_protected(dim, hcx, hcz + k) {
+                    f(dim, hcx, hcz + k);
+                }
+            }
+        }
+    }
+
     /// Every edited cell of the pages that reach into an area, and of any
     /// others that hold a block with one of these tags.
     #[optimize(size)]
@@ -1447,12 +1466,27 @@ impl Store {
     #[optimize(size)]
     pub fn read_old(&mut self, src: &[u8], fix: fn(u8) -> u8) -> Option<usize> {
         self.clear();
-        let Some(n) = self.hot.read_packed_direct(src, fix) else {
-            self.clear();
-            return None;
-        };
-        self.adopt();
-        Some(n)
+        let mut part = super::Part::default();
+        loop {
+            let Some(n) = self.hot.read_packed_part(src, fix, &mut part) else {
+                self.clear();
+                return None;
+            };
+            self.adopt();
+            if !part.more {
+                return Some(n);
+            }
+            // More than fits unpacked: pack all of it and go on. A page cut in
+            // two here is joined when the rest of it is packed.
+            let mut i = self.np;
+            while i > 0 {
+                i -= 1;
+                if self.key[i] & LOADED != 0 && !self.evict(i) {
+                    self.clear();
+                    return None;
+                }
+            }
+        }
     }
 
     /// Give every record in `hot` its page, and the page its protected chunks.
@@ -1939,6 +1973,39 @@ mod tests {
             }
         }
         assert!(left.iter().all(|(k, b)| whole.get(k) == Some(b)));
+    }
+
+    #[test]
+    fn a_world_from_before_pages_loads_whole_through_a_small_window() {
+        let mut old = Box::new(Edits::new());
+        let mut rng = Rng(4242);
+        let mut want = Cells::new();
+        for i in 0..7_000 {
+            // Neighbouring cells, long diagonals and boxes over the page seams.
+            let (dim, x, z) = ((i % 7 == 0) as u8, rng.up(400) - 200, rng.up(400) - 200);
+            let (y, b) = (rng.up(120), rng.up(40) as u8);
+            if old.record(dim, x, y, z, b) {
+                want.insert((dim, x, y, z), b);
+            }
+        }
+        for t in 0..60 {
+            assert!(old.record(0, 400 + t, 5, 460 - t, 3));
+            want.insert((0, 400 + t, 5, 460 - t), 3);
+        }
+        assert!(old.add_protected_loaded(0, 90, 90));
+        let mut out = vec![0; 200_000];
+        let n = old.write_packed(&mut out);
+        assert_eq!(Edits::validate_packed(&out[..n]), Some(n));
+        for room in [1_500, 4_000, CAP] {
+            let mut s = Box::new(Store::new());
+            s.hot.held_back = CAP - room;
+            assert_eq!(s.read_old(&out[..n], |b| b), Some(n), "room {room}");
+            s.settle();
+            sound(&s);
+            assert!(s.is_protected(0, 90, 90));
+            assert_eq!(all(&mut s), want, "room {room}");
+            assert_eq!(all(&mut copy(&mut s)), want, "room {room}, saved");
+        }
     }
 
     #[test]
