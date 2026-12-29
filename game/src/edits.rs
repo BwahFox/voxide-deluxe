@@ -2002,6 +2002,22 @@ impl Edits {
         pos
     }
 
+    /// Whether the packed record `i`, starting at offsets (x0, z0), is a box
+    /// that misses the cells within `m` of offsets (ox, oz) and height y. Read
+    /// off the packed words: nearly every candidate of a search ends here.
+    #[inline(always)]
+    fn box_misses(&self, i: usize, x0: i32, z0: i32, ox: i32, y: i32, oz: i32, m: i32) -> bool {
+        let (a, b, k) = (self.lo[i], self.hi[i], self.meta(i));
+        if k & KIND_MASK != 0 {
+            return false;
+        }
+        x0 + ((b >> 4 & 0x7F) as i32) < ox - m
+            || z0 + ((b >> 11 & 0x7F) as i32) < oz - m
+            || z0 > oz + m
+            || (a >> 30 | (b & 0xF) << 2 | ((k & Y0_HI != 0) as u32) << 6) as i32 > y + m
+            || ((b >> 18 & 0x3F | ((k & Y1_HI != 0) as u32) << 6) as i32) < y - m
+    }
+
     /// Find the box or line covering a cell. Home chunks are only searched
     /// where a shape of extent at most MAX_EXT could have its start corner.
     fn find_box_idx(&self, dim: u8, x: i32, y: i32, z: i32) -> Option<usize> {
@@ -2031,6 +2047,7 @@ impl Edits {
                     && ox - x0 < rx as i32
                     && oz - z0 <= far as i32
                     && z0 - oz <= near as i32
+                    && !self.box_misses(i, x0, z0, ox, y, oz, 0)
                     && contains(&self.get_rec(i), x, y, z)
                 {
                     return Some(i);
@@ -2069,6 +2086,7 @@ impl Edits {
                     && ox - x0 <= rx as i32
                     && oz - z0 <= far as i32 + 1
                     && z0 - oz <= near as i32 + 1
+                    && !self.box_misses(i, x0, z0, ox, y, oz, 1)
                 {
                     self.mark_around(i, x, y, z, &mut out);
                 }
@@ -2085,6 +2103,28 @@ impl Edits {
         let r = self.get_rec(i);
         let (y0, y1) = y_range(&r);
         if y1 < y - 1 || y0 > y + 1 {
+            return;
+        }
+        if r.kind == KIND_BOX {
+            let (x0, x1) = (r.x0.max(x - 1) - x + 1, r.x1.min(x + 1) - x + 1);
+            let (y0, y1) = (y0.max(y - 1) - y + 1, y1.min(y + 1) - y + 1);
+            let (z0, z1) = (r.z0.max(z - 1) - z + 1, r.z1.min(z + 1) - z + 1);
+            let mut a = x0;
+            while a <= x1 {
+                let mut b = y0;
+                while b <= y1 {
+                    let mut c = z0;
+                    while c <= z1 {
+                        let e = &mut out[(a * 9 + b * 3 + c) as usize];
+                        if *e == NO_REC {
+                            *e = i as u16;
+                        }
+                        c += 1;
+                    }
+                    b += 1;
+                }
+                a += 1;
+            }
             return;
         }
         let mut c = 0;
