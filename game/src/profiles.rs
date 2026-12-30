@@ -8,7 +8,7 @@ use crate::*;
 type Name = [u8; NAME];
 
 /// Who sits where. Blank until the PLAYERS screen has been through.
-static mut WHO: [Name; 2] = [[b' '; NAME]; 2];
+static mut WHO: [Name; duo::MAX] = [[b' '; NAME]; duo::MAX];
 /// The card's profiles, as its settings file holds them.
 static mut LIST: [u8; SLOTS * SLOT] = [0; SLOTS * SLOT];
 
@@ -29,13 +29,26 @@ fn name_of(i: usize) -> Option<Name> {
     })
 }
 
-pub fn names() -> [Name; 2] {
+pub fn names() -> [Name; duo::MAX] {
     unsafe { WHO }
+}
+
+/// Seats that nobody chose a profile for, in a game of more than two.
+#[cfg(not(target_arch = "mips"))]
+pub fn name_the_rest() {
+    for s in 2..duo::seats() {
+        unsafe {
+            if WHO[s] == [b' '; NAME] {
+                WHO[s] = *b"PLAYER0 ";
+                WHO[s][6] += s as u8 + 1;
+            }
+        }
+    }
 }
 
 /// `seat`'s profile name, without its padding.
 pub fn name(seat: usize) -> &'static str {
-    let n: &'static Name = unsafe { &(*core::ptr::addr_of!(WHO))[seat & 1] };
+    let n: &'static Name = unsafe { &(*core::ptr::addr_of!(WHO))[seat % duo::MAX] };
     let len = n.iter().rposition(|&c| c != b' ').map_or(0, |i| i + 1);
     // SAFETY: `name_field` keeps printable ASCII only.
     unsafe { core::str::from_utf8_unchecked(&n[..len]) }
@@ -51,7 +64,7 @@ fn read_card() {
 
 /// Put the profile's own settings (sticks, toggles) in force for the pass.
 pub fn apply(seat: usize) {
-    let mine = unsafe { WHO[seat & 1] };
+    let mine = unsafe { WHO[seat % duo::MAX] };
     if let Some(p) = index(&mine)
         .and_then(entry)
         .and_then(|e| Profile::<5, 0>::decode(&e[1 + NAME..]).ok())

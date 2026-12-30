@@ -10,7 +10,7 @@
 
 use crate::*;
 
-const SEATS: usize = if duo::ON { 2 } else { 1 };
+const SEATS: usize = if duo::ON { duo::MAX } else { 1 };
 /// Sim ticks the fish holds on, and the wake before it.
 const HOLD: u16 = units::java_ticks(40) as u16;
 const WAKE: u16 = units::java_ticks(50) as u16;

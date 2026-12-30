@@ -190,17 +190,17 @@ fn draw_text(font: &FontAtlas, x: i16, y: i16, bytes: &[u8], color: (u8, u8, u8)
 }
 
 /// Splitscreen: the sign each seat is reading.
-static mut READING: [u8; 2] = [0; 2];
+static mut READING: [u8; crate::duo::MAX] = [0; crate::duo::MAX];
 
 pub fn hold(slot: u8) {
-    unsafe { READING[crate::duo::seat() & 1] = slot };
+    unsafe { READING[crate::duo::seat()] = slot };
 }
 
 /// The sign being read, as a board in the reader's half.
 #[inline(never)]
 #[optimize(size)]
 pub fn draw_panel(font: &FontAtlas) {
-    let slot = unsafe { READING[crate::duo::seat() & 1] };
+    let slot = unsafe { READING[crate::duo::seat()] };
     let ink = (0x24, 0x18, 0x0C);
     rect(86, 80, 148, 80, 64, 44, 24);
     rect(88, 82, 144, 76, 168, 134, 84);
@@ -219,12 +219,12 @@ pub fn draw_panel(font: &FontAtlas) {
 /// Splitscreen: each seat's keyboard over the sign it has just placed, and the
 /// hold-to-repeat clocks of the four directions.
 #[cfg(feature = "duo")]
-static mut WRITING: [(Keyboard, [u16; 4]); 2] = [const { (Keyboard::new(), [0; 4]) }; 2];
+static mut WRITING: [(Keyboard, [u16; 4]); crate::duo::MAX] = [const { (Keyboard::new(), [0; 4]) }; crate::duo::MAX];
 
 #[cfg(feature = "duo")]
 pub fn write(slot: u8) {
     hold(slot);
-    unsafe { WRITING[crate::duo::seat() & 1] = (Keyboard::new(), [0; 4]) };
+    unsafe { WRITING[crate::duo::seat()] = (Keyboard::new(), [0; 4]) };
 }
 
 /// One frame of writing, `edit`'s rules. The words go straight on the sign, where
@@ -233,7 +233,7 @@ pub fn write(slot: u8) {
 #[inline(never)]
 #[optimize(size)]
 pub fn write_input(pad: ButtonState, prev: ButtonState) -> bool {
-    let seat = crate::duo::seat() & 1;
+    let seat = crate::duo::seat();
     let slot = unsafe { READING[seat] } as usize;
     // The other player may have broken it.
     if slot >= MAX_SIGNS || unsafe { USED } & 1 << slot == 0 {
@@ -288,7 +288,7 @@ pub fn write_input(pad: ButtonState, prev: ButtonState) -> bool {
 #[inline(never)]
 #[optimize(size)]
 pub fn draw_writing(font: &FontAtlas) {
-    let seat = crate::duo::seat() & 1;
+    let seat = crate::duo::seat();
     let slot = unsafe { READING[seat] };
     let kb = unsafe { &(*core::ptr::addr_of!(WRITING))[seat].0 };
     let tall = crate::duo::tall();

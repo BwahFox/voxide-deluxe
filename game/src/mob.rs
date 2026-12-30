@@ -328,8 +328,8 @@ const NO_ARROW: Arrow = Arrow {
 static mut MOBS: [Mob; CAP] = [DEAD; CAP];
 static mut ARROWS: [Arrow; ARROW_CAP] = [NO_ARROW; ARROW_CAP];
 static mut HAZARD_DMG: i32 = 0;
-/// The same for seat 1 (the duo build).
-static mut HAZARD_2: i32 = 0;
+/// The same for the seats from 1 (the duo build).
+static mut HAZARDS: [i32; crate::duo::MAX - 1] = [0; crate::duo::MAX - 1];
 // arrow hits + blast damage to the player this frame
 static mut SPAWN_TIMER: u16 = secs(2) as u16;
 static mut RNG: LcgRng = LcgRng::new(0x1234_5678);
@@ -381,15 +381,15 @@ pub fn clear_deaths() {
         DEATH_N = 0;
     }
 }
-const SEATS: usize = if crate::duo::ON { 2 } else { 1 };
+const SEATS: usize = if crate::duo::ON { crate::duo::MAX } else { 1 };
 static mut LURE: [u8; SEATS] = [0; SEATS]; // the item each player holds (animals follow their food)
 
 /// Take and clear accumulated XP from kills this frame.
 pub fn take_xp() -> u16 {
     #[cfg(feature = "duo")]
-    if crate::duo::seat() == 1 {
+    if crate::duo::seat() != 0 {
         // What this pass's own hits dropped, and what its arrows did.
-        return unsafe { core::mem::take(&mut XP_2) + core::mem::take(&mut XP_DROPS) };
+        return unsafe { core::mem::take(&mut XP_SEAT[crate::duo::seat() - 1]) + core::mem::take(&mut XP_DROPS) };
     }
     unsafe {
         let d = XP_DROPS;
@@ -1052,7 +1052,7 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
             if count_alive() < CAP {
                 // Around each player in turn.
                 let p = if crate::duo::ON {
-                    crate::duo::position(rng() as usize >> 4 & 1)
+                    crate::duo::position((rng() as usize >> 4) % crate::duo::seats())
                 } else {
                     (px, 0, pz)
                 };
@@ -1074,8 +1074,8 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
     }
     if unsafe { BURN_TICK } % secs(1) as u16 == 0 {
         unpark_near(px, pz);
-        if crate::duo::ON {
-            let p = crate::duo::position(crate::duo::seat() ^ 1);
+        for s in crate::duo::others() {
+            let p = crate::duo::position(s);
             unpark_near(p.0, p.2);
         }
         pack_pick_skeleton(px, pz);
@@ -1804,9 +1804,9 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
                     #[cfg(feature = "duo")]
                     let landed = {
                         let from = unsafe { ARROW_SEAT[i] } as usize;
-                        if from == 1 {
+                        if from != 0 {
                             unsafe {
-                                XP_2 += XP_DROPS - xp_was;
+                                XP_SEAT[from - 1] += XP_DROPS - xp_was;
                                 XP_DROPS = xp_was;
                             }
                         }
@@ -1818,7 +1818,7 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
                     }
                 } else if crate::duo::ON {
                     let mut s = 0;
-                    while s < 2 && !dead {
+                    while s < crate::duo::seats() && !dead {
                         let (px, py, pz) = crate::duo::position(s);
                         if (ax - px).abs() < PLAYER_HALF_W + 8
                             && (az - pz).abs() < PLAYER_HALF_W + 8
@@ -1861,8 +1861,8 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
 /// Harm waiting for the player of `seat`: added to what is there, or the larger.
 pub fn hazard_to(seat: usize, d: i32, add: bool) {
     unsafe {
-        let h = if seat == 1 {
-            &mut *core::ptr::addr_of_mut!(HAZARD_2)
+        let h = if seat != 0 {
+            &mut *core::ptr::addr_of_mut!(HAZARDS[seat - 1])
         } else {
             &mut *core::ptr::addr_of_mut!(HAZARD_DMG)
         };
@@ -1876,8 +1876,8 @@ pub fn hazard_damage() -> i32 {
         unsafe { HAZARD_DMG = 0 };
         return 0;
     }
-    if crate::duo::seat() == 1 {
-        return unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(HAZARD_2)) };
+    if crate::duo::seat() != 0 {
+        return unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(HAZARDS[crate::duo::seat() - 1])) };
     }
     unsafe {
         let d = HAZARD_DMG;
@@ -2759,9 +2759,8 @@ pub fn ray_pick(ox: i32, oy: i32, oz: i32, dx: i32, dy: i32, dz: i32, max_t: i32
         i += 1;
     }
     #[cfg(feature = "duo")]
-    {
-        // The other player takes the crosshair as a mob does.
-        let to = crate::duo::seat() ^ 1;
+    for to in crate::duo::others() {
+        // Another player takes the crosshair as a mob does.
         let p = crate::duo::position(to);
         if crate::duo::alive(to)
             && (p.0 - ox).abs() < max_t + 6 * BLOCK
@@ -2777,21 +2776,22 @@ pub fn ray_pick(ox: i32, oy: i32, oz: i32, dx: i32, dy: i32, dz: i32, max_t: i32
                 && t0 > 0
                 && t0 < best_t
             {
-                best = Some(PARTNER);
+                best_t = t0;
+                best = Some(PARTNER + to);
             }
         }
     }
     best
 }
 
-/// `ray_pick`'s answer for the other player in splitscreen: no mob's index.
+/// `ray_pick`'s answer for another player, plus the seat: no mob's index.
 pub const PARTNER: usize = CAP;
 /// Whose each player arrow is.
 #[cfg(feature = "duo")]
 static mut ARROW_SEAT: [u8; ARROW_CAP] = [0; ARROW_CAP];
-/// Seat 1's share of `XP_DROPS`: its arrows land in seat 0's pass.
+/// The share of `XP_DROPS` of the seats from 1: their arrows land in seat 0's pass.
 #[cfg(feature = "duo")]
-static mut XP_2: u16 = 0;
+static mut XP_SEAT: [u16; crate::duo::MAX - 1] = [0; crate::duo::MAX - 1];
 
 /// `kind`'s own call, `d` blocks off. False if it has none.
 #[optimize(size)]

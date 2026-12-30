@@ -321,6 +321,9 @@ pub fn run_cli(args: &[String], prog: &str) {
                     cfg.input_script2 = Some(PathBuf::from(&args[i]));
                 }
             }
+            a if a.starts_with("--seats=") => cfg.seats = a[8..].parse().unwrap_or(2),
+            // The next seat's tape, from the third on.
+            a if a.starts_with("--script-more=") => cfg.more_scripts.push(PathBuf::from(&a[14..])),
             "--from-title" => cfg.from_title = true,
             "--fixed-ticks" => cfg.fixed_ticks = true,
             a if a.starts_with("--render-distance=") => {

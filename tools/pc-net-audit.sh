@@ -6,13 +6,15 @@
 # this.
 #
 # Environment: EXE, OUT (scratch folder), SEEDS, FRAMES, CARD (a memory card
-# image whose first world is used; without one a new world is made).
+# image whose first world is used; without one a new world is made), SEATS (2 to
+# 8 players).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 EXE=${EXE:-$ROOT/pc/target/net/release/voxide-pc}
 OUT=${OUT:-$ROOT/build/pc-net-audit}
 SEEDS=${SEEDS:-1 2 3}
 FRAMES=${FRAMES:-5000}
+SEATS=${SEATS:-2}
 mkdir -p "$OUT"
 run() { # name seed-of-player-2 seed arguments
 	local n=$1 two=$2 s=$3
@@ -22,6 +24,7 @@ run() { # name seed-of-player-2 seed arguments
 	VOXIDE_CONFIG=/dev/null timeout -s KILL 120 "$EXE" --headless --fixed-ticks --skip-intro \
 		$([ -n "${CARD:-}" ] || echo --new-world) --card "$OUT/$n.mcd" --assets "$ROOT/assets" \
 		--script "$OUT/$s-1.tape" --script2 "$OUT/$two-2.tape" \
+		--seats="$SEATS" $(for w in $(seq 3 "$SEATS"); do echo "--script-more=$OUT/$s-$w.tape"; done) \
 		--shot "$OUT/$n.ppm" --frames "$FRAMES" "$@" >"$OUT/$n.log" 2>&1
 	grep -a -o 'NET .*' "$OUT/$n.log" >"$OUT/$n.txt"
 }
@@ -30,7 +33,7 @@ import random, sys
 out, frames = sys.argv[1], int(sys.argv[2])
 B = [0x4000, 0x8000, 0x2000, 0x1000, 0x400, 0x800, 0x100, 0x200, 0x10, 0x20, 0x40, 0x80, 2, 0]
 for seed in sys.argv[3:]:
-    for who in "12":
+    for who in "12345678":
         r = random.Random(seed + who)
         lines, t = ["0 0"], 400
         while t < frames:

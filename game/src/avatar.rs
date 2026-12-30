@@ -39,10 +39,10 @@ const NOBODY: Look = Look {
     held: AIR,
     armor: [0; 4],
 };
-static mut LOOKS: [Look; 2] = [NOBODY; 2];
+static mut LOOKS: [Look; duo::MAX] = [NOBODY; duo::MAX];
 
-const FLATS: usize = 48;
-const TEXTURED: usize = 4;
+const FLATS: usize = 48 * (duo::MAX - 1);
+const TEXTURED: usize = 4 * (duo::MAX - 1);
 static mut FLAT: [[QuadFlat; FLATS]; RENDER_ARENAS] =
     [[EMPTY_FLAT; FLATS]; RENDER_ARENAS];
 static mut TEX: [[QuadTexturedMaterial; TEXTURED]; RENDER_ARENAS] = [[EMPTY_QUAD; TEXTURED]; RENDER_ARENAS];
@@ -53,8 +53,17 @@ type Rgb = (u8, u8, u8);
 type P = (i32, i32, i32);
 const SKIN: Rgb = (196, 142, 104);
 const HAIR: Rgb = (74, 50, 30);
-/// Seat 0 wears the figure's shirt; seat 1 a red one, to tell them apart.
-const SHIRT: [Rgb; 2] = [(0, 150, 160), (184, 60, 52)];
+/// Seat 0 wears the figure's shirt; seat 1 a red one, to tell them apart. The
+/// rest are for a PC's online games.
+const SHIRT: [Rgb; 8] = [
+    (0, 150, 160), (184, 60, 52), (70, 150, 50), (200, 150, 40),
+    (150, 70, 180), (210, 110, 40), (200, 100, 150), (170, 170, 170),
+];
+/// The same, for the marks on the locator bar.
+const MARK: [Rgb; 8] = [
+    (60, 220, 230), (250, 90, 80), (110, 230, 80), (250, 210, 70),
+    (210, 110, 250), (250, 150, 60), (250, 150, 200), (230, 230, 230),
+];
 const PANTS: Rgb = (58, 52, 140);
 const SHOE: Rgb = (84, 84, 90);
 const METAL: [Rgb; 2] = [(176, 176, 186), (84, 214, 204)];
@@ -94,7 +103,7 @@ pub fn publish(p: &Player, swing: u32) {
 
 /// Still flinching from the last hit, as of that seat's last pass.
 pub fn hurt(seat: usize) -> bool {
-    unsafe { LOOKS[seat & 1].hurt }
+    unsafe { LOOKS[seat % duo::MAX].hurt }
 }
 
 /// A part's place: the joint it turns about, and by how much.
@@ -294,21 +303,21 @@ fn hold(m: &Model, j: &Joint, item: u8) {
     }
 }
 
-/// Where on this view the name over the other player's head goes (the middle of
+/// Where on this view the name over each other player's head goes (the middle of
 /// its foot), if it is to be seen.
-static mut TAG: Option<(i16, i16)> = None;
+static mut TAG: [Option<(i16, i16)>; duo::MAX] = [None; duo::MAX];
 /// How far off a name is read, along the ground. Past the view, and through walls:
 /// it is how two players find each other.
 const TAG_REACH: i32 = 30 * BLOCK;
 /// Over the feet: the model's height and a little.
 const TAG_UP: i32 = 138;
 
-/// Where the other player is, for the locator bar.
-static mut LOCATOR: Option<compass::Mark> = None;
+/// Where the other players are, for the locator bar.
+static mut LOCATOR: [Option<compass::Mark>; duo::MAX] = [None; duo::MAX];
 
 /// Work out `LOCATOR`. It hides whoever sneaks, as the name does.
 #[inline(never)]
-fn find_locator(cam: &Camera, l: &Look) {
+fn find_locator(cam: &Camera, l: &Look, who: usize) {
     if l.sneaking || world::dim_of(world_to_block_x(l.at.0)) != world::dimension() {
         return;
     }
@@ -316,19 +325,18 @@ fn find_locator(cam: &Camera, l: &Look) {
     let near = dx.abs().max(dz.abs()) < compass::NEAR;
     // From eye to feet is not a difference in height.
     let up = (l.at.1 + 104 - cam.y) / BLOCK;
-    unsafe { LOCATOR = Some((bearing::along(dx, dz, cam.sy, cam.cy), up, near)) };
+    unsafe { LOCATOR[who] = Some((bearing::along(dx, dz, cam.sy, cam.cy), up, near)) };
 }
 
-/// The locator bar of Minecraft 1.21.6: the other player's mark, in the colour
-/// of their shirt, on the experience bar (compass.rs draws it).
-pub fn locator() -> Option<(compass::Mark, (u8, u8, u8))> {
-    let ink = [(60, 220, 230), (250, 90, 80)][duo::seat() ^ 1];
-    unsafe { LOCATOR }.map(|m| (m, ink))
+/// The locator bar of Minecraft 1.21.6: `who`'s mark, in the colour of their
+/// shirt, on the experience bar (compass.rs draws it).
+pub fn locator(who: usize) -> Option<(compass::Mark, (u8, u8, u8))> {
+    unsafe { LOCATOR[who] }.map(|m| (m, MARK[who]))
 }
 
 /// Work out `TAG`. Not `project_world`, which ends at the far plane.
 #[inline(never)]
-fn find_tag(cam: &Camera, l: &Look) {
+fn find_tag(cam: &Camera, l: &Look, who: usize) {
     if l.sneaking || world::dim_of(world_to_block_x(l.at.0)) != world::dimension() {
         return;
     }
@@ -350,16 +358,16 @@ fn find_tag(cam: &Camera, l: &Look) {
     let py = mid_y() as i32 - y * PROJ_H / z;
     // A name is at most 68 pixels by 12.
     if px > -34 && px < screen_w() as i32 + 34 && py > 0 && py < screen_h() as i32 + 12 {
-        unsafe { TAG = Some((px as i16, py as i16)) };
+        unsafe { TAG[who] = Some((px as i16, py as i16)) };
     }
 }
 
 /// The other player's name over his head: always whole letters, whatever the
 /// distance and the UI's scale, on a dark glass box.
 #[inline(never)]
-pub fn draw_tag(font: &FontAtlas) {
-    let Some((x, y)) = (unsafe { TAG }) else { return };
-    let name = profiles::name(duo::seat() ^ 1);
+pub fn draw_tag(font: &FontAtlas, who: usize) {
+    let Some((x, y)) = (unsafe { TAG[who] }) else { return };
+    let name = profiles::name(who);
     if name.is_empty() {
         return;
     }
@@ -378,23 +386,27 @@ pub fn draw_tag(font: &FontAtlas) {
     let _ = font.emit_text_packets(l, t, name, (128, 128, 128), ui_packet);
 }
 
-/// Draw the other seat's player.
-#[inline(never)]
-
+/// Draw the other seats' players.
 pub fn render(cam: &Camera) {
     unsafe {
         FLAT_N = 0;
         TEX_N = 0;
-        TAG = None;
-        LOCATOR = None;
+        TAG = [None; duo::MAX];
+        LOCATOR = [None; duo::MAX];
     }
-    let who = duo::seat() ^ 1;
+    for who in duo::others() {
+        draw(cam, who);
+    }
+}
+
+#[inline(never)]
+fn draw(cam: &Camera, who: usize) {
     if !duo::alive(who) {
         return;
     }
     let l = unsafe { LOOKS[who] };
-    find_tag(cam, &l);
-    find_locator(cam, &l);
+    find_tag(cam, &l, who);
+    find_locator(cam, &l, who);
     let (dx, dy, dz) = (l.at.0 - cam.x, l.at.1 - cam.y, l.at.2 - cam.z);
     let reach = far::z() + BLOCK;
     if dx.abs() > reach || dz.abs() > reach || dy.abs() > reach * 2 {

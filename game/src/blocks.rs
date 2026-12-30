@@ -622,8 +622,8 @@ pub fn stood_on(x: i32, y: i32, z: i32, wood: bool) -> bool {
     if on(p.0, p.1, p.2, PLAYER_HALF_W, PLAYER_HEIGHT) {
         return true;
     }
-    if crate::duo::ON {
-        let p = crate::duo::position(1);
+    for s in 1..if crate::duo::ON { crate::duo::seats() } else { 1 } {
+        let p = crate::duo::position(s);
         if on(p.0, p.1, p.2, PLAYER_HALF_W, PLAYER_HEIGHT) {
             return true;
         }
@@ -821,7 +821,7 @@ const PUSH_LIMIT: i32 = 12;
 /// Is the player's body in this cell? (A piston will not shove a block into it.)
 fn body_in(x: i32, y: i32, z: i32) -> bool {
     if crate::duo::ON {
-        return body_at(crate::duo::position(0), x, y, z) || body_at(crate::duo::position(1), x, y, z);
+        return (0..crate::duo::seats()).any(|s| body_at(crate::duo::position(s), x, y, z));
     }
     body_at(unsafe { crate::tnt::PLAYER_POS }, x, y, z)
 }

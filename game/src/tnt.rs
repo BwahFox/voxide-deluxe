@@ -362,7 +362,7 @@ pub fn explosion_effects(x: i32, y: i32, z: i32, power: i32, skip: usize) {
     // Both players, in the duo build; a push waits with the rest of its seat.
     if crate::duo::ON {
         let mut seat = 0;
-        while seat < 2 {
+        while seat < crate::duo::seats() {
             let p = crate::duo::position(seat);
             if let Some(h) = hit_on(power, (x, y, z), p, PLAYER_HALF_W, PLAYER_HEIGHT, EYE_HEIGHT, true) {
                 mob::hazard_to(seat, h.dmg, false);
@@ -419,7 +419,7 @@ pub static mut PLAYER_POS: (i32, i32, i32) = (0, 0, 0);
 /// Java tick (x, y, z).
 static mut KICK: (i32, i32, i32) = (0, 0, 0);
 /// `KICK` for each seat of the duo build.
-static mut DUO_KICK: [(i32, i32, i32); 2] = [(0, 0, 0); 2];
+static mut DUO_KICK: [(i32, i32, i32); crate::duo::MAX] = [(0, 0, 0); crate::duo::MAX];
 
 /// Take the pending knockback on the player: (x, y, z), Q8 blocks per Java tick.
 pub fn take_kick() -> (i32, i32, i32) {

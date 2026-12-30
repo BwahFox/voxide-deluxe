@@ -1321,8 +1321,8 @@ fn slot(cx: i32, cz: i32) -> usize {
 // slot here; `slot` looks for it.
 
 /// Lowest chunk of each seat's 2x2, and the block column he stands in.
-static mut CORNER: [(i32, i32); 2] = [(0, 0); 2];
-static mut STAND: [(i32, i32); 2] = [(0, 0); 2];
+static mut CORNER: [(i32, i32); crate::duo::MAX] = [(0, 0); crate::duo::MAX];
+static mut STAND: [(i32, i32); crate::duo::MAX] = [(0, 0); crate::duo::MAX];
 /// Where each (cx & 7, cz & 7) was put last: `slot`'s first guess.
 const HINT_BITS: u32 = if cfg!(target_arch = "mips") { 3 } else { 5 };
 #[cfg(target_arch = "mips")]
@@ -1359,11 +1359,12 @@ pub fn stand(seat: usize, bx: i32, bz: i32) {
     }
 }
 
-/// Both players are at (bx, bz): a world opening, a journey.
+/// All players are at (bx, bz): a world opening, a journey.
 pub fn gather(bx: i32, bz: i32) {
     if crate::duo::ON {
-        stand(0, bx, bz);
-        stand(1, bx, bz);
+        for s in 0..crate::duo::seats() {
+            stand(s, bx, bz);
+        }
         duo_choose();
     }
 }
@@ -1376,7 +1377,7 @@ static mut WANT_N: usize = 0;
 /// fewer after `duo_shed` until a player gets somewhere else.
 static mut WANT_BASE: usize = 0;
 static mut WANT_MAX: usize = NCHUNKS;
-static mut LOOKS: [(i32, i32); 2] = [(0, 4096); 2];
+static mut LOOKS: [(i32, i32); crate::duo::MAX] = [(0, 4096); crate::duo::MAX];
 
 fn duo_wanted(cx: i32, cz: i32) -> bool {
     let mut k = 0;
@@ -1397,7 +1398,7 @@ fn duo_choose() {
         let old_n = WANT_N;
         WANT_N = 0;
         let mut k = 0;
-        while k < 8 {
+        while k < 4 * crate::duo::seats() {
             let c = CORNER[k >> 2];
             let at = (c.0 + (k & 1) as i32, c.1 + (k >> 1 & 1) as i32);
             if !duo_wanted(at.0, at.1) {
@@ -1409,7 +1410,7 @@ fn duo_choose() {
         WANT_BASE = WANT_N;
         let mut seat = 0;
         let mut none = 0;
-        while WANT_N < WANT_MAX && none < 2 {
+        while WANT_N < WANT_MAX && none < crate::duo::seats() {
             let (bx, bz) = STAND[seat];
             let (sy, cy) = LOOKS[seat];
             let (pcx, pcz) = (floor_div(bx, CW), floor_div(bz, CW));
@@ -1449,7 +1450,7 @@ fn duo_choose() {
                 WANT[WANT_N] = best;
                 WANT_N += 1;
             }
-            seat ^= 1;
+            seat = (seat + 1) % crate::duo::seats();
         }
     }
 }
@@ -7817,7 +7818,7 @@ fn chunk_gap(cx: i32, cz: i32) -> i32 {
         dx.max(dz)
     };
     if crate::duo::ON {
-        return unsafe { gap(STAND[0]).min(gap(STAND[1])) };
+        return (0..crate::duo::seats()).map(|s| gap(unsafe { STAND[s] })).min().unwrap_or(0);
     }
     gap(unsafe { (PLAYER_BX, PLAYER_BZ) })
 }

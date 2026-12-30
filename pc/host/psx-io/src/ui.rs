@@ -68,6 +68,16 @@ pub fn new_card_end(keep: bool) {
     voxide_host::new_card_end(keep)
 }
 
+/// Players in the game, for one of more than two.
+pub fn seats() -> usize {
+    voxide_host::seats()
+}
+
+/// Whose pad port 2 shows, by seat.
+pub fn port2_is(seat: usize) {
+    voxide_host::port2_is(seat)
+}
+
 /// The PC's own menu is on screen.
 pub fn menu_open() -> bool {
     voxide_host::menu_open()

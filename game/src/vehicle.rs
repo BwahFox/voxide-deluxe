@@ -21,16 +21,23 @@ static mut YAW: [u16; MAX_VEH] = [0; MAX_VEH];
 static mut VX: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut VZ: [i32; MAX_VEH] = [0; MAX_VEH];
 static mut RIDING: i8 = -1;
-/// What the other seat rides (the duo build), kept by `set_riding_other`.
-static mut RIDING_OTHER: i8 = -1;
+/// What each seat rode when its last pass ended (the duo build).
+static mut RODE: [i8; crate::duo::MAX] = [-1; crate::duo::MAX];
 
-fn riding_other() -> i32 {
-    if crate::duo::ON { unsafe { RIDING_OTHER as i32 } } else { -1 }
+/// Is another player on vehicle `i`?
+fn taken(i: usize) -> bool {
+    crate::duo::others().any(|s| unsafe { RODE[s] } as i32 == i as i32)
 }
 
 #[cfg(feature = "duo")]
-pub fn set_riding_other(i: i32) {
-    unsafe { RIDING_OTHER = i as i8 };
+pub fn none_ride() {
+    unsafe { RODE = [-1; crate::duo::MAX] };
+}
+
+/// Before the pass goes to another seat.
+#[cfg(feature = "duo")]
+pub fn note_riding() {
+    unsafe { RODE[crate::duo::seat()] = RIDING };
 }
 static mut WAKE_T: u16 = 0;
 static mut TURN_TARGET: [u16; MAX_VEH] = [0; MAX_VEH];
@@ -234,7 +241,7 @@ pub fn near_pick(pick: &Pick, dim: u8) -> Option<usize> {
 }
 
 pub fn mount(i: usize, player: &mut Player) {
-    if i >= MAX_VEH || !unsafe { USED[i] } || (crate::duo::ON && riding_other() == i as i32) {
+    if i >= MAX_VEH || !unsafe { USED[i] } || taken(i) {
         return;
     }
     unsafe {
@@ -332,7 +339,7 @@ pub fn tick(player: &mut Player, forward: i32, strafe: i32) {
     while i < MAX_VEH {
         // Each player steps what he rides; the rest is the first pass's.
         if crate::duo::ON
-            && (riding_other() == i as i32 || (riding() != i as i32 && !crate::duo::first_pass()))
+            && (taken(i) || (riding() != i as i32 && !crate::duo::first_pass()))
         {
             i += 1;
             continue;

@@ -65,7 +65,15 @@ pub fn save(out: &mut [u8]) -> usize {
 
 /// Which record each seat plays.
 #[cfg(feature = "duo")]
-static mut AT: [usize; 2] = [0, 1];
+static mut AT: [usize; duo::MAX] = {
+    let mut at = [0; duo::MAX];
+    let mut s = 0;
+    while s < duo::MAX {
+        at[s] = s;
+        s += 1;
+    }
+    at
+};
 
 #[cfg(feature = "duo")]
 mod seats {
@@ -81,14 +89,15 @@ mod seats {
 
     /// A record for `name`: a new one, or a full world's first that nobody
     /// needs now.
-    fn add(name: &[u8; NAME], keep: usize) -> usize {
+    fn add(name: &[u8; NAME], seat: usize) -> usize {
         let n = data()[4] as usize;
         let i = if n < CAP {
             data()[4] = n as u8 + 1;
             n
         } else {
             let owner = owner();
-            (0..CAP).find(|&i| i != keep && i != owner).unwrap_or(0)
+            let kept = |i| (0..duo::seats()).any(|s| s != seat && unsafe { AT[s] } == i);
+            (0..CAP).find(|&i| !kept(i) && i != owner).unwrap_or(0)
         };
         rec(i).fill(0);
         rec(i)[..NAME].copy_from_slice(name);
@@ -166,13 +175,13 @@ mod seats {
     }
 
     /// The world is open and `p` its owner, as the save has it: name the
-    /// owner, and make sure both seats have a record.
-    pub fn open(names: &[[u8; NAME]; 2], p: &Player) {
+    /// owner, and make sure there is a record for them.
+    pub fn open(names: &[[u8; NAME]; duo::MAX], p: &Player) {
         if data()[..4] != MAGIC {
             data()[..HEAD].fill(0);
             data()[..4].copy_from_slice(&MAGIC);
             data()[8..8 + NAME].copy_from_slice(&names[0]);
-            add(&names[0], CAP);
+            add(&names[0], 0);
         }
         pack(owner(), p);
     }
@@ -181,8 +190,7 @@ mod seats {
     pub fn enter(seat: usize, name: &[u8; NAME], p: &mut Player) {
         let near = (p.x, p.y, p.z);
         let i = find(name).unwrap_or_else(|| {
-            let other = unsafe { AT[seat ^ 1] };
-            let i = add(name, other);
+            let i = add(name, seat);
             starter_kit();
             // At the world's spawn, as after a death without a bed. An old
             // world's Overworld is not at hand while its owner is elsewhere:

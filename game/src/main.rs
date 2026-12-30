@@ -3665,23 +3665,41 @@ pub fn main() {
             psx_io::agent::set_ready();
         }
         #[cfg(feature = "duo")]
-        let mut other = {
-            // Player 1 first, whose statics go to the other seat's store: the
-            // first pass exchanges them.
+        let mut others = {
+            // Player 1 first, whose statics go to the other seats' stores: the
+            // first pass exchanges them. The last seat stays in play.
+            #[cfg(not(target_arch = "mips"))]
+            {
+                duo::set_seats(psx_io::ui::seats());
+                profiles::name_the_rest();
+            }
             let names = profiles::names();
-            guests::open(&names, &player);
-            let mut first = player;
-            guests::enter(0, &names[0], &mut first);
+            let last = duo::seats() - 1;
+            let owner = player;
+            guests::open(&names, &owner);
+            let mut all = [owner; duo::MAX];
+            guests::enter(0, &names[0], &mut all[0]);
             profiles::apply(0);
             seat_statics(true);
-            guests::enter(1, &names[1], &mut player);
-            profiles::apply(1);
-            duo_gather(&first, &player, &mut fb, &font);
-            let away = if world::dim_of(world_to_block_x(first.x)) == world::DIM_VOID { &first } else { &player };
+            duo::places();
+            for s in 1..=last {
+                guests::enter(s, &names[s], &mut all[s]);
+                profiles::apply(s);
+                if s < last {
+                    // To its place, and a copy of player 1's back.
+                    duo::aim(s);
+                    seat_statics(false);
+                }
+            }
+            player = all[last];
+            duo_gather(&all[..=last], &mut fb, &font);
+            let there = |p: &&Player| world::dim_of(world_to_block_x(p.x)) == world::DIM_VOID;
+            let away = all[..last].iter().find(there).unwrap_or(&player);
             settle_dragon(world::dim_of(world_to_block_x(away.x)), away);
             duo::begin();
-            Seat {
-                player: first,
+            vehicle::none_ride();
+            let new = |player| Seat {
+                player,
                 previous,
                 menu_held,
                 menu: 0,
@@ -3695,7 +3713,12 @@ pub fn main() {
                 mine_progress: 0,
                 mine_den: 0,
                 mine_cool: 0,
-            }
+            };
+            let mut p = 0;
+            [(); duo::MAX - 1].map(|()| {
+                p += 1;
+                new(all[p - 1])
+            })
         };
         #[cfg(feature = "duo")]
         let mut frame_sim_n = 1u32;
@@ -3707,15 +3730,13 @@ pub fn main() {
                 let full = |m: u8| matches!(m, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS);
                 let on_top = if full(menu) {
                     Some(duo::seat())
-                } else if full(other.menu) {
-                    Some(duo::seat() ^ 1)
                 } else {
-                    None
+                    (0..duo::seats() - 1).find(|&p| full(others[p].menu)).and_then(duo::seat_at)
                 };
+                vehicle::note_riding();
                 if duo::next_pass(on_top) {
-                    let riding = vehicle::riding();
                     seat_statics(false);
-                    vehicle::set_riding_other(riding);
+                    let other = &mut others[duo::swapped()];
                     macro_rules! exchange {
                         ($($f:ident),*) => { $(core::mem::swap(&mut $f, &mut other.$f);)* };
                     }
@@ -4155,8 +4176,8 @@ pub fn main() {
                         // An old world has one dimension in RAM, for both: who
                         // dies away from home wakes beside a partner still
                         // standing, rather than taking him along.
-                        let beside = one_dimension() && away && duo::alive(duo::seat() ^ 1);
-                        let away = away && !beside;
+                        let beside = if one_dimension() && away { duo::others().find(|&s| duo::alive(s)) } else { None };
+                        let away = away && beside.is_none();
                         // Without the overworld's file there is nowhere to wake
                         // up: the death screen waits for the card.
                         if away
@@ -4186,8 +4207,8 @@ pub fn main() {
                         // respawn, so a piece the pack has no room for drops
                         // beside the new spawn rather than where you died.
                         player = spawn_player();
-                        if beside {
-                            (player.x, player.y, player.z) = duo::position(duo::seat() ^ 1);
+                        if let Some(s) = beside {
+                            (player.x, player.y, player.z) = duo::position(s);
                             player.fall_peak = player.y;
                             portal_dwell = PORTAL_IMMUNE; // he may stand in one
                         }
@@ -4493,12 +4514,14 @@ pub fn main() {
                 );
             }
             let paused = menu == MENU_OPTIONS || menu == MENU_CHEAT || menu == MENU_CONTROLS;
-            // Either player's pause menu stops the world for both.
+            // Any player's pause menu stops the world for all.
             #[cfg(feature = "duo")]
             let covers = paused;
             #[cfg(feature = "duo")]
             let paused = paused
-                || matches!(other.menu, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS);
+                || others[..duo::seats() - 1]
+                    .iter()
+                    .any(|o| matches!(o.menu, MENU_OPTIONS | MENU_CHEAT | MENU_CONTROLS));
             // Record only gameplay frames: pause pages stay out of the input
             // stream and freeze the frame clock (sim_n == 0).
             let record_this_frame = demo_run::recording() && !paused && sim_n > 0;
@@ -5049,9 +5072,9 @@ pub fn main() {
                     player.attack_t = 0;
                 }
                 if let (true, Some(t)) = (swung, target) {
-                    let landed = if duo::ON && t == mob::PARTNER {
+                    let landed = if duo::ON && t >= mob::PARTNER {
                         // A sprinting hit throws farther (Java's extra knockback level).
-                        dmg > 0 && duo::strike(dmg as i32, cam.x, cam.z, player.sprint_latch)
+                        dmg > 0 && duo::strike(t - mob::PARTNER, dmg as i32, cam.x, cam.z, player.sprint_latch)
                     } else {
                         dmg > 0 && mob::strike(t, cam.x, cam.z, dmg)
                     };
@@ -5212,7 +5235,7 @@ pub fn main() {
 
                 // Feed: L2 on the animal under the crosshair with its food puts it
                 // in love mode (two fed animals breed); meat heals a tamed wolf.
-                if let (false, true, Some(t)) = (used, use_pressed, target.filter(|&t| !duo::ON || t != mob::PARTNER)) {
+                if let (false, true, Some(t)) = (used, use_pressed, target.filter(|&t| !duo::ON || t < mob::PARTNER)) {
                     let item = player.selected;
                     if inv_count(item) > 0 && mob::feed(t, item) {
                         inv_take(item);
@@ -5774,7 +5797,7 @@ pub fn main() {
         #[cfg(feature = "duo")]
         {
             // The title is seat 0's, on the whole screen.
-            if duo::seat() == 1 {
+            if duo::change_to(0) {
                 seat_statics(false);
             }
             duo::end();
@@ -6511,11 +6534,12 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
 
 /// The players may stand far apart: load what each needs before they fall.
 #[cfg(feature = "duo")]
-fn duo_gather(a: &Player, b: &Player, fb: &mut screen::Screen, font: &FontAtlas) {
+fn duo_gather(all: &[Player], fb: &mut screen::Screen, font: &FontAtlas) {
     let at = |p: &Player| (world_to_block_x(p.x), world_to_block_z(p.z));
-    world::stand(0, at(a).0, at(a).1);
-    world::stand(1, at(b).0, at(b).1);
-    world::recenter(at(a).0, at(a).1);
+    for (s, p) in all.iter().enumerate() {
+        world::stand(s, at(p).0, at(p).1);
+    }
+    world::recenter(at(&all[0]).0, at(&all[0]).1);
     duo_fill(fb, font);
 }
 
@@ -7351,6 +7375,10 @@ fn read_pad() -> PadState {
     // SAFETY: the one reader of the controller port, as the one GPU owner below.
     let mut port = unsafe { ControllerPort::steal() };
     let at = if duo::seat() == 0 { Port::One } else { Port::Two };
+    #[cfg(not(target_arch = "mips"))]
+    if duo::ON {
+        psx_io::ui::port2_is(duo::seat());
+    }
     *unsafe { (*core::ptr::addr_of_mut!(PADS)).poll(&mut port, at) }
 }
 
@@ -8266,8 +8294,10 @@ fn reset_chunks_now(
     }
     #[cfg(feature = "duo")]
     {
-        let p = duo::position(duo::seat() ^ 1);
-        world::stand(duo::seat() ^ 1, world_to_block_x(p.0), world_to_block_z(p.2));
+        for s in duo::others() {
+            let p = duo::position(s);
+            world::stand(s, world_to_block_x(p.0), world_to_block_z(p.2));
+        }
         world::recenter(bx, bz);
         duo_fill(fb, font);
     }
@@ -8296,8 +8326,10 @@ fn change_view(player: &Player, fb: &mut screen::Screen, font: &FontAtlas) {
     });
     #[cfg(feature = "duo")]
     {
-        let p = duo::position(duo::seat() ^ 1);
-        world::stand(duo::seat() ^ 1, world_to_block_x(p.0), world_to_block_z(p.2));
+        for s in duo::others() {
+            let p = duo::position(s);
+            world::stand(s, world_to_block_x(p.0), world_to_block_z(p.2));
+        }
         world::recenter(bx, bz);
         duo_fill(fb, font);
     }
@@ -8737,8 +8769,7 @@ fn portal_travel(player: &mut Player, day: u32, fb: &mut screen::Screen, font: &
 /// has just arrived in `dim`.
 #[optimize(size)]
 fn settle_dragon(dim: u8, player: &Player) {
-    let other = duo::position(duo::seat() ^ 1);
-    let kept = duo::ON && world::dim_of(world_to_block_x(other.0)) == world::DIM_VOID;
+    let kept = duo::others().any(|s| world::dim_of(world_to_block_x(duo::position(s).0)) == world::DIM_VOID);
     if dim == world::DIM_VOID || !kept {
         mob::settle_dragon(dim == world::DIM_VOID, player.x, player.z);
     }
@@ -17984,7 +18015,7 @@ fn bars_link(p: &Player, tool: (u8, u8)) {
 #[inline(never)]
 fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
     sleep_fade();
-    if duo::ON && duo::seat() == 1 {
+    if duo::ON && duo::seats() == 2 && duo::seat() == 1 {
         ui_packet(&duo::divider());
     }
     if duo::ON {
@@ -17996,7 +18027,9 @@ fn draw_all_hud(font: &FontAtlas, player: Player, menu: u8, tool: (u8, u8)) {
         return;
     }
     #[cfg(feature = "duo")]
-    avatar::draw_tag(font);
+    for who in duo::others() {
+        avatar::draw_tag(font, who);
+    }
     if menu == 0 {
         // Vanilla drops the crosshair whenever a GUI is up; ours used to sit in
         // the middle of every menu.
@@ -18106,7 +18139,7 @@ fn mob_interact(target: Option<usize>, held: u8) -> bool {
     let Some(t) = target else {
         return false;
     };
-    if duo::ON && t == mob::PARTNER {
+    if duo::ON && t >= mob::PARTNER {
         return false;
     }
     let wheat = inv_count(WHEAT_ITEM);

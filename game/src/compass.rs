@@ -117,16 +117,18 @@ pub const NEAR: i32 = 48 * BLOCK;
 pub fn draw(p: &Player) {
     let mine = compass_mark(p);
     #[cfg(feature = "duo")]
-    let other = avatar::locator();
+    let any = duo::others().any(|s| avatar::locator(s).is_some());
     #[cfg(not(feature = "duo"))]
-    let other: Option<(Mark, (u8, u8, u8))> = None;
-    if crate::mode::creative() && (mine.is_some() || other.is_some()) {
+    let any = false;
+    if crate::mode::creative() && (mine.is_some() || any) {
         rect(HOTBAR_X0, HUD_XP_Y, HOTBAR_W, 2, 24, 40, 24); // no experience bar there
     }
-    for m in [mine, other] {
-        if let Some((mark, ink)) = m {
-            draw_mark(mark, ink);
-        }
+    if let Some((mark, ink)) = mine {
+        draw_mark(mark, ink);
+    }
+    #[cfg(feature = "duo")]
+    for (mark, ink) in duo::others().filter_map(avatar::locator) {
+        draw_mark(mark, ink);
     }
 }
 

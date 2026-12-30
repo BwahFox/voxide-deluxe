@@ -167,6 +167,10 @@ pub struct Config {
     pub input_script2: Option<PathBuf>,
     /// 2 in the splitscreen program: there is a pad in port 2.
     pub players: u8,
+    /// Seats in a game of more than two, for tests (`--seats=N`), and the tapes
+    /// of those from the third.
+    pub seats: u8,
+    pub more_scripts: Vec<PathBuf>,
     /// Started by the other program.
     pub from_title: bool,
     /// The clock counts frames instead of time: one tick a frame, however long
@@ -211,6 +215,8 @@ impl Default for Config {
             input_script: None,
             input_script2: None,
             players: 1,
+            seats: 2,
+            more_scripts: Vec::new(),
             from_title: false,
             fixed_ticks: false,
             new_world: None,
@@ -854,6 +860,10 @@ struct Host {
     pad: PadInput,
     /// What is in port 2, for two players.
     pad2: PadInput,
+    /// The pads of the seats from 2, and whose port 2 shows.
+    more: [PadInput; 6],
+    port2: usize,
+    more_tapes: Vec<Vec<TapePoint>>,
     present_count: u32,
     shot_written: bool,
     disc: Disc,
@@ -968,6 +978,7 @@ pub fn init(mut cfg: Config) {
     let assets = cfg.assets_dir.clone().or_else(find_assets_dir);
     let disc = build_disc(assets.as_deref());
     let card = CardState::open(cfg.card_path.clone());
+    let more_tapes = cfg.more_scripts.iter().take(6).map(|p| parse_tape(p).0).collect();
     let tape2 = cfg.input_script2.as_ref().map(|p| parse_tape(p).0).unwrap_or_default();
     let (tape, mouse_tape) = cfg
         .input_script
@@ -1128,6 +1139,9 @@ pub fn init(mut cfg: Config) {
         mouse_tape,
         gamepads: [PadRaw::default(); 2],
         pad2: PadInput::default(),
+        more: [PadInput::default(); 6],
+        port2: 1,
+        more_tapes,
         pad: PadInput::default(),
         present_count: 0,
         shot_written: false,
@@ -2448,6 +2462,12 @@ fn build_pad() {
             *pad = PadInput { buttons: p.buttons, lx, ly, rx, ry };
         }
     }
+    for (tape, pad) in h.more_tapes.iter().zip(&mut h.more) {
+        if let Some(p) = tape.iter().take_while(|p| p.frame <= frame).last() {
+            let [lx, ly, rx, ry] = p.sticks.unwrap_or([128; 4]);
+            *pad = PadInput { buttons: p.buttons, lx, ly, rx, ry };
+        }
+    }
     if h.agent_pad_frames > 0 {
         if let Some(ap) = h.agent_pad {
             pad = ap;
@@ -2471,7 +2491,16 @@ pub fn pad_input() -> PadInput {
 
 /// What is in port 2; None if this game has one player.
 pub fn pad2_input() -> Option<PadInput> {
-    (host().cfg.players == 2).then(|| host().pad2)
+    let h = host();
+    (h.cfg.players == 2).then(|| if h.port2 < 2 { h.pad2 } else { h.more[h.port2 - 2] })
+}
+
+pub fn seats() -> usize {
+    host().cfg.seats.clamp(2, 8) as usize
+}
+
+pub fn port2_is(seat: usize) {
+    host().port2 = seat.min(7);
 }
 
 /// Started by the other program (see `change_program`), not by the player.

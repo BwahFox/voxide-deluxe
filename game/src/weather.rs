@@ -358,16 +358,18 @@ fn rains_on(bx: i32, bz: i32) -> bool {
     world::precipitation(bx, bz) == world::PRECIP_RAIN
 }
 
-/// Splitscreen: the player who is not the pass's, if the rain could reach him.
+/// The seats that are not the pass's, where the rain could reach the player.
+fn others_out() -> impl Iterator<Item = (usize, (i32, i32, i32))> {
+    crate::duo::others().filter_map(|to| {
+        let at = crate::duo::position(to);
+        let out = crate::duo::alive(to)
+            && world::dim_of(world_to_block_x(at.0)) == world::DIM_OVERWORLD;
+        out.then_some((to, at))
+    })
+}
+
 fn other_out() -> Option<(i32, i32, i32)> {
-    if !crate::duo::ON {
-        return None;
-    }
-    let to = crate::duo::seat() ^ 1;
-    let at = crate::duo::position(to);
-    let out = crate::duo::alive(to)
-        && world::dim_of(world_to_block_x(at.0)) == world::DIM_OVERWORLD;
-    if out { Some(at) } else { None }
+    others_out().next().map(|o| o.1)
 }
 
 /// Where the weather is heard from: the pass's player, or the other while he is
@@ -425,6 +427,16 @@ pub fn lightning_tick(p: &mut Player) {
             Some(o) => roll_strike(if world_rand() & 1 == 0 { me } else { o }, true),
             None if here => roll_strike(me, true),
             None => {}
+        }
+        // And around each one more who is far from the two.
+        #[cfg(not(target_arch = "mips"))]
+        if let Some(first) = other_out() {
+            let apart = |a: (i32, i32, i32)| (a.0 - first.0).abs().max((a.2 - first.2).abs()) > STRIKE_R * BLOCK;
+            for (_, o) in others_out().skip(1) {
+                if apart(o) && (far(o) || !here) {
+                    roll_strike(o, true);
+                }
+            }
         }
     } else if world::dimension() == world::DIM_OVERWORLD {
         roll_strike((p.x, p.y, p.z), p.health > 0);
@@ -611,9 +623,9 @@ fn hit_entities(b: &Bolt, p: &mut Player) {
         mob::add_hazard(BOLT_DAMAGE);
         p.burn = p.burn.max(BOLT_BURN);
     }
-    if let Some(o) = other_out() {
+    for (to, o) in others_out() {
         if (o.0 - b.x).abs() <= r && (o.2 - b.z).abs() <= r && o.1 >= b.y - r && o.1 <= b.y + 9 * BLOCK {
-            mob::hazard_to(crate::duo::seat() ^ 1, BOLT_DAMAGE, false);
+            mob::hazard_to(to, BOLT_DAMAGE, false);
         }
     }
     mob::thunder_hit(b.x, b.y, b.z, BOLT_BURN as u16);

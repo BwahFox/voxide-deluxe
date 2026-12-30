@@ -12,9 +12,38 @@
 
 pub const ON: bool = cfg!(feature = "duo");
 
+/// The most seats there can be: two on the console, more in a PC's online game.
+pub const MAX: usize = if ON && cfg!(not(target_arch = "mips")) { 8 } else { 2 };
+
+#[cfg(not(target_arch = "mips"))]
+static mut SEATS: usize = 2;
+
+/// Seats taken in this game.
+#[inline(always)]
+pub fn seats() -> usize {
+    #[cfg(not(target_arch = "mips"))]
+    if ON {
+        return unsafe { SEATS };
+    }
+    2
+}
+
+/// Before a world opens.
+#[cfg(not(target_arch = "mips"))]
+pub fn set_seats(n: usize) {
+    unsafe { SEATS = n.clamp(2, MAX) };
+}
+
+/// Every seat but the pass's own.
+#[inline(always)]
+pub fn others() -> impl Iterator<Item = usize> {
+    let me = seat();
+    (0..if ON { seats() } else { 0 }).filter(move |s| *s != me)
+}
+
 /// The seat this pass belongs to: 0 is the pad in port 1.
 static mut SEAT: usize = 0;
-/// 0 for the first pass of a frame, 1 for the last.
+/// 0 for the first pass of a frame, `seats() - 1` for the last.
 static mut PASS: usize = 1;
 /// Side by side rather than one above the other.
 static mut SIDE_BY_SIDE: bool = false;
@@ -23,9 +52,11 @@ static mut VIEW: (i16, i16, i16, i16) = (0, 0, 320, 240);
 /// How far the UI is moved to show the part of it that matters.
 static mut PAN: (i16, i16) = (0, 0);
 /// Feet positions, for whoever asks about a player who is not this pass's.
-static mut AT: [(i32, i32, i32); 2] = [(0, 0, 0); 2];
+static mut AT: [(i32, i32, i32); MAX] = [(0, 0, 0); MAX];
 /// Not dead: mobs leave a player on the death screen alone.
-static mut ALIVE: [bool; 2] = [true; 2];
+static mut ALIVE: [bool; MAX] = [true; MAX];
+/// The seat of a frame's first pass; the rest follow in order.
+static mut START: usize = 0;
 
 #[inline(always)]
 pub fn seat() -> usize {
@@ -34,7 +65,7 @@ pub fn seat() -> usize {
 
 #[inline(always)]
 pub fn last_pass() -> bool {
-    !ON || unsafe { PASS == 1 }
+    !ON || unsafe { PASS == seats() - 1 }
 }
 
 #[inline(always)]
@@ -45,10 +76,10 @@ pub fn first_pass() -> bool {
 /// The world is about to open: the next pass is seat 0's, a frame's first.
 pub fn begin() {
     unsafe {
-        SEAT = 1;
-        PASS = 1;
-        ALIVE = [true; 2];
-        BLOW = [(0, 0, 0); 2];
+        SEAT = seats() - 1;
+        PASS = seats() - 1;
+        ALIVE = [true; MAX];
+        BLOW = [(0, 0, 0); MAX];
     }
 }
 
@@ -56,7 +87,7 @@ pub fn begin() {
 pub fn end() {
     unsafe {
         SEAT = 0;
-        PASS = 1;
+        PASS = seats() - 1;
     }
     full_view();
 }
@@ -65,15 +96,57 @@ pub fn end() {
 /// frame, if any: it draws last. True if the seats must change places.
 pub fn next_pass(on_top: Option<usize>) -> bool {
     unsafe {
-        PASS ^= 1;
-        let want = if PASS == 1 {
-            SEAT ^ 1
-        } else {
-            on_top.map_or(0, |s| s ^ 1)
-        };
-        let change = want != SEAT;
+        PASS = if last_pass() { 0 } else { PASS + 1 };
+        if PASS == 0 {
+            START = on_top.map_or(0, |s| (s + 1) % seats());
+        }
+        change_to((START + PASS) % seats())
+    }
+}
+
+/// Where what the seats not in play have is kept: a seat's place, and the place
+/// the last change was with. With two seats there is one.
+static mut PLACE: [usize; MAX] = [0; MAX];
+static mut SWAP: usize = 0;
+
+/// The world is opening in the last seat's place: the others are in order.
+pub fn places() {
+    unsafe {
+        for (s, p) in (*core::ptr::addr_of_mut!(PLACE)).iter_mut().enumerate() {
+            *p = s % (MAX - 1);
+        }
+    }
+}
+
+/// The place of the seat that has just been in play, or is to be `place(s)`.
+#[inline(always)]
+pub fn swapped() -> usize {
+    if MAX == 2 { 0 } else { unsafe { SWAP } }
+}
+
+/// Aim the exchange at place `p` (a world opening).
+pub fn aim(p: usize) {
+    unsafe { SWAP = p };
+}
+
+/// The seat kept at place `p`.
+pub fn seat_at(p: usize) -> Option<usize> {
+    others().find(|&s| MAX == 2 || unsafe { PLACE[s] } == p)
+}
+
+/// Make the pass `want`'s. True if it was another's: then the caller exchanges
+/// everything a player has with the place `swapped`.
+pub fn change_to(want: usize) -> bool {
+    unsafe {
+        if want == SEAT {
+            return false;
+        }
+        if MAX > 2 {
+            SWAP = PLACE[want];
+            PLACE[SEAT] = SWAP;
+        }
         SEAT = want;
-        change
+        true
     }
 }
 
@@ -91,7 +164,7 @@ pub fn side_by_side() -> bool {
 }
 
 /// Each seat's SPLIT UI SIZE: a step of `SIZES`.
-static mut UI_SIZE: [u8; 2] = [0; 2];
+static mut UI_SIZE: [u8; MAX] = [0; MAX];
 const SIZES: [u16; 5] = [256, 224, 192, 160, 128];
 
 pub fn ui_size() -> u8 {
@@ -99,7 +172,7 @@ pub fn ui_size() -> u8 {
 }
 
 pub fn set_ui_size(seat: usize, step: u8) {
-    unsafe { UI_SIZE[seat & 1] = step.min(4) };
+    unsafe { UI_SIZE[seat % MAX] = step.min(4) };
 }
 
 /// The UI's scale in a half: the seat's own, if that is less than the screen's.
@@ -114,6 +187,13 @@ pub fn half_view() {
     unsafe {
         let s = SEAT as i16;
         let w = crate::frame_w();
+        #[cfg(not(target_arch = "mips"))]
+        if seats() > 2 {
+            // Quarters: for tests, not for playing on one screen.
+            VIEW = ((s & 1) * (w / 2), (s >> 1 & 1) * 120, w / 2, 120);
+            PAN = (0, 0);
+            return half_scale(true);
+        }
         VIEW = if SIDE_BY_SIDE { (s * (w / 2), 0, w / 2, 240) } else { (0, s * 120, w, 120) };
         PAN = (0, 0);
     }
@@ -261,22 +341,22 @@ pub fn tall() -> bool {
 
 pub fn note_position(seat: usize, at: (i32, i32, i32), alive: bool) {
     unsafe {
-        AT[seat & 1] = at;
-        ALIVE[seat & 1] = alive;
+        AT[seat % MAX] = at;
+        ALIVE[seat % MAX] = alive;
     }
 }
 
 pub fn position(seat: usize) -> (i32, i32, i32) {
-    unsafe { AT[seat & 1] }
+    unsafe { AT[seat % MAX] }
 }
 
 pub fn alive(seat: usize) -> bool {
-    unsafe { ALIVE[seat & 1] }
+    unsafe { ALIVE[seat % MAX] }
 }
 
 /// Damage and sideways push (Q8 blocks a Java tick) on its way to each seat from
 /// the other player.
-static mut BLOW: [(i32, i32, i32); 2] = [(0, 0, 0); 2];
+static mut BLOW: [(i32, i32, i32); MAX] = [(0, 0, 0); MAX];
 /// Java's knockback: 0.4 blocks a tick away from the attacker and up.
 const BLOW_PUSH: i32 = 102;
 pub const BLOW_LIFT: i32 = 102;
@@ -286,16 +366,15 @@ pub fn blow(seat: usize, damage: i32, dx: i32, dz: i32, push: i32) {
     let (dx, dz) = (dx >> 4, dz >> 4);
     let far = psx_math::int32::isqrt_i32(dx * dx + dz * dz).max(1);
     unsafe {
-        if damage > BLOW[seat & 1].0 {
-            BLOW[seat & 1] = (damage, dx * push / far, dz * push / far);
+        if damage > BLOW[seat % MAX].0 {
+            BLOW[seat % MAX] = (damage, dx * push / far, dz * push / far);
         }
     }
 }
 
-/// This seat's player hits the other from (x, z). False while the other is still
+/// This seat's player hits `to`'s from (x, z). False while the other is still
 /// invulnerable from the last hit, as with a mob.
-pub fn strike(damage: i32, x: i32, z: i32, sprinting: bool) -> bool {
-    let to = seat() ^ 1;
+pub fn strike(to: usize, damage: i32, x: i32, z: i32, sprinting: bool) -> bool {
     #[cfg(feature = "duo")]
     if crate::avatar::hurt(to) || crate::mode::creative() {
         return false;
@@ -306,20 +385,21 @@ pub fn strike(damage: i32, x: i32, z: i32, sprinting: bool) -> bool {
     true
 }
 
-/// An arrow of `from`'s in the other player: (x, y, z) and its velocity.
+/// An arrow of `from`'s in another player: (x, y, z) and its velocity.
 pub fn arrow_hits(from: usize, at: (i32, i32, i32), v: (i32, i32), damage: i32) -> bool {
-    let to = from ^ 1;
-    let p = position(to);
     let reach = crate::PLAYER_HALF_W + 8;
-    let hit = alive(to)
-        && (at.0 - p.0).abs() < reach
-        && (at.2 - p.2).abs() < reach
-        && at.1 > p.1
-        && at.1 < p.1 + crate::PLAYER_HEIGHT;
-    if hit {
-        blow(to, damage, v.0, v.1, BLOW_PUSH / 2);
+    for to in (0..seats()).filter(|&to| to != from && alive(to)) {
+        let p = position(to);
+        if (at.0 - p.0).abs() < reach
+            && (at.2 - p.2).abs() < reach
+            && at.1 > p.1
+            && at.1 < p.1 + crate::PLAYER_HEIGHT
+        {
+            blow(to, damage, v.0, v.1, BLOW_PUSH / 2);
+            return true;
+        }
     }
-    hit
+    false
 }
 
 pub fn take_blow() -> (i32, i32, i32) {
@@ -333,19 +413,23 @@ pub fn nearest(x: i32, z: i32) -> usize {
         // Out of i32's reach once squared: the larger axis is near enough.
         (p.0 - x).abs().max((p.2 - z).abs())
     };
-    match (alive(0), alive(1)) {
-        (true, false) => 0,
-        (false, true) => 1,
-        _ => (far(1) < far(0)) as usize,
+    let any = (0..seats()).any(alive);
+    let mut best = (0, i32::MAX);
+    for s in (0..seats()).filter(|&s| alive(s) || !any) {
+        let d = far(s);
+        if d < best.1 {
+            best = (s, d);
+        }
     }
+    best.0
 }
 
 const POOL: usize = 512;
-static mut OTHER: [u32; POOL] = [0; POOL];
+static mut OTHER: [[u32; POOL]; MAX - 1] = [[0; POOL]; MAX - 1];
 static mut CURSOR: usize = 0;
 static mut CLONING: bool = false;
 
-/// Start a pass over the per-seat statics. `cloning` gives the other seat a
+/// Start a pass over the per-seat statics. `cloning` gives every other seat a
 /// copy of this one's instead of exchanging them.
 pub fn swap_begin(cloning: bool) {
     unsafe {
@@ -354,7 +438,7 @@ pub fn swap_begin(cloning: bool) {
     }
 }
 
-/// Exchange `n` bytes at `p` with the other seat's. Every pass must name the
+/// Exchange `n` bytes at `p` with those at the place `swapped`. Every pass must name the
 /// same statics in the same order: a static's copy is found by its turn.
 ///
 /// # Safety
@@ -365,11 +449,13 @@ pub unsafe fn swap_raw(p: *mut u8, n: usize) {
         let at = CURSOR;
         CURSOR = at + n.div_ceil(4);
         assert!(CURSOR <= POOL, "duo: POOL");
-        let q = (core::ptr::addr_of_mut!(OTHER) as *mut u32).add(at) as *mut u8;
+        let q = |place: usize| (core::ptr::addr_of_mut!(OTHER[place]) as *mut u32).add(at) as *mut u8;
         if CLONING {
-            core::ptr::copy_nonoverlapping(p, q, n);
+            for place in 0..MAX - 1 {
+                core::ptr::copy_nonoverlapping(p, q(place), n);
+            }
         } else {
-            core::ptr::swap_nonoverlapping(p, q, n);
+            core::ptr::swap_nonoverlapping(p, q(swapped()), n);
         }
     }
 }

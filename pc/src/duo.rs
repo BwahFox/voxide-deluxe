@@ -25,3 +25,13 @@ pub fn nearest(_x: i32, _z: i32) -> usize {
 pub fn arrow_hits(_from: usize, _at: (i32, i32, i32), _v: (i32, i32), _damage: i32) -> bool {
     false
 }
+
+pub const MAX: usize = 2;
+
+pub fn seats() -> usize {
+    1
+}
+
+pub fn others() -> impl Iterator<Item = usize> {
+    0..0
+}
