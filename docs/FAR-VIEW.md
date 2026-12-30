@@ -2,8 +2,7 @@
 
 Past the full chunks (16 blocks) the land goes on as untextured shapes in the
 average colour of their blocks, up to 10 chunks (160 blocks) each way.
-One player, Overworld, PS1. Splitscreen and the PC port do without
-(`lod::ON`). It only draws: the simulation never reads it.
+PS1 only: the PC port draws real chunks instead (`lod::ON`). It only draws: the simulation never reads it.
 
 ## How it works (`game/src/world/lod.rs`)
 
@@ -13,7 +12,14 @@ One player, Overworld, PS1. Splitscreen and the PC port do without
   averaged. Equal neighbours merge. A face or a tree is one 32-bit word.
 - **Building** goes in small steps (most under 60K cycles) in the time a frame has
   left; the nearest chunks are built behind the loading screen.
-- **Memory.** The faces (up to 14,000) lie in the idle end of the card buffer
+- **Underground** the ring is another: rock and the empty cells in it, 3 to 4 chunks.
+- **Insides.** Buildings in the nearest 2 chunks have ceilings and rooms; the
+  ceilings are drawn only from under a roof.
+- **Light.** Lumistone and lava keep their brightness at night, torches do not.
+- **Splitscreen.** Each player has a ring of their own, 5 chunks at most, cells 4 or
+  8 wide. The reach may go to nothing, and in a dense new world it often does.
+  Walks in the emulator: 19.7 to 19.9 fps, 1 to 5% of the frames late.
+- **Memory.** The faces (up to 14,000, 9,000 in splitscreen) lie in the idle end of the card buffer
   `save::BUF`. A save is laid out in front of them; if it does not fit, or
   anything else takes the buffer (`card_buf`), they go and are built again. A
   demo keeps its own part (`demo_run::idle`). Packets use what the near world

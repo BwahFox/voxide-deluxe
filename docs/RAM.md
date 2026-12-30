@@ -23,6 +23,15 @@ their tiles, the cell/kind split, the tutorial world (2,008 B of data then; a fi
 drawing large near faces in quarters. No single symbol dominates; the table
 below is still 1.3.0's.
 
+With the far view (exp/lod, 2026-12-30) three things of the table below are gone or
+smaller: `PACK_TABLES` (a take is packed in the mesher's scratch, lent by
+`world::lend_mesh_scratch`), `RAY_DIRS` (a table of an eighth of the directions), and
+the second card reader. The splitscreen program leaves out the code for demos
+(`demo_run::CAN`), 50 KB with what hangs on it.
+
+For the one-player program the boot code is the limit before the heap is: it must end
+below `BOOT_RUN_END`.
+
 ## The largest residents
 
 Sizes from `llvm-size -A` on the shipping ELF (`1.3.0` working tree,

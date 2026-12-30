@@ -1382,6 +1382,9 @@ fn request_demo(choice: demo_run::AttractDemo, attract: bool) {
 #[inline(never)]
 #[optimize(size)]
 fn request_attract(seed: u32, attract: bool, missing_disc_msg: &'static str) -> bool {
+    if !demo_run::CAN {
+        return false;
+    }
     if let Some(choice) = demo_run::pick_title_attract(seed) {
         request_demo(choice, attract);
         return true;
@@ -3587,7 +3590,7 @@ pub fn main() {
 
         // A title-picked card demo or title-song-end CD demo: load the single
         // demo file and its snapshot, then enter playback with fresh clocks.
-        if unsafe { TITLE_DEMO } {
+        if demo_run::CAN && unsafe { TITLE_DEMO } {
             let cd = unsafe { TITLE_DEMO_CD };
             let slot = unsafe { TITLE_DEMO_SLOT };
             let index = unsafe { TITLE_DEMO_INDEX };

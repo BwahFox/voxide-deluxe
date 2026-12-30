@@ -9,6 +9,10 @@ use crate::demo::{
 };
 use crate::*;
 
+/// Demos are one player's. No menu of splitscreen leads to one, and with this
+/// the program does not carry the 30 KB for them.
+pub(crate) const CAN: bool = !crate::duo::ON;
+
 const IDLE: u8 = 0;
 const RECORDING: u8 = 1;
 const PLAYING: u8 = 2;
@@ -50,11 +54,11 @@ static mut PLAY_CD: bool = false;
 static mut PLAY_MODAL: bool = false;
 static mut CHEAT_FLAGS: u16 = 0;
 pub(crate) fn recording() -> bool {
-    unsafe { STATE == RECORDING }
+    CAN && unsafe { STATE == RECORDING }
 }
 
 pub(crate) fn playing() -> bool {
-    unsafe { STATE == PLAYING }
+    CAN && unsafe { STATE == PLAYING }
 }
 
 /// True while a recording or demo playback drives semantic stick input.
@@ -926,7 +930,7 @@ pub(crate) fn start_recording_flow(
     fb: &mut screen::Screen,
     font: &FontAtlas,
 ) -> bool {
-    if save::busy() || recording() || playing() {
+    if !CAN || save::busy() || recording() || playing() {
         return false;
     }
     crate::layout::reset();
