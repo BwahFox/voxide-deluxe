@@ -31,6 +31,32 @@ pub fn agent_stepped() -> bool {
     voxide_host::agent_stepped()
 }
 
+/// Worlds are files in a folder (`worlds.rs`), not on the memory card.
+pub fn worlds_folder() -> bool {
+    voxide_host::worlds_dir().is_some()
+}
+
+pub fn world_exists(slot: u8) -> bool {
+    voxide_host::worlds_dir().is_some_and(|d| voxide_host::worlds::exists(&d, slot))
+}
+
+/// As much of the save as `out` holds, and the whole length.
+pub fn world_read(slot: u8, out: &mut [u8]) -> Option<usize> {
+    let data = voxide_host::worlds::read(&voxide_host::worlds_dir()?, slot)?;
+    let n = data.len().min(out.len());
+    out[..n].copy_from_slice(&data[..n]);
+    Some(data.len())
+}
+
+pub fn world_write(slot: u8, name: &[u8], data: &[u8]) -> bool {
+    let name: String = name.iter().map(|b| *b as char).collect();
+    voxide_host::worlds_dir().is_some_and(|d| voxide_host::worlds::write(&d, slot, &name, data))
+}
+
+pub fn world_delete(slot: u8) -> bool {
+    voxide_host::worlds_dir().is_some_and(|d| voxide_host::worlds::delete(&d, slot))
+}
+
 /// The PC's own menu is on screen.
 pub fn menu_open() -> bool {
     voxide_host::menu_open()

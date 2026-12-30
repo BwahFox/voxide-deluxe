@@ -1,6 +1,6 @@
 # PC worlds as files, and "convert to PS1"
 
-Asked for by BwahFox, 2026-12-29. Nothing here is built yet.
+Asked for by BwahFox, 2026-12-29. Step 1 is built for worlds; settings, profiles and demos are still on the card file.
 
 ## Worlds
 

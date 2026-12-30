@@ -948,6 +948,10 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     let mut line = [0u8; 32];
                     let mut n = 0;
                     let num = e.slot as usize + 1;
+                    #[cfg(not(target_arch = "mips"))]
+                    let on_card = save::folder::card_slot(e.slot);
+                    #[cfg(not(target_arch = "mips"))]
+                    let num = on_card.map_or(num, |s| s as usize + 1);
                     line[n] = b'0' + (num / 10) as u8;
                     line[n + 1] = b'0' + (num % 10) as u8;
                     line[n + 2] = b' ';
@@ -961,6 +965,11 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     // "1 BLOCKS" would be the common case on the card list.
                     let unit: &[u8] = if e.blocks == 1 { b" BLOCK" } else { b" BLOCKS" };
                     put_bytes(&mut right, &mut rn, unit);
+                    #[cfg(not(target_arch = "mips"))]
+                    if on_card.is_some() {
+                        rn = 0;
+                        put_bytes(&mut right, &mut rn, b"MEMORY CARD");
+                    }
                     let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
                     list_row(font, y, left, right, r == sel);
                 }
@@ -976,7 +985,10 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 text(font, LIST_DETAIL_Y, notice, crate::WARN_INK);
             }
             if list.count == 0 {
-                text(font, 100, "NO SAVE ON THIS CARD", crate::MC_INK);
+                let none = "NO SAVE ON THIS CARD";
+                #[cfg(not(target_arch = "mips"))]
+                let none = if psx_io::ui::worlds_folder() { "NO WORLDS YET" } else { none };
+                text(font, 100, none, crate::MC_INK);
             }
             // The secondary actions: copying a world, the demo list, renaming.
             if list.count != 0 {

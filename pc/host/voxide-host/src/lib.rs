@@ -9,6 +9,7 @@
 
 #[path = "../../../src/sdl.rs"]
 pub mod sdl;
+pub mod worlds;
 mod agent;
 mod gl_gpu;
 mod pc_menu;
@@ -127,6 +128,8 @@ pub struct Config {
     pub frames: u32,
     pub exit_after_frames: bool,
     pub card_path: PathBuf,
+    /// Where worlds are kept as files; none when a card was named.
+    pub worlds_dir: Option<PathBuf>,
     pub assets_dir: Option<PathBuf>,
     pub speed: f64,
     /// Mouse look sensitivity multiplier (1.0 = default).
@@ -186,6 +189,7 @@ impl Default for Config {
             frames: u32::MAX,
             exit_after_frames: false,
             card_path: default_card_path(),
+            worlds_dir: default_worlds_dir(),
             assets_dir: None,
             speed: 1.0,
             mouse_sensitivity: 1.0,
@@ -233,6 +237,19 @@ pub fn default_card_path() -> PathBuf {
         .join("share")
         .join("voxide-pc")
         .join("memorycard.mcd")
+}
+
+/// `$VOXIDE_WORLDS`, else `worlds` beside the default card. `$VOXIDE_CARD` names
+/// a card to play from, as `--card` does.
+fn default_worlds_dir() -> Option<PathBuf> {
+    let set = |k| std::env::var(k).ok().filter(|v: &String| !v.is_empty());
+    if let Some(d) = set("VOXIDE_WORLDS") {
+        return Some(PathBuf::from(d));
+    }
+    if set("VOXIDE_CARD").is_some() {
+        return None;
+    }
+    Some(default_card_path().with_file_name("worlds"))
 }
 
 /// Persistent PC-port settings file (F2 menu):
@@ -1265,6 +1282,10 @@ pub fn set_render_pacing(on: bool) {
 /// True when the clock moves a tick a frame.
 pub fn agent_stepped() -> bool {
     host().agent.is_some() || host().cfg.fixed_ticks
+}
+
+pub fn worlds_dir() -> Option<PathBuf> {
+    host().cfg.worlds_dir.clone()
 }
 
 pub fn menu_open() -> bool {

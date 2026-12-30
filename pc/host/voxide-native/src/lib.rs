@@ -72,6 +72,8 @@ pub fn run_cli(args: &[String], prog: &str) {
     // A new world uses the 1.3 generator unless the caller asks for the
     // shipped 1.2 row (`--classic`), matching CREATE NEW WORLD's default.
     let mut auto_classic = false;
+    // --worlds=DIR, which also holds with a card named: its worlds are listed too.
+    let mut worlds: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -79,9 +81,17 @@ pub fn run_cli(args: &[String], prog: &str) {
                 i += 1;
                 if i < args.len() {
                     cfg.card_path = PathBuf::from(&args[i]);
+                    cfg.worlds_dir = worlds.clone();
                 }
             }
-            a if a.starts_with("--card=") => cfg.card_path = PathBuf::from(&a[7..]),
+            a if a.starts_with("--card=") => {
+                cfg.card_path = PathBuf::from(&a[7..]);
+                cfg.worlds_dir = worlds.clone();
+            }
+            a if a.starts_with("--worlds=") => {
+                worlds = Some(PathBuf::from(&a[9..]));
+                cfg.worlds_dir = worlds.clone();
+            }
             "--shot" => {
                 i += 1;
                 if i < args.len() {

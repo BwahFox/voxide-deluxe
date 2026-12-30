@@ -10,6 +10,8 @@
 //! saves (one-byte counts, no containers or hotbar) still load.
 
 mod load_error;
+#[cfg(not(target_arch = "mips"))]
+pub mod folder;
 pub use load_error::LoadError;
 
 use crate::bstate;
@@ -436,12 +438,53 @@ pub(crate) fn current_name() -> [u8; NAME_BYTES] {
 }
 
 /// All saved worlds the card directory lists, plus its free block count.
-pub const WORLD_CAP: usize = 15;
+pub const WORLD_CAP: usize = if cfg!(target_arch = "mips") { 15 } else { MAX_WORLD_SLOTS + 15 };
 pub struct Worlds {
     pub card: bool,
     pub count: usize,
     pub entries: [WorldEntry; WORLD_CAP],
     pub free: usize,
+}
+
+/// What the list shows of the `len` byte save in BUF (none: it cannot be read).
+#[inline(always)]
+fn describe(slot: u8, blocks: u8, len: usize) -> WorldEntry {
+    let mut name = default_world_name(slot);
+    let mut flags = 0u8;
+    let mut day = 0u32;
+    let mut edits = 0u16;
+    let mut dim = 0u8;
+    let buf = unsafe { &mut BUF[..] };
+    let len = len.min(buf.len());
+    if readable_seq(len).is_some() {
+        let ver = get_u16(buf, 4);
+        if len >= OFF_NAME + NAME_BYTES {
+            name.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
+            name = clean_name(name);
+        }
+        let l = layout(ver);
+        if len >= l.counts + 4 {
+            edits = get_u16(buf, l.counts + 2);
+        }
+        if len > 6 {
+            dim = buf[6].min(crate::world::DIM_VOID);
+        }
+        if len >= OFF_WORLD + 16 {
+            day = get_i32(buf, OFF_WORLD + 12) as u32;
+        }
+        if len > OFF_FLAGS {
+            flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
+        }
+    }
+    WorldEntry {
+        slot,
+        blocks,
+        name,
+        flags,
+        day,
+        edits,
+        dim,
+    }
 }
 
 #[inline(never)]
@@ -461,6 +504,10 @@ pub fn worlds() -> Worlds {
         }; WORLD_CAP],
         free: 0,
     };
+    #[cfg(not(target_arch = "mips"))]
+    if psx_io::ui::worlds_folder() {
+        folder::list(&mut out);
+    }
     let mut c = card();
     match c.is_formatted() {
         Ok(true) => {}
@@ -478,44 +525,13 @@ pub fn worlds() -> Worlds {
         used += list[i].blocks as usize;
         if let Some(slot) = world_slot_of(list[i].name()) {
             if out.count < WORLD_CAP {
-                let mut name = default_world_name(slot);
-                let mut flags = 0u8;
-                let mut day = 0u32;
-                let mut edits = 0u16;
-                let mut dim = 0u8;
                 let buf = unsafe { &mut BUF[..] };
-                if let Ok(len) = c.read(list[i].name(), buf) {
-                    let len = len.min(buf.len());
-                    if readable_seq(len).is_some() {
-                        let ver = get_u16(buf, 4);
-                        if len >= OFF_NAME + NAME_BYTES {
-                            name.copy_from_slice(&buf[OFF_NAME..OFF_NAME + NAME_BYTES]);
-                            name = clean_name(name);
-                        }
-                        let l = layout(ver);
-                        if len >= l.counts + 4 {
-                            edits = get_u16(buf, l.counts + 2);
-                        }
-                        if len > 6 {
-                            dim = buf[6].min(crate::world::DIM_VOID);
-                        }
-                        if len >= OFF_WORLD + 16 {
-                            day = get_i32(buf, OFF_WORLD + 12) as u32;
-                        }
-                        if len > OFF_FLAGS {
-                            flags = buf[OFF_FLAGS] & crate::mode::FLAG_MASK;
-                        }
-                    }
+                let len = c.read(list[i].name(), buf).unwrap_or(0);
+                out.entries[out.count] = describe(slot, list[i].blocks, len);
+                #[cfg(not(target_arch = "mips"))]
+                if psx_io::ui::worlds_folder() {
+                    out.entries[out.count].slot += folder::CARD;
                 }
-                out.entries[out.count] = WorldEntry {
-                    slot,
-                    blocks: list[i].blocks,
-                    name,
-                    flags,
-                    day,
-                    edits,
-                    dim,
-                };
                 out.count += 1;
             }
         }
@@ -695,6 +711,11 @@ pub fn delete_world(slot: u8) -> bool {
     if crate::demo_run::playing() {
         return false;
     }
+    #[cfg(not(target_arch = "mips"))]
+    if psx_io::ui::worlds_folder() {
+        // The card's worlds are not this list's to delete.
+        return folder::card_slot(slot).is_none() && psx_io::ui::world_delete(slot);
+    }
     let mut c = card();
     match c.is_formatted() {
         Ok(true) => {}
@@ -722,9 +743,8 @@ pub fn copy_world(slot: u8) -> Option<&'static str> {
     if crate::demo_run::playing() || busy() {
         return Some("COPY FAILED");
     }
-    let src = world_name(slot);
     let buf = unsafe { &mut BUF[..] };
-    let len = match card().read(world_name_str(&src), buf) {
+    let len = match read_world(slot, buf) {
         Ok(len) if len <= MAX_PAYLOAD => len,
         Err(McError::NoCard) => return Some("NO MEMORY CARD IN SLOT 1"),
         _ => return Some("COPY FAILED"),
@@ -750,9 +770,12 @@ pub fn rename_world(e: &WorldEntry, name: &[u8; NAME_BYTES]) -> Option<&'static 
     if crate::demo_run::playing() || busy() {
         return Some(FAILED);
     }
-    let src = world_name(e.slot);
+    #[cfg(not(target_arch = "mips"))]
+    if folder::card_slot(e.slot).is_some() {
+        return Some("COPY IT FIRST");
+    }
     let buf = unsafe { &mut BUF[..] };
-    let len = match card().read(world_name_str(&src), buf) {
+    let len = match read_world(e.slot, buf) {
         Ok(len) if len <= MAX_PAYLOAD => len,
         Err(McError::NoCard) => return Some("NO MEMORY CARD IN SLOT 1"),
         _ => return Some(FAILED),
@@ -783,6 +806,22 @@ pub fn rename_world(e: &WorldEntry, name: &[u8; NAME_BYTES]) -> Option<&'static 
     buf[OFF_NAME..OFF_NAME + NAME_BYTES].copy_from_slice(&clean_name(*name));
     begin_copy(len, Some(e.slot));
     None
+}
+
+/// Read the save of `slot` into `buf` (BUF).
+#[inline(always)]
+fn read_world(slot: u8, buf: &mut [u8]) -> psx_mc::Result<usize> {
+    #[cfg(not(target_arch = "mips"))]
+    let slot = if psx_io::ui::worlds_folder() {
+        match folder::card_slot(slot) {
+            Some(slot) => slot,
+            None => return folder::read(slot).ok_or(McError::NotFound),
+        }
+    } else {
+        slot
+    };
+    let name = world_name(slot);
+    card().read(world_name_str(&name), buf)
 }
 
 /// Hand the `len` bytes in BUF to the card job, for a free slot or for `over`.
@@ -1106,6 +1145,10 @@ pub enum Probe {
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 pub fn probe() -> Probe {
+    #[cfg(not(target_arch = "mips"))]
+    if folder::any() {
+        return Probe::Save;
+    }
     let mut c = card();
     match c.is_formatted() {
         Err(_) => return Probe::NoCard,
@@ -1757,6 +1800,12 @@ pub fn pump() -> Option<Outcome> {
     if unsafe { REFUSE_SAVE } {
         return fail(Outcome::TooManyEdits);
     }
+    #[cfg(not(target_arch = "mips"))]
+    if busy() && !unsafe { JOB_DEMO }
+        && (folder::on() || psx_io::ui::worlds_folder() && unsafe { JOB_COPY })
+    {
+        return folder::write();
+    }
     let job = unsafe { &mut *core::ptr::addr_of_mut!(JOB) };
     // The job reads the payload out of BUF as it writes it: nothing may touch
     // BUF until the job is done, and every caller holds the screen until then.
@@ -2251,12 +2300,23 @@ pub fn load(
     slot: u8,
     tick: &mut dyn FnMut(usize, usize),
 ) -> Option<(u8, WorldMeta)> {
+    #[cfg(not(target_arch = "mips"))]
+    let (slot, in_folder, from_card) = match folder::card_slot(slot) {
+        Some(slot) => (slot, false, true),
+        None => (slot, psx_io::ui::worlds_folder(), false),
+    };
+    #[cfg(target_arch = "mips")]
+    let in_folder = false;
     let name_bytes = world_name(slot);
     let name = world_name_str(&name_bytes);
     let buf = unsafe { &mut BUF[..] };
     let mut card = Card::new(PacedCard::new(tick));
-    size_bar(&mut card, name);
-    let len = failure.observe(card.read(name, buf))?.min(buf.len());
+    let len = if in_folder {
+        failure.observe(read_world(slot, buf))?
+    } else {
+        size_bar(&mut card, name);
+        failure.observe(card.read(name, buf))?.min(buf.len())
+    };
     let Some(seq) = readable_seq(len) else {
         *failure = LoadError::Unreadable;
         return None;
@@ -2316,6 +2376,12 @@ pub fn load(
             REGION = at;
             TABLE = table;
             OWNED = true;
+            // From the card into the folder: the first save finds it a place.
+            #[cfg(not(target_arch = "mips"))]
+            if from_card && regions <= 1 {
+                CUR_SLOT = None;
+                OWNED = false;
+            }
         }
         if part != 0 {
             read_region(&buf[len..len + part]);

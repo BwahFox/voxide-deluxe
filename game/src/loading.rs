@@ -335,6 +335,14 @@ fn centred(font: &FontAtlas, y: i16, text: &str, color: (u8, u8, u8)) {
 /// fit a 40-column screen with margins.
 #[optimize(size)]
 fn card_lines(kind: Kind) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+    #[cfg(not(target_arch = "mips"))]
+    if psx_io::ui::worlds_folder() {
+        match kind {
+            Kind::Save => return Some(("Saving world...", "", "", "")),
+            Kind::Load => return Some(("Loading world...", "", "", "")),
+            _ => {}
+        }
+    }
     match kind {
         Kind::Save => Some((
             "Saving world to",

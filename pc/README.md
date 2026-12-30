@@ -102,6 +102,19 @@ An SDL gamepad is also supported: `A` = Cross, `B` = Circle, `X` = Square,
 `Y` = Triangle, Back = Select, Start = Start, stick clicks = L3/R3, bumpers =
 L1/R1, triggers = L2/R2, D-pad and both sticks map to the DualShock controls.
 
+### Worlds
+
+Worlds are files in `~/.local/share/voxide-pc/worlds`, a folder each, such as
+`01 CASTLETN/world.voxs`; the save before the last is kept as `world.voxs.bak`.
+Copy, back up or share the folder as you like. `--worlds=DIR` or
+`VOXIDE_WORLDS` puts them somewhere else.
+
+Worlds on the memory card file beside it (`memorycard.mcd`) are listed too, as
+MEMORY CARD. Playing and saving one, or COPY, makes a folder of it; the one on
+the card stays as it is, and is not deleted or renamed from here. Settings,
+profiles and demos are still on the card file. With `--card FILE` everything is
+on that card, as on the console, and no folder is used.
+
 ### Splitscreen
 
 SPLITSCREEN on the title starts `voxide-pc-split`, which `make pc` puts beside
