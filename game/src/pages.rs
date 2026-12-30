@@ -322,7 +322,7 @@ struct Ctx {
 }
 
 impl Ctx {
-    fn new() -> Self {
+    const fn new() -> Self {
         Ctx { cz: 0, x: 0, z: 0, top: -1, rows: [31, 30, 32, 29], pal: [0; PAL], np: 0, shapes: [0; 32] }
     }
 }
@@ -529,10 +529,49 @@ pub struct Store {
     at: (i32, i32, u8),
     waited: u8,
     settled: bool,
+    /// Counts what would trip up a `Peek`: pages moved, the coder used.
+    stamp: u32,
     /// Sorts blocks into the kinds `for_kinds` can ask for. None is all of them.
     pub tag: Option<fn(u8) -> u8>,
     odds: [u16; ODDS],
     arena: [u8; ARENA],
+}
+
+/// How far `Store::peek` has got.
+pub struct Peek {
+    area: Area,
+    on: bool,
+    stamp: u32,
+    i: usize,
+    end: usize,
+    left: u16,
+    at: usize,
+    code: u32,
+    range: u32,
+    ctx: Ctx,
+    rec: Rec,
+}
+
+impl Peek {
+    pub const fn new() -> Self {
+        Peek {
+            area: NOWHERE,
+            on: false,
+            stamp: 0,
+            i: 0,
+            end: 0,
+            left: 0,
+            at: 0,
+            code: 0,
+            range: 0,
+            ctx: Ctx::new(),
+            rec: EMPTY_REC,
+        }
+    }
+    pub fn start(&mut self, dim: u8, cx: i32, cz: i32) {
+        self.on = false;
+        self.area = Area { dim, x0: cx * 16, x1: cx * 16 + 15, z0: cz * 16, z1: cz * 16 + 15 };
+    }
 }
 
 impl Store {
@@ -551,6 +590,7 @@ impl Store {
             at: (0, 0, 0),
             waited: 0,
             settled: false,
+            stamp: 0,
             tag: None,
             odds: [0; ODDS],
             arena: [0; ARENA],
@@ -600,6 +640,7 @@ impl Store {
         if self.np == PAGES {
             return None;
         }
+        self.stamp = self.stamp.wrapping_add(1);
         let n = self.np;
         self.key.copy_within(i..n, i + 1);
         self.len.copy_within(i..n, i + 1);
@@ -618,6 +659,7 @@ impl Store {
 
     #[optimize(size)]
     fn drop_page(&mut self, i: usize) {
+        self.stamp = self.stamp.wrapping_add(1);
         let n = self.np;
         self.key.copy_within(i + 1..n, i);
         self.len.copy_within(i + 1..n, i);
@@ -682,6 +724,7 @@ impl Store {
     /// Every packed record of page `i`, in order. Damaged bytes give wrong
     /// records, never a stray access.
     fn unpack(&mut self, i: usize, f: &mut dyn FnMut(&Rec)) {
+        self.stamp = self.stamp.wrapping_add(1);
         let (_, hcx, hcz) = self.place(i);
         let at = self.offset(i);
         let mut io = Take::new(&self.arena[at..at + self.len[i] as usize]);
@@ -708,6 +751,7 @@ impl Store {
         if self.hot.n + n > self.cap() {
             return false;
         }
+        self.stamp = self.stamp.wrapping_add(1);
         let (dim, hcx, hcz) = self.place(i);
         let (a, b) = self.span(i);
         let at = self.offset(i);
@@ -758,6 +802,7 @@ impl Store {
         if !self.load(i) {
             return false;
         }
+        self.stamp = self.stamp.wrapping_add(1);
         let (_, hcx, hcz) = self.place(i);
         let (a, b) = self.span(i);
         self.odds = pageodds::START;
@@ -825,6 +870,7 @@ impl Store {
             hot.dim_n[dim as usize] -= (b - a) as u16;
         }
         self.key[i] &= !LOADED;
+        self.stamp = self.stamp.wrapping_add(1);
         if self.cnt[i] == 0 && self.key[i] & (PROT * 15) == 0 {
             self.drop_page(i);
         }
@@ -1314,14 +1360,84 @@ impl Store {
         self.hot.chunk_has_edits(dim, cx, cz)
     }
 
-    /// `for_chunk` that leaves the pages as they are: for the far view, which
-    /// must not change what is unpacked when.
-    #[optimize(size)]
-    pub fn peek_chunk(&mut self, dim: u8, cx: i32, cz: i32, f: &mut dyn FnMut(i32, i32, i32, u8)) {
-        self.packed_chunk(dim, cx, cz, f);
-        self.hot.for_chunk(dim, cx, cz, |x, y, z, b| {
-            f(cx * 16 + x as i32, y as i32, cz * 16 + z as i32, b)
-        });
+    /// `for_chunk` a little at a time, leaving the pages as they are: for the
+    /// far view, which must not change what is unpacked when. `f` gets boxes,
+    /// first and last cell. True once it is through; a store that changed in
+    /// between is gone through from the start again.
+    #[inline(never)]
+    pub fn peek(&mut self, p: &mut Peek, work: usize, f: &mut dyn FnMut([i32; 3], [i32; 3], u8)) -> bool {
+        let a = p.area;
+        let (cx, cz) = (a.x0 >> 4, a.z0 >> 4);
+        if !p.on || p.stamp != self.stamp {
+            (p.i, p.end) = self.columns(&a);
+            p.on = true;
+            p.left = 0;
+            p.stamp = self.stamp;
+        }
+        let mut give = |r: &Rec| {
+            if let Some(c) = clipped_to_chunk(r, cx, cz) {
+                if c.kind == 0 {
+                    f([c.x0, c.y0, c.z0], [c.x1, c.y1, c.z1], c.blk);
+                } else {
+                    cells(&c, &mut |x, y, z| f([x, y, z], [x, y, z], c.blk));
+                }
+            }
+        };
+        let mut work = work;
+        while p.i < p.end {
+            let i = p.i;
+            if p.left == 0 {
+                if self.key[i] & LOADED != 0 || self.cnt[i] == 0 || !self.touches(i, &a) {
+                    p.i += 1;
+                    continue;
+                }
+                let at = self.offset(i);
+                let t = Take::new(&self.arena[at..at + self.len[i] as usize]);
+                (p.at, p.code, p.range) = (t.at, t.code, t.range);
+                self.odds = pageodds::START;
+                p.ctx = Ctx::new();
+                p.rec = EMPTY_REC;
+                p.left = self.cnt[i];
+            }
+            let (_, hcx, hcz) = self.place(i);
+            let at = self.offset(i);
+            let mut io = Take { src: &self.arena[at..at + self.len[i] as usize], at: p.at, code: p.code, range: p.range };
+            while p.left > 0 && work > 0 {
+                code(&mut io, &mut self.odds, &mut p.ctx, hcx, hcz, &mut p.rec);
+                if encodable(&p.rec) {
+                    give(&p.rec);
+                }
+                p.left -= 1;
+                work -= 1;
+            }
+            (p.at, p.code, p.range) = (io.at, io.code, io.range);
+            if p.left > 0 {
+                return false;
+            }
+            p.i += 1;
+            if work == 0 {
+                return false;
+            }
+        }
+        let hot = &self.hot;
+        let end = hot.dim_end(a.dim);
+        let mut hcx = (a.x0 - MAX_EXT) >> 4;
+        while hcx <= cx {
+            if let Some((lo, hi)) = hot.window(hcx, a.x0, a.z0, a.z1) {
+                let mut i = hot.lower_bound_home(a.dim, hcx, lo);
+                while i < end {
+                    let r = hot.get_rec(i);
+                    if (r.x0 >> 4) != hcx || (r.z0 >> 4) > hi {
+                        break;
+                    }
+                    give(&r);
+                    i += 1;
+                }
+            }
+            hcx += 1;
+        }
+        p.on = false;
+        true
     }
 
     /// Every edited cell, as `Edits::for_each`.

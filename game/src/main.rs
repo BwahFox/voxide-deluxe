@@ -5604,14 +5604,11 @@ pub fn main() {
             telemetry::stage_begin(ST_R_WORLD);
             let held_torch = player.selected == TORCH
                 || unsafe { STOCK.offhand.item == TORCH && !STOCK.offhand.is_empty() };
-            let (_world_quads, _face_work) = render_world(&cam, held_torch);
+            let (world_quads, _face_work) = render_world(&cam, held_torch);
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
             draw_sign_text(&cam, &font);
-            if world::lod::ON && unsafe { FAR_UP } {
-                far_view(&cam);
-            }
             if !render_only {
                 plant_adaptive_update(unsafe { PLANT_CROSS_N });
             }
@@ -5624,6 +5621,10 @@ pub fn main() {
                 avatar::render(&cam);
             }
             telemetry::stage_end(ST_R_MOBS);
+            if world::lod::ON && unsafe { FAR_UP } {
+                // SAFETY: as the other passes; nothing it calls has a stack this deep.
+                unsafe { FullStack::run(|| far_view(&cam, world_quads - NEAR_TRI_N)) };
+            }
             // Spend streaming work only from the headroom left by the current world
             // pass. Heavy terrain gets no extra work this frame; moderate terrain
             // gets one slice; cheap views get two. This breaks the old feedback loop
@@ -5640,7 +5641,7 @@ pub fn main() {
                 advance_streaming(LIVE_STREAM || !demo_run::input_semantic());
             }
             if world::lod::ON {
-                far_build();
+                world::lod::build_until(STREAM_END, FRAME_TICKS - STREAM_TAIL);
             }
             telemetry::stage_end(ST_MESH);
             telemetry::stage_end(ST_RENDER);
@@ -16900,7 +16901,7 @@ fn ui_alloc(words: usize) -> *mut u32 {
 static mut FAR_UP: bool = false;
 
 #[inline(never)]
-fn far_view(cam: &Camera) {
+fn far_view(cam: &Camera, quads: usize) {
     let h = ground_haze(unsafe { LIGHT });
     let c = unsafe { CAVE } as i32;
     let haze = (
@@ -16908,24 +16909,27 @@ fn far_view(cam: &Camera) {
         lerp_u8(h.1 as i32, CAVE_FOG.1 as i32, c, 255),
         lerp_u8(h.2 as i32, CAVE_FOG.2 as i32, c, 255),
     );
-    unsafe { world::lod::draw(cam, &CAM_ROWS, RENDER_ARENA, haze, FRAME_TICKS - 40_000) };
-}
-
-/// Far chunks are built with what the frame has left. They are only ever looked
-/// at, so a recorded take does not mind when they turn up.
-#[inline(never)]
-fn far_build() {
-    let mut est = unsafe { FAR_EST };
-    while slack::used() + est < STREAM_END {
-        let t = slack::used();
-        if !world::lod::build_one() {
-            break;
-        }
-        est = (slack::used() - t).max(est - est / 8);
+    unsafe {
+        let arena = RENDER_ARENA;
+        let room = &mut *core::ptr::addr_of_mut!(FAR_ROOM);
+        room[0] = far_spare(QUADS[arena].as_mut_ptr() as usize, quads * 44, MAX_QUADS * 44);
+        room[1] = far_spare(PLANT_QUADS[arena].as_mut_ptr() as usize, PLANT_N * 44, MAX_PLANT_QUADS * 44);
+        room[2] = far_spare(NEAR_TRIS[arena].as_mut_ptr() as usize, NEAR_TRI_N * 44, MAX_NEAR_TRIS * 44);
+        room[3] = far_spare(AO_QUADS[arena].as_mut_ptr() as usize, AO_N * 56, MAX_AO_QUADS * 56);
+        world::lod::draw(cam, &CAM_ROWS, arena, haze, FRAME_TICKS - 40_000, room);
     }
-    unsafe { FAR_EST = est.min(STREAM_END / 2) };
 }
-static mut FAR_EST: u32 = 20_000;
+static mut FAR_ROOM: [world::lod::Spare; 4] =
+    [world::lod::Spare { at: core::ptr::null_mut(), end: core::ptr::null_mut() }; 4];
+const _: () = assert!(core::mem::size_of::<QuadTexturedMaterial>() == 44);
+const _: () = assert!(core::mem::size_of::<TriTexturedGouraud>() == 44);
+const _: () = assert!(core::mem::size_of::<QuadTexturedGouraud>() == 56);
+
+/// What a packet pool has after the bytes used of it.
+#[inline(never)]
+fn far_spare(pool: usize, used: usize, of: usize) -> world::lod::Spare {
+    world::lod::Spare { at: (pool + used.min(of)) as *mut u32, end: (pool + of) as *mut u32 }
+}
 
 /// Copy SDK-generated GP0 words into the arena retained until its DMA fence.
 fn ui_packet(words: &[u32]) -> bool {
