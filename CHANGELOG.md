@@ -77,6 +77,30 @@
   one limit any more.
 - Blasts, and shapes joined by an edit, no longer change blocks they should not.
 
+On the PC:
+
+- **Online play** (experimental). Anyone can host with the new `voxide-server`
+  program; SERVERS on the title joins. The host sets the number of players, 8
+  unless changed, and a password is asked for unless the host turns that off.
+  Play is not encrypted. T is chat, and the host can list, kick, save and stop.
+  You hear players near you. The jukebox and the settings cannot be used while
+  online, and everyone sees a short loading screen when somebody joins or
+  leaves. How to host: `docs/PC-SERVER.md`.
+- **Splitscreen.** Player 1 has the keyboard and mouse, player 2 a gamepad.
+- **See twice as far**: 32 blocks instead of the console's 16, and up to 128, in
+  VIDEO SETTINGS. A splitscreen half sees three quarters of it.
+- **Worlds are files in a folder**, one folder a world. Worlds on a memory card
+  image are still listed, and saving one makes a folder of it; the card keeps
+  its own copy. Settings, profiles and demos stay on the card image.
+- **Room for much bigger worlds**: over seven times the console's edits, and 255
+  chests and 255 furnaces instead of 24 and 8. A world too big for the console
+  says PC ONLY in WORLDS.
+- **PS1 MODE**, for each world, keeps it within the console's limits. It is on
+  for worlds that come from a card.
+- **MOVE TO PS1**: R1 on a world in WORLDS shows what is over the limits, lets
+  you pick chunks, chests and furnaces to reset from lists or a map, and writes
+  a new memory card image. The PC world is not changed.
+
 Before 1.5.0 is released:
 
 - [ ] Play it on a real console: Castle Town, a long save, renaming, swapping
@@ -84,6 +108,8 @@ Before 1.5.0 is released:
       say CARD REMOVED, keep the world, and save when tried again).
 - [ ] Push `main` and `pc-port`; GitHub's demo audit must pass with DEMO8's new
       tape.
+- [ ] PC: play online between two computers, and once over the internet; play
+      splitscreen in a real window with two gamepads.
 
 ## 1.4.0 | 2026-12-28
 
