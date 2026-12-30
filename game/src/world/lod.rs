@@ -52,6 +52,14 @@ pub const FAR: i32 = (R * CW - 4) * BLOCK;
 const SKIP: i32 = FAR_SIDE_Z - BLOCK / 2;
 /// Nearer than this a corner is not projected; the face is cut first.
 const CUT: i32 = 5 * BLOCK;
+/// Chunks with something nearer than this have their faces' corners looked at.
+/// Past it, one on screen has them all within the GTE's reach and the GPU's.
+const CLOSE: i32 = 20 * BLOCK;
+/// Taller faces are looked at wherever they are: the GPU draws nothing that is
+/// over 511 lines high.
+const TALL: u32 = 24;
+/// From a chunk's middle to a corner, and some.
+const HALF: i32 = 12 * BLOCK;
 
 const OT_LEN: usize = if ON { 256 } else { 2 };
 /// Corner depths summed, to a slot: OTZ = sum * ZSF4 >> 12.
@@ -82,9 +90,11 @@ struct Slot {
     /// log2 of the cell width it was built with; NONE when empty.
     level: u8,
     stale: bool,
+    /// Blocks from the floor to over its highest shape.
+    top: u8,
 }
 static mut RING: [Slot; SLOTS] =
-    [Slot { cx: 0, cz: 0, start: 0, n: [0; KINDS], level: NONE, stale: false }; SLOTS];
+    [Slot { cx: 0, cz: 0, start: 0, n: [0; KINDS], level: NONE, stale: false, top: 0 }; SLOTS];
 /// The faces lie at the end of the card buffer (`save::idle`), which is only in
 /// use while something is saved, loaded or listed. Room for CAP of them; 0 when
 /// it was taken back, and then the ring is empty.
@@ -579,6 +589,24 @@ fn count(s: &Slot) -> usize {
     n
 }
 
+/// Blocks from the floor to over the highest of a chunk's shapes.
+#[optimize(size)]
+fn highest(s: &Slot) -> u8 {
+    let (mut f, mut top) = (s.start as usize, 0);
+    for k in 0..KINDS {
+        for _ in 0..s.n[k] {
+            let w = unsafe { *FACES.add(f) };
+            f += 1;
+            top = top.max(match k {
+                0 => w >> 12 & 0xFF,
+                5 => (w >> 8) + 6,
+                _ => (w >> 10 & 127) + (w >> 17 & 127),
+            });
+        }
+    }
+    top.min(255) as u8
+}
+
 /// The most faces one chunk may take.
 const MOST: usize = 400;
 
@@ -587,7 +615,8 @@ fn finish(j: &mut Job) {
     unsafe {
         let (cx, cz) = j.at;
         let s = at(cx, cz);
-        RING[s] = Slot { cx: cx as i16, cz: cz as i16, start: USED as u16, n: j.n, level: j.level, stale: false };
+        RING[s] = Slot { cx: cx as i16, cz: cz as i16, start: USED as u16, n: j.n, level: j.level, stale: false, top: 0 };
+        RING[s].top = highest(&RING[s]);
         ORDER[ORDERED] = (s as u16, USED as u16);
         ORDERED += 1;
         USED = j.out.at;
@@ -1584,13 +1613,9 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
                 }
             }
             let zc = z0 + i * sy + j * cy;
-            const HALF: i32 = 12 * BLOCK;
-            if zc + HALF < SKIP {
-                continue;
-            }
-            // Off to a side: a little wider than the view (PROJ_H to 160).
             let xc = x0 + i * cy - j * sy;
-            if xc.abs() - HALF > zc + HALF {
+            // Level, most of what is behind or aside goes without a look at it.
+            if cam.sp.abs() < 256 && (zc + HALF < 0 || xc.abs() - 2 * HALF > zc + 2 * HALF) {
                 continue;
             }
             let (mut x, mut z) = (px_n + i, pz_n + j);
@@ -1605,9 +1630,19 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
                 z -= n;
             }
             let s = &*(&raw const RING as *const Slot).add((z * n + x) as usize);
-            if s.level != NONE && s.cx as i32 == px + i && s.cz as i32 == pz + j && chunk_seen(cam, zc, xc) {
-                chunk(cam, rows, s, zc, &mut pen);
+            if s.level == NONE || s.cx as i32 != px + i || s.cz as i32 != pz + j {
+                continue;
             }
+            // How far ahead its nearest and farthest corners can be: a camera
+            // that looks up or down turns height into distance.
+            let (foot, head) = (-cam.y * cam.sp, (s.top as i32 * BLOCK - cam.y) * cam.sp);
+            let far = (zc + HALF) * cam.cp + foot.max(head) >> 12;
+            let near = (zc - HALF) * cam.cp + foot.min(head) >> 12;
+            // Off to a side: a little wider than the view (PROJ_H to 160).
+            if far < SKIP || xc.abs() - HALF > far + HALF || !chunk_seen(cam, zc, xc) {
+                continue;
+            }
+            chunk(cam, rows, s, near < CLOSE, &mut pen);
         }
         // Farther again after a while with time for it.
         if REACH < R && PAUSE == 0 && crate::slack::busy() + RING_TICKS < limit {
@@ -1714,13 +1749,10 @@ static NEAREST: [(i8, i8); SLOTS] = {
 };
 
 #[inline(never)]
-fn chunk(cam: &Camera, rows: &[[i32; 3]; 3], s: &Slot, zc: i32, pen: &mut Pen) {
+fn chunk(cam: &Camera, rows: &[[i32; 3]; 3], s: &Slot, near: bool, pen: &mut Pen) {
     unsafe {
         let (cx, cz) = (s.cx as i32, s.cz as i32);
-        let r = 12 * BLOCK;
         let (ox, oz) = (cx * CW * BLOCK - cam.x, cz * CW * BLOCK - cam.z);
-        // A pitched view brings a tall chunk nearer than its middle is.
-        let near = zc - r - (cam.sp.abs() * (CH * BLOCK) >> 12) < SKIP + BLOCK;
         let oy = -cam.y;
         let mut t = [0i32; 3];
         let mut k = 0;
@@ -1791,10 +1823,15 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
                 let y1 = y0 + ((w >> 17 & 127) << 22);
                 let y0 = y0.wrapping_sub(LAP << 16);
                 let c = *lit.add((w >> 24) as usize);
-                if kind < 2 {
-                    emit::<NEAR>([y1 | p, y1 | p, y0 | p, y0 | p], [a0, a1, a0, a1], c, pen);
+                let (xy, z) = if kind < 2 {
+                    ([y1 | p, y1 | p, y0 | p, y0 | p], [a0, a1, a0, a1])
                 } else {
-                    emit::<NEAR>([y1 | a0, y1 | a1, y0 | a0, y0 | a1], [p, p, p, p], c, pen);
+                    ([y1 | a0, y1 | a1, y0 | a0, y0 | a1], [p, p, p, p])
+                };
+                if !NEAR && w >> 17 & 127 > TALL {
+                    close(&xy, &z, c, pen);
+                } else {
+                    emit::<NEAR>(xy, z, c, pen);
                 }
             }
             kind += 1;
@@ -1908,6 +1945,9 @@ fn project<const NEAR: bool>(xy: &[u32; 4], z: &[u32; 4], colour: u32, pen: &mut
         if (a & b & c & d | past) & 0x8000_8000 != 0 {
             return true;
         }
+        if NEAR && bent([a, b, c, d]) {
+            return false;
+        }
         psx_gte::ops::average_z4();
         let mut p = pen.at;
         if p >= pen.end {
@@ -1930,6 +1970,20 @@ fn project<const NEAR: bool>(xy: &[u32; 4], z: &[u32; 4], colour: u32, pen: &mut
         p.add(1).write(read_data!(22));
         true
     }
+}
+/// Is a corner past what the GTE can say (it stops at -1024 and 1023, which
+/// bends the face), or is the face over the GPU's 1023 by 511?
+#[inline(never)]
+fn bent(p: [u32; 4]) -> bool {
+    let (mut x0, mut x1, mut y0, mut y1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+    for v in p {
+        let (x, y) = (v as i16 as i32, v as i32 >> 16);
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    x0 <= -1024 || y0 <= -1024 || x1 >= 1023 || y1 >= 1023 || x1 - x0 > 1023 || y1 - y0 > 511
 }
 /// How far a face reaches past its edges, so that no sky shows between two that
 /// only nearly meet once they are rounded to pixels.
@@ -1957,7 +2011,8 @@ fn next_room(pen: &mut Pen) -> *mut u32 {
 /// blocks, of which the near ones are left out (`SKIP`) or too near to draw.
 #[inline(never)]
 fn cut(xy: &[u32; 4], z: &[u32; 4], colour: u32, pen: &mut Pen) {
-    let c = |i: usize| [xy[i] as i16 as i32, (xy[i] >> 16) as i32, z[i] as i32];
+    // Signed: a side that starts at the floor reaches `LAP` under it.
+    let c = |i: usize| [xy[i] as i16 as i32, xy[i] as i32 >> 16, z[i] as i16 as i32];
     let (o, a, b) = (c(0), c(1), c(2));
     let across = [a[0] - o[0], a[1] - o[1], a[2] - o[2]];
     let down = [b[0] - o[0], b[1] - o[1], b[2] - o[2]];
