@@ -378,7 +378,7 @@ fn blk_alloc(s: usize, need: usize, keep: bool) -> bool {
         let mut order = [0usize; NCHUNKS];
         let mut nl = 0;
         let mut q = 0;
-        while q < NCHUNKS {
+        while q < chunks() {
             if RCAP[q] != 0 {
                 let mut k = nl;
                 while k > 0 && RBASE[order[k - 1]] > RBASE[q] {
@@ -451,7 +451,7 @@ fn blk_alloc(s: usize, need: usize, keep: bool) -> bool {
             reverse(bs + cs, cur);
             reverse(bs, cur);
             let mut q = 0;
-            while q < NCHUNKS {
+            while q < chunks() {
                 if q != s && RCAP[q] != 0 && RBASE[q] as usize > bs {
                     RBASE[q] -= cs as u32;
                 }
@@ -758,7 +758,7 @@ pub(super) fn self_test_once() {
             return;
         }
         let mut s = 0;
-        while s < NCHUNKS {
+        while s < chunks() {
             if !CHUNKS[s].loaded {
                 return;
             }
@@ -783,7 +783,7 @@ fn self_test() {
     unsafe {
         let mut before = [0u32; NCHUNKS];
         let mut s = 0;
-        while s < NCHUNKS {
+        while s < chunks() {
             if CHUNKS[s].loaded {
                 before[s] = chunk_hash(s);
             }
@@ -798,7 +798,7 @@ fn self_test() {
         let mut saved = [[0u8; CHU]; 12];
         let mut done = 0;
         let mut s = 0;
-        while s < NCHUNKS && done < 1 {
+        while s < chunks() && done < 1 {
             if CHUNKS[s].loaded {
                 let mut c = 0;
                 while c < 12 {
@@ -843,7 +843,7 @@ fn self_test() {
             s += 1;
         }
         let mut s = 0;
-        while s < NCHUNKS {
+        while s < chunks() {
             if CHUNKS[s].loaded && chunk_hash(s) != before[s] {
                 bad += 1;
             }

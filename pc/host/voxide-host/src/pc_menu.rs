@@ -9,7 +9,7 @@ pub const PAGE_VIDEO: usize = 0;
 pub const PAGE_CONTROLS: usize = 1;
 pub const PAGE_KEYS: usize = 2;
 
-pub const VIDEO_ROWS: usize = 8;
+pub const VIDEO_ROWS: usize = 9;
 pub const CONTROL_ROWS: usize = 4;
 pub const KEY_ROWS: usize = KEY_ACTIONS + 1;
 const KEY_VIS_ROWS: usize = 14;
@@ -204,6 +204,12 @@ fn activate(menu: &mut PcMenu, cfg: &mut Config, dir: i32) -> MenuResult {
                 let idx = RATES.iter().position(|&r| r == cur).unwrap_or(0) as i32;
                 let next = wrap_add(idx, dir, RATES.len() as i32) as usize;
                 cfg.fps_limit = RATES[next];
+                changed = true;
+            }
+            8 => {
+                const FAR: [u16; 6] = [16, 32, 48, 64, 96, 128];
+                let idx = FAR.iter().position(|&r| r >= cfg.render_distance).unwrap_or(1) as i32;
+                cfg.render_distance = FAR[wrap_add(idx, dir, FAR.len() as i32) as usize];
                 changed = true;
             }
             _ => redraw = false,
@@ -653,6 +659,13 @@ pub fn draw_overlay(argb: &mut [u32], w: usize, h: usize, cfg: &Config, menu: &P
                     match cfg.fps_limit {
                         0 => "UNLIMITED".to_string(),
                         60 => "60 (PS1)".to_string(),
+                        n => format!("{}", n),
+                    },
+                ),
+                (
+                    "RENDER DISTANCE",
+                    match cfg.render_distance {
+                        16 => "16 (PS1)".to_string(),
                         n => format!("{}", n),
                     },
                 ),

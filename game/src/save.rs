@@ -2503,7 +2503,7 @@ pub fn apply_edits() {
     let dim = crate::world::dimension();
     let (bx, bz) = crate::world::centre();
     // Only the loaded ring has blocks to set; circuits further off are noted.
-    let r = crate::world::GRID * 16;
+    let r = crate::far::grid() * 16;
     unsafe {
         EDITS.for_near(dim, bx - r, bx + r, bz - r, bz + r, crate::TAG_CIRCUIT, &mut |d, x, y, z, b| {
             if d == dim {

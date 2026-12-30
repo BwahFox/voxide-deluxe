@@ -9,23 +9,24 @@
 //! multiplies. Pure arithmetic, so the host tests check it with rustc.
 
 /// Blocks each way from the camera's that a table covers.
-pub const N: i32 = 2 * (crate::DRAW_BLOCKS + 1) + 2;
+pub const N: i32 = 2 * (crate::far::MAX_BLOCKS + 1) + 2;
+pub use crate::far::{Cell, Long};
 pub const LEN: usize = 2 * N as usize + 1;
 /// Fixed point: 1024 to the block.
 pub const ONE: i32 = 1024;
 /// Rounding slack added on every side.
-const SLACK: i32 = 96;
+const SLACK: i32 = if N < 64 { 96 } else { 96 + 2 * N }; // the steps' rounding adds up
 
 /// Cells seen on one plane, inclusive, counted from the camera's block. Empty
 /// when `a0 > a1`.
 #[derive(Copy, Clone)]
 pub struct Rect {
-    pub a0: i8,
-    pub a1: i8,
-    pub b0: i8,
-    pub b1: i8,
+    pub a0: Cell,
+    pub a1: Cell,
+    pub b0: Cell,
+    pub b1: Cell,
 }
-pub const EMPTY: Rect = Rect { a0: 127, a1: -128, b0: 127, b1: -128 };
+pub const EMPTY: Rect = Rect { a0: Cell::MAX, a1: Cell::MIN, b0: Cell::MAX, b1: Cell::MIN };
 
 /// `T[axis][k + N]`: the plane `axis` = k. `a` and `b` are the other two axes
 /// in x, y, z order except that x-planes take y first (as the mesher does).
@@ -67,8 +68,8 @@ pub fn build(t: &mut Table, spans: &mut Spans, eye: [i32; 3], corners: &[[i32; 3
                 let (mut va, mut vb, mut sa, mut sb) = (lo[a], lo[b], 0, 0);
                 if d != 0 {
                     let f = k * ONE - lo[axis];
-                    va += f * da / d;
-                    vb += f * db / d;
+                    va += (f as Long * da as Long / d as Long) as i32;
+                    vb += (f as Long * db as Long / d as Long) as i32;
                     if k < last {
                         sa = da * ONE / d;
                         sb = db * ONE / d;
@@ -77,14 +78,14 @@ pub fn build(t: &mut Table, spans: &mut Spans, eye: [i32; 3], corners: &[[i32; 3
                 let mut at = (k + N) as usize;
                 while k <= last {
                     let r = unsafe { row.get_unchecked_mut(at) };
-                    let (l, h) = (((va - SLACK) >> 10) as i8, ((va + SLACK) >> 10) as i8);
+                    let (l, h) = (((va - SLACK) >> 10) as Cell, ((va + SLACK) >> 10) as Cell);
                     if l < r.a0 {
                         r.a0 = l;
                     }
                     if h > r.a1 {
                         r.a1 = h;
                     }
-                    let (l, h) = (((vb - SLACK) >> 10) as i8, ((vb + SLACK) >> 10) as i8);
+                    let (l, h) = (((vb - SLACK) >> 10) as Cell, ((vb + SLACK) >> 10) as Cell);
                     if l < r.b0 {
                         r.b0 = l;
                     }

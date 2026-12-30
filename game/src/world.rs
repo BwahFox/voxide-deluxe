@@ -7,11 +7,11 @@
 //! visible-face mesh (rebuilt on gen/edit, never per frame); the renderer walks
 //! only chunks that pass a cheap distance + horizontal-frustum cull.
 
+use crate::far;
 use crate::flame;
 use crate::light;
 use crate::{
-    floor_div, Camera, AIR, BLOCK, CACTUS, CLAY, COAL_ORE, DIAMOND_ORE, DIRS, DIRT, FAR_SIDE_Z,
-    FAR_TREE_SIDE_Z, FAR_Z, FLOWER_R, FLOWER_Y, GOLD_ORE, GRASS, IRON_ORE, LAVA, LEAVES, PROJ_H,
+    floor_div, Camera, AIR, BLOCK, CACTUS, CLAY, COAL_ORE, DIAMOND_ORE, DIRS, DIRT, FLOWER_R, FLOWER_Y, GOLD_ORE, GRASS, IRON_ORE, LAVA, LEAVES, PROJ_H,
     SAND, SAPLING, SNOW, STONE, TALL_GRASS, WATER, WHEAT, WHEAT_RIPE, WOOD,
 };
 use crate::{
@@ -242,9 +242,68 @@ pub const CH: i32 = 128;
 const CWU: usize = 16;
 const CHU: usize = 128;
 const CHUNK_VOL: usize = CWU * CWU * CHU; // 32768
-pub const GRID: i32 = 3; // 3x3 loaded ring (~48 blocks); render ring is 3x3
-const GRIDU: usize = 3;
-const NCHUNKS: usize = if crate::duo::ON { 12 } else { GRIDU * GRIDU }; // 9 for one player
+/// The widest the loaded square gets, in chunks (far.rs): 3x3 on the
+/// PlayStation, ~48 blocks; the render ring is all of it.
+pub const GRID_MAX: i32 = 2 * ((far::MAX_BLOCKS + 15) / 16) + 1;
+/// Room for chunks, and how many of the slots are in use.
+const NCHUNKS: usize = if !cfg!(target_arch = "mips") {
+    340
+} else if crate::duo::ON {
+    12
+} else {
+    (GRID_MAX * GRID_MAX) as usize // 9
+};
+#[inline(always)]
+fn chunks() -> usize {
+    if cfg!(target_arch = "mips") {
+        NCHUNKS
+    } else if !crate::duo::ON {
+        (far::grid() * far::grid()) as usize
+    } else if far::blocks() == crate::DRAW_BLOCKS {
+        12
+    } else {
+        NCHUNKS
+    }
+}
+#[inline(always)]
+fn pool() -> usize {
+    chunks() + 1
+}
+/// A set of chunk slots.
+#[derive(Clone, Copy)]
+struct Slots([u32; (NCHUNKS + 31) / 32]);
+impl Slots {
+    const NONE: Slots = Slots([0; (NCHUNKS + 31) / 32]);
+    #[inline(always)]
+    fn put(&mut self, s: usize) {
+        self.0[s >> 5] |= 1 << (s & 31);
+    }
+    #[inline(always)]
+    fn drop(&mut self, s: usize) {
+        self.0[s >> 5] &= !(1 << (s & 31));
+    }
+    #[inline(always)]
+    fn has(&self, s: usize) -> bool {
+        self.0[s >> 5] >> (s & 31) & 1 != 0
+    }
+    #[inline(always)]
+    fn none(&self) -> bool {
+        self.0.iter().all(|w| *w == 0)
+    }
+    /// Take the lowest slot out.
+    #[inline(always)]
+    fn pop(&mut self) -> Option<usize> {
+        let i = self.0.iter().position(|w| *w != 0)?;
+        let b = self.0[i].trailing_zeros() as usize;
+        self.0[i] &= self.0[i] - 1;
+        Some(i << 5 | b)
+    }
+}
+/// An index into the shared face storage.
+#[cfg(target_arch = "mips")]
+type Ix = u16;
+#[cfg(not(target_arch = "mips"))]
+type Ix = u32;
 const MAX_FACES: usize = 3000; // headroom: meshing the sea floor (faces vs water) adds faces/chunk
 
 // Blocks are stored as per-column runs (world/rle.rs). They were 7-bit packed,
@@ -330,12 +389,14 @@ pub fn reload<F: FnMut(usize, usize)>(dim: u8, extra: i32, bx: i32, bz: i32, mut
 /// with `extra` mixed into the seed (the "NEW WORLD" path).
 #[optimize(size)]
 pub fn prepare_new_world(extra: i32) {
+    #[cfg(not(target_arch = "mips"))]
+    far::settle();
     fluid_reset();
     duo_forget();
     unsafe {
         SEED_XTRA = extra;
         let mut s = 0;
-        while s < NCHUNKS {
+        while s < chunks() {
             CHUNKS[s].loaded = false;
             CHUNKS[s].dirty = false;
             CHUNKS[s].face_slot = NO_SLOT;
@@ -343,7 +404,7 @@ pub fn prepare_new_world(extra: i32) {
             s += 1;
         }
         let mut p = 0;
-        while p < POOL {
+        while p < pool() {
             POOL_OWNER[p] = usize::MAX;
             POOL_NFACE[p] = 0;
             POOL_NPLANT[p] = 0;
@@ -393,11 +454,7 @@ static mut CHUNKS: [Chunk; NCHUNKS] = [EMPTY_CHUNK; NCHUNKS];
 // frees the rest and alloc/reserve evict any stragglers -- so nothing beyond this
 // is ever touched. It was 28, a leftover from the 5x5 mesh ring, which left 18
 // slots (~350 KB) that only a RENDER_R of 2 could reach.
-const POOL: usize = if crate::duo::ON {
-    NCHUNKS + 1
-} else {
-    ((2 * RENDER_R + 1) * (2 * RENDER_R + 1) + 1) as usize
-};
+const POOL: usize = NCHUNKS + 1;
 const NO_SLOT: u16 = u16::MAX;
 /// Face storage for every pool slot, shared. A slot's faces live contiguously
 /// at ARENA_F[POOL_BASE[p]..][..POOL_CAP[p]], so RAM follows the faces meshes
@@ -421,8 +478,8 @@ static mut ARENA_F: [u32; ARENA_FACES] = [0; ARENA_FACES];
 /// Start and capacity of each slot's region in ARENA_F/ARENA_S. A region is
 /// held while POOL_CAP > 0; one whose owner has gone (POOL_OWNER == MAX) is
 /// dropped the next time anything allocates.
-static mut POOL_BASE: [u16; POOL] = [0; POOL];
-static mut POOL_CAP: [u16; POOL] = [0; POOL];
+static mut POOL_BASE: [Ix; POOL] = [0; POOL];
+static mut POOL_CAP: [Ix; POOL] = [0; POOL];
 /// Meshes cut short because the arena was full even after compacting.
 static mut ARENA_SHORT: u32 = 0;
 /// Compactions run (arena_alloc found no gap).
@@ -485,8 +542,8 @@ const PL_TOTAL: usize = 326;
 /// the renderer indexes ARENA_F directly and never needs the slot's base: a
 /// per-slot base pointer cost chunk_faces a register it spilled around the
 /// empty-plane skip. Moving a region (arena_alloc) rebases its table.
-static mut POOL_PLANE_START: [[u16; PL_TOTAL]; POOL] = [[0; PL_TOTAL]; POOL];
-const _: () = assert!(ARENA_FACES <= u16::MAX as usize);
+static mut POOL_PLANE_START: [[Ix; PL_TOTAL]; POOL] = [[0; PL_TOTAL]; POOL];
+const _: () = assert!(ARENA_FACES <= Ix::MAX as usize);
 static mut POOL_OWNER: [usize; POOL] = [usize::MAX; POOL]; // chunk slot owning each, or MAX
 
 // Player chunk, refreshed by recenter() each frame; stream_tick uses it to mesh
@@ -506,9 +563,7 @@ static mut PLAYER_BZ: i32 = 0;
 // below ~17-block draws. A longer draw (main::DRAW_BLOCKS) needs the 5x5 ring,
 // which is the whole loaded GRID: its outer chunks mesh as they load, inside
 // the view.
-const RENDER_R: i32 = if FAR_Z <= CW * crate::BLOCK { 1 } else { 2 };
-const _: () = assert!(POOL >= ((2 * RENDER_R + 1) * (2 * RENDER_R + 1)) as usize);
-const _: () = assert!(RENDER_R <= GRID / 2);
+// (far::ring.)
 
 /// Find a free pool slot for chunk `s`, or reuse its current one. Evicts a slot
 /// owned by an out-of-render-range chunk if the pool is full. Returns NO_SLOT if
@@ -519,7 +574,7 @@ fn alloc_slot(s: usize) -> u16 {
             return CHUNKS[s].face_slot;
         }
         let mut p = 0;
-        while p < POOL {
+        while p < pool() {
             if POOL_OWNER[p] == usize::MAX {
                 POOL_OWNER[p] = s;
                 CHUNKS[s].face_slot = p as u16;
@@ -529,7 +584,7 @@ fn alloc_slot(s: usize) -> u16 {
         }
         // Full: evict a slot whose owner is now out of render range.
         let mut p = 0;
-        while p < POOL {
+        while p < pool() {
             let o = POOL_OWNER[p];
             if o != usize::MAX && !in_render_range(o) {
                 CHUNKS[o].face_slot = NO_SLOT;
@@ -551,7 +606,7 @@ fn reserve_stream_slot(s: usize) -> u16 {
     unsafe {
         let old = CHUNKS[s].face_slot;
         let mut p = 0usize;
-        while p < POOL {
+        while p < pool() {
             if POOL_OWNER[p] == usize::MAX {
                 POOL_OWNER[p] = s;
                 return p as u16;
@@ -559,7 +614,7 @@ fn reserve_stream_slot(s: usize) -> u16 {
             p += 1;
         }
         p = 0;
-        while p < POOL {
+        while p < pool() {
             if p as u16 != old {
                 let o = POOL_OWNER[p];
                 if o != usize::MAX && !in_render_range(o) {
@@ -586,7 +641,7 @@ fn in_render_range(s: usize) -> bool {
             // player who turns back finds it there. There is a pool slot for each.
             return true;
         }
-        (CHUNKS[s].cx - PLAYER_CX).abs() <= RENDER_R && (CHUNKS[s].cz - PLAYER_CZ).abs() <= RENDER_R
+        (CHUNKS[s].cx - PLAYER_CX).abs() <= far::ring() && (CHUNKS[s].cz - PLAYER_CZ).abs() <= far::ring()
     }
 }
 
@@ -1252,9 +1307,9 @@ fn slot(cx: i32, cz: i32) -> usize {
     if crate::duo::ON {
         return duo_slot(cx, cz);
     }
-    let sx = cx.rem_euclid(GRID) as usize;
-    let sz = cz.rem_euclid(GRID) as usize;
-    sz * GRIDU + sx
+    let sx = cx.rem_euclid(far::grid()) as usize;
+    let sz = cz.rem_euclid(far::grid()) as usize;
+    sz * far::grid() as usize + sx
 }
 
 // ---- The duo build's ring (duo.rs): the chunks that matter most to the two players.
@@ -1269,7 +1324,17 @@ fn slot(cx: i32, cz: i32) -> usize {
 static mut CORNER: [(i32, i32); 2] = [(0, 0); 2];
 static mut STAND: [(i32, i32); 2] = [(0, 0); 2];
 /// Where each (cx & 7, cz & 7) was put last: `slot`'s first guess.
-static mut SLOT_HINT: [u8; 64] = [0; 64];
+const HINT_BITS: u32 = if cfg!(target_arch = "mips") { 3 } else { 5 };
+#[cfg(target_arch = "mips")]
+type Hint = u8;
+#[cfg(not(target_arch = "mips"))]
+type Hint = u16;
+static mut SLOT_HINT: [Hint; 1 << (2 * HINT_BITS)] = [0; 1 << (2 * HINT_BITS)];
+#[inline(always)]
+fn hint(cx: i32, cz: i32) -> usize {
+    const M: i32 = (1 << HINT_BITS) - 1;
+    (cx & M | (cz & M) << HINT_BITS) as usize
+}
 /// How far past the point where another pair of chunks is nearer the old pair
 /// is kept, in blocks: pacing over that point must not make chunks each time.
 const CORNER_KEEP: i32 = 2;
@@ -1350,8 +1415,9 @@ fn duo_choose() {
             let (pcx, pcz) = (floor_div(bx, CW), floor_div(bz, CW));
             let (mut best, mut best_v) = ((0, 0), i32::MIN);
             let mut i = 0;
-            while i < 9 {
-                let at = (pcx + i % 3 - 1, pcz + i / 3 - 1);
+            let (r, side) = (far::ring(), far::grid());
+            while i < side * side {
+                let at = (pcx + i % side - r, pcz + i / side - r);
                 i += 1;
                 if duo_wanted(at.0, at.1) {
                     continue;
@@ -1395,7 +1461,7 @@ fn resident(cx: i32, cz: i32) -> bool {
 
 #[inline(always)]
 fn duo_slot(cx: i32, cz: i32) -> usize {
-    let s = unsafe { SLOT_HINT[(cx & 7 | (cz & 7) << 3) as usize] } as usize;
+    let s = unsafe { SLOT_HINT[hint(cx, cz)] } as usize;
     if unsafe { CHUNKS[s].cx == cx && CHUNKS[s].cz == cz } {
         s
     } else {
@@ -1408,9 +1474,9 @@ fn duo_slot(cx: i32, cz: i32) -> usize {
 #[inline(never)]
 fn duo_find(cx: i32, cz: i32) -> usize {
     let mut s = 0;
-    while s < NCHUNKS {
+    while s < chunks() {
         if unsafe { CHUNKS[s].cx == cx && CHUNKS[s].cz == cz } {
-            unsafe { SLOT_HINT[(cx & 7 | (cz & 7) << 3) as usize] = s as u8 };
+            unsafe { SLOT_HINT[hint(cx, cz)] = s as Hint };
             return s;
         }
         s += 1;
@@ -1426,7 +1492,7 @@ fn duo_claim(cx: i32, cz: i32) -> usize {
     let (mut best, mut best_d) = (0, -1);
     let mut s = 0;
     unsafe {
-        while s < NCHUNKS {
+        while s < chunks() {
             let c = &CHUNKS[s];
             if c.cx == cx && c.cz == cz {
                 best = s;
@@ -1445,7 +1511,7 @@ fn duo_claim(cx: i32, cz: i32) -> usize {
             }
             s += 1;
         }
-        SLOT_HINT[(cx & 7 | (cz & 7) << 3) as usize] = best as u8;
+        SLOT_HINT[hint(cx, cz)] = best as Hint;
         // Marked now, so no other lookup finds the chunk that was here.
         CHUNKS[best].cx = cx;
         CHUNKS[best].cz = cz;
@@ -1463,7 +1529,7 @@ fn duo_shed(keep: usize) -> bool {
         let busy = |s: usize| s == keep || s == MESH_S || s == EDIT_MESH_S || s == GEN_S;
         let mut v = usize::MAX;
         let mut s = 0;
-        while s < NCHUNKS {
+        while s < chunks() {
             if CHUNKS[s].loaded && !busy(s) && !duo_wanted(CHUNKS[s].cx, CHUNKS[s].cz) {
                 v = s;
             }
@@ -1502,7 +1568,7 @@ fn duo_shed(keep: usize) -> bool {
 fn duo_forget() {
     if crate::duo::ON {
         let mut s = 0;
-        while s < NCHUNKS {
+        while s < chunks() {
             unsafe {
                 CHUNKS[s].cx = i32::MIN + s as i32;
                 CHUNKS[s].cz = i32::MIN;
@@ -2999,7 +3065,7 @@ pub fn set_dimension<F: FnMut(usize, usize)>(dim: u8, bx: i32, bz: i32, mut prog
     // Drop every chunk: they hold the OTHER dimension's terrain.
     unsafe {
         let mut s = 0;
-        while s < NCHUNKS {
+        while s < chunks() {
             CHUNKS[s].loaded = false;
             CHUNKS[s].dirty = false;
             CHUNKS[s].face_slot = NO_SLOT;
@@ -3007,7 +3073,7 @@ pub fn set_dimension<F: FnMut(usize, usize)>(dim: u8, bx: i32, bz: i32, mut prog
             s += 1;
         }
         let mut p = 0;
-        while p < POOL {
+        while p < pool() {
             POOL_OWNER[p] = usize::MAX;
             p += 1;
         }
@@ -3030,7 +3096,7 @@ fn sync_init(wx: i32, wz: i32, progress: &mut dyn FnMut(usize, usize)) {
         PLAYER_CX = pcx;
         PLAYER_CZ = pcz;
     }
-    let total = (NCHUNKS * 2) as usize; // gen ticks + mesh ticks (upper bound)
+    let total = chunks() * 2; // gen ticks + mesh ticks (upper bound)
     let mut done = 0usize;
     if crate::duo::ON {
         // A chunk half made or half meshed belongs to the world left behind.
@@ -3049,7 +3115,7 @@ fn sync_init(wx: i32, wz: i32, progress: &mut dyn FnMut(usize, usize)) {
             true
         });
     }
-    let boot_r = if crate::duo::ON { -1 } else { GRID / 2 };
+    let boot_r = if crate::duo::ON { -1 } else { far::grid() / 2 };
     let mut j = -boot_r;
     while j <= boot_r {
         let mut i = -boot_r;
@@ -3064,7 +3130,7 @@ fn sync_init(wx: i32, wz: i32, progress: &mut dyn FnMut(usize, usize)) {
         j += 1;
     }
     let mut s = 0;
-    while s < NCHUNKS {
+    while s < chunks() {
         if unsafe { CHUNKS[s].loaded } && in_render_range(s) {
             mesh_chunk(s);
         }
@@ -3540,7 +3606,10 @@ pub fn get(wx: i32, wy: i32, wz: i32) -> u8 {
 /// visited once per pass and rolls 5/20 to become grass when any of its six
 /// neighbours is grass, or snow when one is snow. Leaves decay on the same pass.
 const GRASS_CELLS_PER_TICK: u32 = 114;
-const GRASS_SWEEP: u32 = (NCHUNKS * CHUNK_VOL) as u32;
+#[inline(always)]
+fn grass_sweep() -> u32 {
+    (chunks() * CHUNK_VOL) as u32
+}
 static mut GRASS_CURSOR: u32 = 0;
 
 #[inline(never)]
@@ -3603,7 +3672,7 @@ pub fn grass_tick() {
             let pos = GRASS_CURSOR as usize;
             let s = pos / CHUNK_VOL;
             let idx = pos % CHUNK_VOL;
-            // One layer at a time. GRASS_SWEEP is whole layers, so a layer's
+            // One layer at a time. grass_sweep() is whole layers, so a layer's
             // end never passes the wrap.
             let rest = CWU * CWU - idx % (CWU * CWU);
             let n = if left < rest { left } else { rest };
@@ -3614,7 +3683,7 @@ pub fn grass_tick() {
             };
             let step = if k < n { k + 1 } else { n };
             let next = (pos + step) as u32;
-            GRASS_CURSOR = if next >= GRASS_SWEEP { 0 } else { next };
+            GRASS_CURSOR = if next >= grass_sweep() { 0 } else { next };
             left -= step;
             if k < n {
                 grass_cell(s, idx + k);
@@ -3993,7 +4062,7 @@ pub fn explode(x: i32, y: i32, z: i32, power: i32, seed: u32) -> bool {
                 (floor_div(cx, CW) - PLAYER_CX)
                     .abs()
                     .max((floor_div(cz, CW) - PLAYER_CZ).abs())
-                    <= RENDER_R
+                    <= far::ring()
             },
         };
         BQ_LEN += 1;
@@ -4008,7 +4077,7 @@ pub fn blast_reset() {
         BQ_LEN = 0;
         BJ_LIVE = false;
         BLAST_DONE = 0;
-        BLAST_REMESH = 0;
+        BLAST_REMESH = Slots::NONE;
         BLAST_REMESH_AGE = 0;
         RUN_LEN = 0;
         RUN_LAST = 0;
@@ -4224,7 +4293,7 @@ const CHAIN_RUN: u32 = 4;
 pub fn chain_remesh_waiting() -> u32 {
     unsafe {
         if RUN_LEN >= CHAIN_RUN && crate::SIM_TICK.wrapping_sub(RUN_LAST) <= RUN_GAP {
-            blast_remesh_view().count_ones()
+            blast_remesh_view().0.iter().map(|w| w.count_ones()).sum::<u32>()
         } else {
             0
         }
@@ -4574,7 +4643,7 @@ fn blast_log_cells(dim: u8, runs: &[crate::edits::Run]) {
 
 /// The chunks a blast has marked for a remesh and not yet seen meshed, a bit
 /// per chunk slot. The remesh of these is what the player is waiting to see.
-static mut BLAST_REMESH: u32 = 0;
+static mut BLAST_REMESH: Slots = Slots::NONE;
 
 /// Frames the marked chunks have waited (a chunk that cannot be meshed must
 /// not hold the urgent share for good).
@@ -4584,7 +4653,7 @@ const BLAST_REMESH_GIVE_UP: u16 = 300;
 /// The camera, for the chunks of a crater the player can see.
 static mut VIEW: (i32, i32, i32, i32) = (0, 0, 0, 4096);
 /// While a mesh burst runs, the only chunks it may claim (a bit per slot).
-static mut CLAIM_ONLY: u32 = 0;
+static mut CLAIM_ONLY: Slots = Slots::NONE;
 
 /// Note where the camera is and which way it faces (world units, Q12 sine and
 /// cosine of the yaw), once a frame before the streaming.
@@ -4607,24 +4676,22 @@ fn chunk_in_view(cx: i32, cz: i32) -> bool {
     let zc = (dx * sy + dz * cy) >> 12;
     let xc = (dx * cy - dz * sy) >> 12;
     zc >= -chunk_r
-        && zc - chunk_r <= crate::FAR_Z
+        && zc - chunk_r <= far::z()
         && (zc <= 0 || (xc.abs() - chunk_r) <= zc * crate::proj_cx() as i32 / crate::PROJ_H)
 }
 
 /// The marked chunks the player can see and that still wait for a new mesh,
 /// a bit per slot. Drops the marks of chunks that are meshed, or outside the
 /// render range (they mesh when they return).
-fn blast_remesh_view() -> u32 {
-    let mut seen = 0;
+fn blast_remesh_view() -> Slots {
+    let mut seen = Slots::NONE;
     unsafe {
         let mut bits = BLAST_REMESH;
-        while bits != 0 {
-            let s = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
+        while let Some(s) = bits.pop() {
             if !(CHUNKS[s].loaded && in_render_range(s) && (CHUNKS[s].dirty || MESH_S == s)) {
-                BLAST_REMESH &= !(1 << s);
+                BLAST_REMESH.drop(s);
             } else if chunk_in_view(CHUNKS[s].cx, CHUNKS[s].cz) {
-                seen |= 1 << s;
+                seen.put(s);
             }
         }
     }
@@ -4636,14 +4703,14 @@ fn blast_remesh_view() -> u32 {
 /// urgent after a while.
 pub fn blast_remesh_urgent(frame: bool) -> bool {
     unsafe {
-        if blast_remesh_view() == 0 {
+        if blast_remesh_view().none() {
             BLAST_REMESH_AGE = 0;
             return false;
         }
         if frame {
             BLAST_REMESH_AGE += 1;
             if BLAST_REMESH_AGE > BLAST_REMESH_GIVE_UP {
-                BLAST_REMESH = 0;
+                BLAST_REMESH = Slots::NONE;
                 BLAST_REMESH_AGE = 0;
                 return false;
             }
@@ -4659,7 +4726,7 @@ pub fn blast_remesh_begin() {
 }
 
 pub fn blast_remesh_end() {
-    unsafe { CLAIM_ONLY = 0 };
+    unsafe { CLAIM_ONLY = Slots::NONE };
 }
 
 /// The sim tick the last mesh burst began.
@@ -4712,7 +4779,7 @@ fn blast_finish() {
                 set_dirty(cx, cz);
                 let s = slot(cx, cz);
                 if CHUNKS[s].loaded && CHUNKS[s].cx == cx && CHUNKS[s].cz == cz {
-                    BLAST_REMESH |= 1 << s;
+                    BLAST_REMESH.put(s);
                 }
                 cx += 1;
             }
@@ -5140,7 +5207,7 @@ pub fn lab_dirty() -> i32 {
     let mut n = 0;
     unsafe {
         let mut s = 0;
-        while s < NCHUNKS {
+        while s < chunks() {
             if CHUNKS[s].loaded && CHUNKS[s].dirty && in_render_range(s) {
                 n += 1;
             }
@@ -5452,7 +5519,7 @@ pub fn world_stats(wx: i32, wz: i32) -> (u16, u16, u16) {
     let mut loaded = 0;
     let mut meshed = 0;
     let mut s = 0;
-    while s < NCHUNKS {
+    while s < chunks() {
         unsafe {
             if CHUNKS[s].loaded {
                 loaded += 1;
@@ -5466,7 +5533,7 @@ pub fn world_stats(wx: i32, wz: i32) -> (u16, u16, u16) {
     let _ = (wx, wz);
     let mut total: u32 = 0;
     let mut p = 0;
-    while p < POOL {
+    while p < pool() {
         unsafe {
             if POOL_OWNER[p] != usize::MAX {
                 total += POOL_NFACE[p] as u32;
@@ -5564,7 +5631,7 @@ pub fn idle() -> bool {
 #[inline(never)]
 pub fn remesh_loaded() {
     let mut s = 0;
-    while s < NCHUNKS {
+    while s < chunks() {
         unsafe {
             if CHUNKS[s].loaded {
                 if in_render_range(s) {
@@ -5589,7 +5656,7 @@ pub fn remesh_loaded() {
 #[inline(never)]
 pub fn dirty_loaded() {
     let mut s = 0;
-    while s < NCHUNKS {
+    while s < chunks() {
         unsafe {
             if CHUNKS[s].loaded {
                 CHUNKS[s].dirty = true;
@@ -5694,7 +5761,7 @@ static mut MESH_CAP: usize = MAX_MERGE;
 /// than 16 blocks the outer ring of the 5x5 (chunk distance 2, 16 to 48
 /// blocks out) meshes tops and skirts from the column heightfield at
 /// two-block cells. At 16 blocks or less the ring is 3x3 and nothing is far.
-const LOD_R: i32 = if RENDER_R >= 2 { RENDER_R - 1 } else { 99 };
+const LOD_R: i32 = if cfg!(target_arch = "mips") && far::MAX_BLOCKS > 16 { 1 } else { 99 };
 /// Compile-time: no chunk can be far at a short draw, so its code drops out.
 const FAR_LOD: bool = LOD_R < 99;
 
@@ -6607,14 +6674,14 @@ fn arena_check(p: usize, got: usize) {
             bad += 1;
         }
         let mut a = 0;
-        while a < POOL {
+        while a < pool() {
             let (ba, ca) = (POOL_BASE[a] as usize, POOL_CAP[a] as usize);
             if ca != 0 {
                 if ba + ca > ARENA_FACES {
                     bad += 1;
                 }
                 let mut b = a + 1;
-                while b < POOL {
+                while b < pool() {
                     let (bb, cb) = (POOL_BASE[b] as usize, POOL_CAP[b] as usize);
                     if cb != 0 && ba < bb + cb && bb < ba + ca {
                         bad += 1;
@@ -6625,7 +6692,7 @@ fn arena_check(p: usize, got: usize) {
             a += 1;
         }
         let mut s = 0;
-        while s < NCHUNKS {
+        while s < chunks() {
             let q = CHUNKS[s].face_slot;
             if CHUNKS[s].loaded && q != NO_SLOT && q as usize != p {
                 let q = q as usize;
@@ -6655,7 +6722,7 @@ fn arena_alloc_inner(p: usize, n: usize) -> usize {
         POOL_CAP[p] = 0;
         // Regions still held by released slots are free space now.
         let mut q = 0;
-        while q < POOL {
+        while q < pool() {
             if POOL_OWNER[q] == usize::MAX {
                 POOL_CAP[q] = 0;
             }
@@ -6667,7 +6734,7 @@ fn arena_alloc_inner(p: usize, n: usize) -> usize {
         let mut order = [0usize; POOL];
         let mut nl = 0;
         let mut q = 0;
-        while q < POOL {
+        while q < pool() {
             if POOL_CAP[q] != 0 {
                 let mut k = nl;
                 while k > 0 && POOL_BASE[order[k - 1]] > POOL_BASE[q] {
@@ -6689,8 +6756,8 @@ fn arena_alloc_inner(p: usize, n: usize) -> usize {
                 ARENA_FACES
             };
             if next - cur >= want {
-                POOL_BASE[p] = cur as u16;
-                POOL_CAP[p] = want as u16;
+                POOL_BASE[p] = cur as Ix;
+                POOL_CAP[p] = want as Ix;
                 return n;
             }
             if k < nl {
@@ -6714,8 +6781,8 @@ fn arena_alloc_inner(p: usize, n: usize) -> usize {
                     ARENA_S[cur + i] = ARENA_S[b + i];
                     i += 1;
                 }
-                POOL_BASE[q] = cur as u16;
-                let delta = (b - cur) as u16;
+                POOL_BASE[q] = cur as Ix;
+                let delta = (b - cur) as Ix;
                 let mut e = 0;
                 while e < PL_TOTAL {
                     POOL_PLANE_START[q][e] = POOL_PLANE_START[q][e].wrapping_sub(delta);
@@ -6726,12 +6793,12 @@ fn arena_alloc_inner(p: usize, n: usize) -> usize {
             k += 1;
         }
         let room = ARENA_FACES - cur;
-        POOL_BASE[p] = cur as u16;
+        POOL_BASE[p] = cur as Ix;
         if room >= want {
-            POOL_CAP[p] = want as u16;
+            POOL_CAP[p] = want as Ix;
             return n;
         }
-        POOL_CAP[p] = room as u16;
+        POOL_CAP[p] = room as Ix;
         ARENA_SHORT += 1;
         room.min(n)
     }
@@ -6793,7 +6860,7 @@ fn update_vis(cam: &Camera) {
     let mut slots = [255u8; W * W];
     let mut s = 0;
     unsafe {
-        while s < NCHUNKS {
+        while s < chunks() {
             let c = &CHUNKS[s];
             let (x, z) = (c.cx - cx + R as i32, c.cz - cz + R as i32);
             if c.loaded && c.face_slot != NO_SLOT && x as u32 <= 2 * R as u32 && z as u32 <= 2 * R as u32 {
@@ -6854,7 +6921,7 @@ pub fn update_view_rects(cam: &Camera, rows: [[i32; 3]; 3]) {
     // and the far plane a block further than the farthest face centre drawn.
     let tx = (crate::proj_cx() as i32 + 4) * 256 / PROJ_H;
     let ty = (crate::mid_y() as i32 + 4) * 256 / PROJ_H;
-    let far = crate::DRAW_BLOCKS + 1;
+    let far = far::blocks() + 1;
     let mut c = [[0i32; 3]; 4];
     let mut i = 0;
     while i < 4 {
@@ -6922,7 +6989,7 @@ fn commit_mesh_inner(s: usize, n: usize, scan_plants: bool) {
         }
         let mut q = 0;
         while q < PL_TOTAL {
-            POOL_PLANE_START[p][q] = MESH_PLANE_START[q] + base as u16;
+            POOL_PLANE_START[p][q] = MESH_PLANE_START[q] as Ix + base as Ix;
             POOL_PLANE_BOUNDS[p][q] = MESH_PLANE_BOUNDS[q];
             q += 1;
         }
@@ -7035,7 +7102,7 @@ fn stream_commit_tick(s: usize, n: usize) {
         }
         let mut q = 0usize;
         while q < PL_TOTAL {
-            POOL_PLANE_START[p][q] = MESH_PLANE_START[q] + base as u16;
+            POOL_PLANE_START[p][q] = MESH_PLANE_START[q] as Ix + base as Ix;
             POOL_PLANE_BOUNDS[p][q] = MESH_PLANE_BOUNDS[q];
             q += 1;
         }
@@ -7355,7 +7422,7 @@ pub fn boot_prepare(wx: i32, wz: i32) {
 fn free_far_slots() {
     unsafe {
         let mut p = 0;
-        while p < POOL {
+        while p < pool() {
             let o = POOL_OWNER[p];
             if o != usize::MAX {
                 if !in_render_range(o) {
@@ -7409,7 +7476,7 @@ pub fn recenter(wx: i32, wz: i32) {
     }
     // Pick the NEAREST missing chunk so the chunks the player is about to see are
     // generated before the ones at the far edge of the ring.
-    let half = if crate::duo::ON { -1 } else { GRID / 2 };
+    let half = if crate::duo::ON { -1 } else { far::grid() / 2 };
     let mut best_d = i32::MAX;
     let (mut best_cx, mut best_cz) = (0, 0);
     if crate::duo::ON {
@@ -7644,7 +7711,7 @@ pub fn stream_backlog() -> (u32, u32) {
                 if holed || mesh_s == s || CHUNKS[s].dirty {
                     // The ring ends where the view does: it is a hole he could
                     // see as soon as he is a few blocks nearer.
-                    if holed && chunk_gap(cx, cz) < SEE_BLOCKS {
+                    if holed && chunk_gap(cx, cz) < far::see() {
                         near += 1;
                     } else {
                         far += 1;
@@ -7654,7 +7721,7 @@ pub fn stream_backlog() -> (u32, u32) {
             });
             return (near, far);
         }
-        let half = GRID / 2;
+        let half = far::grid() / 2;
         let mut j = -half;
         while j <= half {
             let mut i = -half;
@@ -7677,7 +7744,7 @@ pub fn stream_backlog() -> (u32, u32) {
                     // cheap tier -- this is what keeps the 6-slice burst out of
                     // mining frames that are already paying for the edit.
                     let holed = !resident || CHUNKS[s].face_slot == NO_SLOT;
-                    if holed && i.abs().max(j.abs()) <= 1 && chunk_gap(cx, cz) < SEE_BLOCKS {
+                    if holed && i.abs().max(j.abs()) <= 1 && chunk_gap(cx, cz) < far::see() {
                         near += 1;
                     } else {
                         far += 1;
@@ -7714,7 +7781,7 @@ pub fn load_stage() -> LoadStage {
         return if all { LoadStage::Meshes } else { LoadStage::Terrain };
     }
     unsafe {
-        let half = GRID / 2;
+        let half = far::grid() / 2;
         let mut j = -half;
         while j <= half {
             let mut i = -half;
@@ -7738,7 +7805,7 @@ pub fn load_stage() -> LoadStage {
 /// meets the player at exactly the far plane on every chunk crossing: on a
 /// recorded walk 58 of the 65 frames with a hole open had it 14 to 16 blocks out,
 /// and none had it nearer than 12.
-const SEE_BLOCKS: i32 = crate::DRAW_BLOCKS - 2;
+// (far::see.)
 
 /// Distance in blocks from the player's column to the nearest block of chunk
 /// (cx, cz), by the larger of the two axes.
@@ -7785,11 +7852,11 @@ pub fn stream_tick() {
             let mut best = usize::MAX;
             let mut best_d = i32::MAX;
             let mut s = 0;
-            while s < NCHUNKS {
+            while s < chunks() {
                 if CHUNKS[s].loaded
                     && CHUNKS[s].dirty
                     && in_render_range(s)
-                    && (CLAIM_ONLY == 0 || CLAIM_ONLY >> s & 1 != 0)
+                    && (CLAIM_ONLY.none() || CLAIM_ONLY.has(s))
                 {
                     let mut d = chunk_gap(CHUNKS[s].cx, CHUNKS[s].cz);
                     // Two players: a hole goes before any mesh that is only out of
@@ -8135,7 +8202,7 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
         update_vis(cam);
     }
     let mut s = 0;
-    while s < NCHUNKS {
+    while s < chunks() {
         let fslot = unsafe { CHUNKS[s].face_slot };
         // Only chunks with a meshed pool slot can draw (loaded-but-unmeshed and
         // out-of-range chunks have none).
@@ -8154,15 +8221,15 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
             let zc = ((dxb * cam.sy) + (dzb * cam.cy)) >> 12; // forward
             let xc = ((dxb * cam.cy) - (dzb * cam.sy)) >> 12; // right
             let visible = zc >= -chunk_r
-                && zc - chunk_r <= FAR_Z
+                && zc - chunk_r <= far::z()
                 && (zc <= 0 || (xc.abs() - chunk_r) <= zc * crate::proj_cx() as i32 / PROJ_H);
             // A far-LOD chunk holds only its top plates and the skirts between
             // height steps: few faces, and the skirts ARE its silhouette, so
             // they draw to the far plane. A near chunk's terrain sides stop at
             // FAR_SIDE_Z, its trees' sides at FAR_TREE_SIDE_Z.
             let far_lod = FAR_LOD && unsafe { CHUNKS[s].face_lod } == 1;
-            let plain_lim = if far_lod { FAR_Z } else { FAR_SIDE_Z };
-            let side_lim = if far_lod { FAR_Z } else { FAR_TREE_SIDE_Z };
+            let plain_lim = if far_lod { far::z() } else { far::side_z() };
+            let side_lim = if far_lod { far::z() } else { far::z() };
             // Far-ring chunks: skip entirely if a ray to their surface is blocked
             // by nearer terrain (don't iterate/project a hill that's hidden behind
             // another hill). Near chunks always draw -- the ray would be too short.
@@ -8267,7 +8334,7 @@ fn chunk_faces(
         // Sides and bottoms stop at `side_lim` (a tree's, or the far plane for a
         // far-LOD chunk), and past `plain_lim` only trees keep them; tops carry
         // the silhouette out to FAR_Z.
-        let far_lim = if dir == 2 { FAR_Z } else { side_lim };
+        let far_lim = if dir == 2 { far::z() } else { side_lim };
         let plain_lim = if dir == 2 { far_lim } else { plain_lim };
         // Visible plane sub-range for this dir: the old per-face
         // backface test compared the camera to the face's PLANE
@@ -8606,7 +8673,7 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, shapes: bool, mut e
     const PLANT_FAR: i32 = 20 * BLOCK;
     let chunk_r = 12 * BLOCK;
     let mut s = 0;
-    while s < NCHUNKS {
+    while s < chunks() {
         let fslot = unsafe { CHUNKS[s].face_slot };
         if unsafe { CHUNKS[s].loaded } && fslot != NO_SLOT {
             let p = fslot as usize;
@@ -8692,7 +8759,7 @@ pub fn audit_hash() -> u32 {
         h = mix(h, PLAYER_CX as u32);
         h = mix(h, PLAYER_CZ as u32);
         let mut i = 0;
-        while i < NCHUNKS {
+        while i < chunks() {
             let c = &CHUNKS[i];
             h = mix(h, c.cx as u32);
             h = mix(h, c.cz as u32);

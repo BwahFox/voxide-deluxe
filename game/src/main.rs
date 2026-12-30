@@ -107,6 +107,7 @@ mod stickcal;
 #[cfg_attr(not(feature = "duo"), allow(dead_code))]
 #[macro_use]
 mod duo;
+mod far;
 #[cfg(feature = "duo")]
 mod avatar;
 mod guests;
@@ -298,7 +299,6 @@ const _: () = assert!(
     DRAW_BLOCKS >= 8 && DRAW_BLOCKS <= 32,
     "draw distance is 8..32 blocks"
 );
-const FAR_Z: i32 = DRAW_BLOCKS * BLOCK;
 // Side/bottom faces of terrain stop two bands before the tops (FAR_Z - 2 * BLOCK):
 // the fog was meant to be solid by then, so only the silhouette, a heightfield's
 // top faces, was kept. It is not solid: the fog multiplies the texel, it cannot
@@ -308,9 +308,7 @@ const FAR_Z: i32 = DRAW_BLOCKS * BLOCK;
 // weird"). Trees (leaves and logs) now keep their sides out to the far plane;
 // terrain sides stop here, which costs a terrace end a spike in the haze instead
 // of about 4% of the frame (all sides to the far plane is commit dbd9a42).
-const FAR_SIDE_Z: i32 = FAR_Z - 2 * BLOCK;
-/// Where a tree's side faces stop.
-const FAR_TREE_SIDE_Z: i32 = FAR_Z;
+// (far::side_z.)
 
 /// Decimal digits to an i32, for build-time knobs read with `option_env!`.
 const fn parse_const_i32(s: &str) -> i32 {
@@ -1183,9 +1181,9 @@ static mut WORLD_BZ: i32 = SPAWN_BZ;
 static mut RESPAWN_BX: i32 = SPAWN_BX;
 static mut RESPAWN_BZ: i32 = SPAWN_BZ;
 
-const OT_LEN: usize = 1024;
-const MAX_QUADS: usize = 512;
-const RECIP_LEN: usize = (FAR_Z + 1) as usize; // 1/z table for the perspective divide
+const OT_LEN: usize = if cfg!(target_arch = "mips") { 1024 } else { 8192 };
+const MAX_QUADS: usize = if cfg!(target_arch = "mips") { 512 } else { 4096 };
+const RECIP_LEN: usize = (far::MAX_Z + 1) as usize; // 1/z table for the perspective divide
                                                // Profiling toggles (ship = all false; const-folded, zero runtime cost). Flip one
                                                // to true and read `cmd_log fills=N` from `make smoke` as a CPU dynamometer:
                                                // the fill count is a continuous metric, where the vsync-quantised fps readout
@@ -1823,6 +1821,13 @@ fn advance_streaming(budgeted: bool) {
     } else {
         1
     };
+    // A wider ring has more chunks to a crossing, and the PC the time for them.
+    #[cfg(not(target_arch = "mips"))]
+    let stream_slices = if far::blocks() > DRAW_BLOCKS {
+        stream_slices * 4 * far::ring() as usize
+    } else {
+        stream_slices
+    };
     let mut sk = 0;
     while sk < stream_slices {
         // Past its guaranteed slices a frame only streams while the clock says
@@ -2069,7 +2074,7 @@ static mut MAT_CCMD_KEY: (u8, (u8, u8, u8), u8, i32) = (0xFF, (0, 0, 0), 0xFF, -
 /// The fog bands of the tint table: `FULL` is the band FAR_Z lands in, `CLEAR` a quarter of it.
 /// Bands up to `CLEAR` show the tint as it is, the last bands the fog colour, and `RAMP` bands
 /// between them mix the two.
-const FULL: usize = (FAR_Z >> FOG_SHIFT) as usize;
+const FULL: usize = (DRAW_BLOCKS * BLOCK >> FOG_SHIFT) as usize;
 const CLEAR: usize = FULL / 4;
 const NEAR: usize = CLEAR + 1;
 const FAR_FROM: usize = FULL - 1;
@@ -2274,6 +2279,9 @@ fn max_colour(a: u32, b: u32) -> u32 {
 /// Depth -> fog band, by shift (see FOG_SHIFT).
 #[inline]
 fn fog_band(depth: i32) -> usize {
+    // The bands are laid out for the PlayStation's distance.
+    #[cfg(not(target_arch = "mips"))]
+    let depth = depth * DRAW_BLOCKS / far::blocks();
     let b = (depth >> FOG_SHIFT).max(0) as usize;
     if b >= FOG_BANDS {
         FOG_BANDS - 1
@@ -3701,7 +3709,12 @@ pub fn main() {
                 duo::half_view();
             }
             #[cfg(not(target_arch = "mips"))]
-            sync_screen_mode();
+            {
+                sync_screen_mode();
+                if duo::first_pass() && far::stale() && !psx_io::ui::menu_open() && !save::busy() {
+                    change_view(&player, &mut fb, &font);
+                }
+            }
             // Stop any SFX voice whose sample has ended. Ahead of everything that
             // might start one, so a sound keyed this frame is not cut by the
             // deadline of the one it replaced.
@@ -6499,7 +6512,8 @@ fn duo_fill(fb: &mut screen::Screen, font: &FontAtlas) {
         let left = (n + f) as usize;
         most = most.max(left);
         tries += 1;
-        if left == 0 || tries > 4000 {
+        let limit = if cfg!(target_arch = "mips") { 4000 } else { 200_000 };
+        if left == 0 || tries > limit {
             break;
         }
         draw_loading(fb, font, most - left, most);
@@ -7900,8 +7914,8 @@ fn reset_chunk_select(
     let dim = world::dimension();
     let pcx = world_to_block_x(player.x) >> 4;
     let pcz = world_to_block_z(player.z) >> 4;
-    let half = world::GRID / 2;
-    const LIST_MAX: usize = (world::GRID * world::GRID) as usize;
+    let half = far::grid() / 2;
+    const LIST_MAX: usize = (world::GRID_MAX * world::GRID_MAX) as usize;
     let mut list: [(i32, i32, usize); LIST_MAX] = [(0, 0, 0); LIST_MAX];
     let mut n = 0usize;
     let mut cur_idx = usize::MAX;
@@ -8224,6 +8238,31 @@ fn reset_chunks_now(
         EQUIP_MSG = if chunks > 1 { "CHUNKS RESET" } else { "CHUNK RESET" };
         EQUIP_T = 100;
     }
+}
+
+/// The view distance was changed: make the ring again at the new one. The world
+/// and everything in it stay as they are.
+#[cfg(not(target_arch = "mips"))]
+#[inline(never)]
+fn change_view(player: &Player, fb: &mut screen::Screen, font: &FontAtlas) {
+    let bx = world_to_block_x(player.x);
+    let bz = world_to_block_z(player.z);
+    settle_gpu();
+    loading::set_kind(loading::Kind::Generate);
+    present_loading(fb, font, 0, 1);
+    world::reload(world::dimension(), world::seed_extra(), bx, bz, |done, total| {
+        draw_loading(fb, font, done, total)
+    });
+    #[cfg(feature = "duo")]
+    {
+        let p = duo::position(duo::seat() ^ 1);
+        world::stand(duo::seat() ^ 1, world_to_block_x(p.0), world_to_block_z(p.2));
+        world::recenter(bx, bz);
+        duo_fill(fb, font);
+    }
+    #[cfg(not(feature = "duo"))]
+    finish_loading(fb, font);
+    world::recenter(bx, bz);
 }
 
 /// Rebuild the live world from an already-parsed save payload (card load or
@@ -10287,7 +10326,7 @@ fn emit_box_masked(
                 continue;
             };
             // Mobs beyond the far plane don't draw (matches the old per-vertex cull).
-            if (p0.z + p1.z + p2.z + p3.z) >> 2 < FAR_Z {
+            if (p0.z + p1.z + p2.z + p3.z) >> 2 < far::z() {
                 let (sr, _, _) = face_tint(dir); // shade scalar (incl. day/night)
                 let s = sr as u32;
                 let col = (
@@ -10763,7 +10802,7 @@ fn emit_body_box(
                 continue;
             };
             let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
-            if depth < FAR_Z && !quad_exploded(&p) {
+            if depth < far::z() && !quad_exploded(&p) {
                 let slot = depth_slot(depth);
                 unsafe {
                     let n = BODY_N;
@@ -10870,7 +10909,7 @@ fn emit_head_face(
         return;
     };
     let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
-    if depth >= FAR_Z || quad_exploded(&p) {
+    if depth >= far::z() || quad_exploded(&p) {
         return;
     }
     let slot = depth_slot(depth);
@@ -10949,7 +10988,7 @@ fn render_mob_shadow(cam: &Camera, m: mob::MobView, hw: i32) {
         return;
     };
     let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
-    if depth <= NEAR_Z || depth >= FAR_Z || quad_exploded(&p) {
+    if depth <= NEAR_Z || depth >= far::z() || quad_exploded(&p) {
         return;
     }
     // One slot nearer than the floor makes the painter draw the decal after
@@ -11637,7 +11676,7 @@ fn emit_arrow(cam: &Camera, at: (i32, i32, i32), v: (i32, i32, i32), count: &mut
     let w = if h.z < 6 * BLOCK { 2 } else { 1 };
     let (px, py) = (-sy * w / n, sx * w / n);
     let depth = (t.z + h.z) >> 1;
-    if depth <= 0 || depth >= FAR_Z || *count + 2 > MAX_MOB_QUADS {
+    if depth <= 0 || depth >= far::z() || *count + 2 > MAX_MOB_QUADS {
         return;
     }
     let (sr, _, _) = face_tint(2);
@@ -11706,7 +11745,7 @@ fn render_mobs(cam: &Camera) {
             if m.alive {
                 let dx = (m.x - cam.x).abs();
                 let dz = (m.z - cam.z).abs();
-                if dx + dz <= FAR_Z + 4 * BLOCK
+                if dx + dz <= far::z() + 4 * BLOCK
                     && regions::column_shown(world_to_block_x(m.x), world_to_block_z(m.z))
                 {
                     render_mob(cam, m, &mut count);
@@ -11730,7 +11769,7 @@ fn render_arrows(cam: &Camera, count: &mut usize) {
         if alive {
             let dx = (ax - cam.x).abs();
             let dz = (az - cam.z).abs();
-            if dx + dz <= FAR_Z + 4 * BLOCK {
+            if dx + dz <= far::z() + 4 * BLOCK {
                 emit_arrow(cam, (ax, ay, az), mob::arrow_vel(j), count);
             }
         }
@@ -11749,8 +11788,8 @@ const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
 /// Quads a frame for built shapes, drops and dust, and for cross-sprite plants.
 /// Neither can use the other's: a meadow must not starve a door, and the fences
 /// round a field used to fill a pool of 128 between them and leave no wheat.
-const SHAPE_QUADS: usize = 160;
-const CROSS_PLANT_QUADS: usize = 224;
+const SHAPE_QUADS: usize = if cfg!(target_arch = "mips") { 160 } else { 1024 };
+const CROSS_PLANT_QUADS: usize = if cfg!(target_arch = "mips") { 224 } else { 2048 };
 const MAX_PLANT_QUADS: usize = SHAPE_QUADS + CROSS_PLANT_QUADS;
 /// Adaptive cross-sprite distance: when the cross-plant quads get near their
 /// budget (shaped blocks and drops do not count), shrink the far plant radius
@@ -11977,7 +12016,7 @@ fn render_plants(cam: &Camera, tick: u32) {
             let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
             // Backstop the near-cull: skip any quad still spanning far more than
             // a sane close billboard (would draw as a full-screen explosion).
-            if depth < FAR_Z && !quad_exploded(&p) {
+            if depth < far::z() && !quad_exploded(&p) {
                 let slot = depth_slot(depth);
                 let packet = QuadTexturedMaterial::with_material(
                     [
@@ -12190,7 +12229,7 @@ fn portal_piece(
     let z = p[0].z.min(p[1].z).min(p[2].z).min(p[3].z);
     // Past FAR_SIDE_Z the terrain draws no side faces, so the frame round
     // the sheet is gone; a sheet hanging there alone reads as a glitch.
-    if z >= FAR_SIDE_Z || quad_exploded(&p) {
+    if z >= far::side_z() || quad_exploded(&p) {
         return None;
     }
     let packet = QuadTexturedMaterial::with_material(
@@ -12592,7 +12631,7 @@ fn push_world_quad(
         return;
     };
     let depth = (q[0].z + q[1].z + q[2].z + q[3].z) >> 2;
-    if depth <= 0 || depth >= FAR_Z {
+    if depth <= 0 || depth >= far::z() {
         return;
     }
     if off_screen(&q) {
@@ -13317,7 +13356,7 @@ fn emit_drop_sprite(cam: &Camera, item: u8, x: i32, y: i32, z: i32, tick: u32, i
         return;
     };
     let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
-    if depth <= NEAR_Z || depth >= FAR_Z || quad_exploded(&p) {
+    if depth <= NEAR_Z || depth >= far::z() || quad_exploded(&p) {
         return;
     }
     let mat_id = icon_material(item);
@@ -13372,7 +13411,7 @@ fn render_drops(cam: &Camera, tick: u32) {
         let item = unsafe { DROP_ITEM[i] };
         if item != AIR {
             let (x, y, z) = unsafe { (DROP_X[i] >> 2, DROP_Y[i] >> 2, DROP_Z[i] >> 2) };
-            if (x - cam.x).abs() + (z - cam.z).abs() <= FAR_Z + 4 * BLOCK {
+            if (x - cam.x).abs() + (z - cam.z).abs() <= far::z() + 4 * BLOCK {
                 emit_drop_sprite(cam, item, x, y, z, tick, i);
             }
         }
@@ -13408,7 +13447,7 @@ fn render_particles(cam: &Camera) {
         unsafe {
             if PART_LIFE[i] > 0 {
                 let p = project_point_gte(cam, (PART_X[i] >> 2, PART_Y[i] >> 2, PART_Z[i] >> 2));
-                if p.z >= GTE_NEAR as i32 && p.z <= FAR_Z {
+                if p.z >= GTE_NEAR as i32 && p.z <= far::z() {
                     let r = if p.z < 3 * BLOCK { 2 } else { 1 };
                     billboard(p.x, p.y, r, r, PART_COL[i]);
                 }
@@ -13501,7 +13540,7 @@ fn clip_p() -> usize {
 fn clip_distance_c<const P: usize>(p: &ClipVert) -> i32 {
     match P {
         0 => p.z - NEAR_Z,
-        1 => FAR_Z - p.z,
+        1 => far::z() - p.z,
         2 => PROJ_H * p.x + proj_cx() as i32 * p.z,
         3 => (screen_w() as i32 - proj_cx() as i32) * p.z - PROJ_H * p.x,
         4 => PROJ_H * p.y + mid_y() as i32 * p.z,
@@ -13595,7 +13634,7 @@ fn clip_distance(p: &ClipVert, plane: usize) -> i32 {
         // Real camera plane. Software division is valid below the GTE's H/2
         // saturation point, so only actual eye-crossing geometry is removed.
         0 => p.z - NEAR_Z,
-        1 => FAR_Z - p.z,
+        1 => far::z() - p.z,
         // Screen x = CX + H*x/z, screen y = CY + H*y/z. Clipping in camera
         // space before the divide keeps every emitted coordinate inside the
         // GPU's signed 11-bit rails without distorting an endpoint.
@@ -13770,7 +13809,7 @@ fn clip_code(x: i32, y: i32, z: i32) -> u32 {
     let px = PROJ_H * x;
     let py = PROJ_H * y;
     ((z - NEAR_Z >= 0) as u32)
-        | (((FAR_Z - z >= 0) as u32) << 1)
+        | (((far::z() - z >= 0) as u32) << 1)
         | (((px + proj_cx() as i32 * z >= 0) as u32) << 2)
         | ((((screen_w() as i32 - proj_cx() as i32) * z - px >= 0) as u32) << 3)
         | (((py + mid_y() as i32 * z >= 0) as u32) << 4)
@@ -14071,7 +14110,7 @@ fn emit_clipped_cell(
             while i < 4 {
                 let p = &a[i];
                 let (x, y) = (PROJ_H * p.x.abs(), PROJ_H * p.y.abs());
-                if p.z < EDGE_Z || p.z > FAR_Z || x > EDGE_X * p.z || y > EDGE_Y * p.z {
+                if p.z < EDGE_Z || p.z > far::z() || x > EDGE_X * p.z || y > EDGE_Y * p.z {
                     break;
                 }
                 i += 1;
@@ -15066,7 +15105,7 @@ fn emit_face(
     let depth = (z0 + z1 + z2 + z3) >> 2;
     // The GTE has no far plane; match the old projector's far cull on the
     // face average (depth_slot clamps stragglers to the back OT slot).
-    if depth >= FAR_Z {
+    if depth >= far::z() {
         return;
     }
     let slot = depth_slot(depth);
@@ -15204,7 +15243,7 @@ fn clip_quad_near(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj; 4
             y += (cy4[f] - y) * unsafe { core::intrinsics::unchecked_div(num, den) };
             z = NEAR_Z;
         }
-        let zc = if z > FAR_Z { FAR_Z } else { z };
+        let zc = if z > far::z() { far::z() } else { z };
         let r = unsafe { RECIP[zc as usize] };
         let px = (proj_cx() as i32 + ((x * r) >> 16)).clamp(-1023, 1023) as i16;
         let py = (mid_y() as i32 - ((y * r) >> 16)).clamp(-511, 511) as i16;
@@ -15474,7 +15513,7 @@ fn project_world(cam: &Camera, p: (i32, i32, i32)) -> Option<Proj> {
     // on/next to it; culling on one behind corner drops the whole face and punches a
     // hole in the close terrain. Faces ENTIRELY behind are already removed upstream by
     // the frustum cull (`zf + fr < 0`), so clamping here can't draw behind-you garbage.
-    if z2 > FAR_Z {
+    if z2 > far::z() {
         return None;
     }
     let zc = if z2 < NEAR_Z { NEAR_Z } else { z2 };
@@ -16073,10 +16112,10 @@ fn depth_slot(depth: i32) -> usize {
     if depth <= NEAR_Z {
         return 1;
     }
-    if depth >= FAR_Z {
+    if depth >= far::z() {
         return OT_LEN - 1;
     }
-    1 + ((depth - NEAR_Z) as usize * (OT_LEN - 2)) / (FAR_Z - NEAR_Z) as usize
+    1 + ((depth - NEAR_Z) as usize * (OT_LEN - 2)) / (far::z() - NEAR_Z) as usize
 }
 
 /// Voxel ray march for the crosshair target, Amanatides-Woo style: step to

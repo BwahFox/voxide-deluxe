@@ -499,7 +499,7 @@ pub fn render(cam: &Camera, count: &mut usize) {
     while i < MAX_TNT {
         if unsafe { USED[i] } {
             let (x, y, z) = unsafe { (X[i], Y[i], Z[i]) };
-            if (x - cam.x).abs() + (z - cam.z).abs() <= FAR_Z + 4 * BLOCK {
+            if (x - cam.x).abs() + (z - cam.z).abs() <= far::z() + 4 * BLOCK {
                 let flash = blast::flashing(unsafe { FUSE[i] } as u32);
                 if flash {
                     emit_box(

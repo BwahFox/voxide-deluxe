@@ -821,6 +821,8 @@ pub(crate) fn restore_snapshot(
     music::jukebox_stop();
     loading::set_kind(kind);
     present_loading(fb, font, 0, 1);
+    #[cfg(not(target_arch = "mips"))]
+    let _console = far::Take::begin();
     if !save::payload_valid(payload) {
         return Err(save::LoadError::Unreadable);
     }

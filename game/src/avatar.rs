@@ -396,7 +396,7 @@ pub fn render(cam: &Camera) {
     find_tag(cam, &l);
     find_locator(cam, &l);
     let (dx, dy, dz) = (l.at.0 - cam.x, l.at.1 - cam.y, l.at.2 - cam.z);
-    let reach = FAR_Z + BLOCK;
+    let reach = far::z() + BLOCK;
     if dx.abs() > reach || dz.abs() > reach || dy.abs() > reach * 2 {
         return;
     }

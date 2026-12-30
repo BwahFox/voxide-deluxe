@@ -143,6 +143,8 @@ pub struct Config {
     pub widescreen: bool,
     /// Render frame-rate cap in Hz (`60` = PS1 speed; `0` = unlimited).
     pub fps_limit: u16,
+    /// How far the view reaches, in blocks. The PlayStation's is 16.
+    pub render_distance: u16,
     /// Host software mouse cursor and menu hover/click bridge.
     pub mouse_ui: bool,
     /// Direct (uncapped/flick) mouse look instead of the PS1 stick mapping.
@@ -193,6 +195,7 @@ impl Default for Config {
             render_mode: RenderMode::Pc,
             widescreen: false,
             fps_limit: 60,
+            render_distance: 32,
             mouse_ui: true,
             mouse_look_direct: true,
             bindings: DEFAULT_BINDINGS,
@@ -304,6 +307,11 @@ pub fn load_saved_settings(cfg: &mut Config) {
                     cfg.fps_limit = if n == 0 { 0 } else { n.clamp(30, 480) };
                 }
             }
+            "render_distance" => {
+                if let Ok(n) = v.parse::<u16>() {
+                    cfg.render_distance = n.clamp(16, 128);
+                }
+            }
             "window_scale" => {
                 if let Ok(n) = v.parse::<u8>() {
                     cfg.scale = if n == 0 { Some(0) } else { Some(n.clamp(1, 16)) };
@@ -369,6 +377,7 @@ fn save_settings(cfg: &Config) {
     ));
     out.push_str(&format!("widescreen={}\n", cfg.widescreen as u8));
     out.push_str(&format!("fps_limit={}\n", fps));
+    out.push_str(&format!("render_distance={}\n", cfg.render_distance));
     out.push_str(&format!("window_scale={}\n", scale));
     out.push_str(&format!("fullscreen={}\n", cfg.fullscreen as u8));
     out.push_str(&format!(
@@ -1230,6 +1239,14 @@ pub fn set_render_pacing(on: bool) {
 /// True when the clock moves a tick a frame.
 pub fn agent_stepped() -> bool {
     host().agent.is_some() || host().cfg.fixed_ticks
+}
+
+pub fn menu_open() -> bool {
+    host().pc_menu.open
+}
+
+pub fn render_distance() -> i32 {
+    host().cfg.render_distance as i32
 }
 
 /// True when the world loop may render frames between simulation ticks.

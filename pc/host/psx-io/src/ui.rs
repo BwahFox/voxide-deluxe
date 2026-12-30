@@ -31,6 +31,16 @@ pub fn agent_stepped() -> bool {
     voxide_host::agent_stepped()
 }
 
+/// The PC's own menu is on screen.
+pub fn menu_open() -> bool {
+    voxide_host::menu_open()
+}
+
+/// The view distance chosen, in blocks, for one player.
+pub fn render_distance() -> i32 {
+    voxide_host::render_distance()
+}
+
 pub fn frame_rate_unlocked() -> bool {
     voxide_host::frame_rate_unlocked()
 }

@@ -313,6 +313,11 @@ pub fn run_cli(args: &[String], prog: &str) {
             }
             "--from-title" => cfg.from_title = true,
             "--fixed-ticks" => cfg.fixed_ticks = true,
+            a if a.starts_with("--render-distance=") => {
+                if let Ok(n) = a[18..].parse::<u16>() {
+                    cfg.render_distance = n.clamp(16, 128);
+                }
+            }
             "--agent-listen" => {
                 i += 1;
                 if i < args.len() {
