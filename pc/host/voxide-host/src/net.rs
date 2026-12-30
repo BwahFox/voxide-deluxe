@@ -626,6 +626,8 @@ enum Event {
     Print(u32, u32, u32, u32),
     Say(u32, String),
     Gone(u32),
+    /// A line typed at the server.
+    Order(String),
 }
 
 struct Member {
@@ -705,6 +707,7 @@ struct Server {
     checked: (u32, u32),
     /// The last start for a copy out of step.
     mended: Option<Instant>,
+    save_now: bool,
 }
 
 /// Set from outside (Ctrl-C): save and stop.
@@ -715,6 +718,7 @@ pub static STOP: AtomicBool = AtomicBool::new(false);
 pub fn serve(rules: Rules, world: Vec<u8>, write: Box<dyn Fn(&[u8]) -> bool>) -> std::io::Result<Net> {
     let door = TcpListener::bind(("::", rules.port)).or_else(|_| TcpListener::bind(("0.0.0.0", rules.port)))?;
     let (tx, events) = channel();
+    let tx_orders = tx.clone();
     let count = Arc::new(AtomicUsize::new(0));
     let salt: [u8; 16] = random();
     let gate = Arc::new(Gate {
@@ -749,6 +753,15 @@ pub fn serve(rules: Rules, world: Vec<u8>, write: Box<dyn Fn(&[u8]) -> bool>) ->
             });
         }
     });
+    let orders = tx_orders;
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if orders.send(Event::Order(line)).is_err() {
+                break;
+            }
+        }
+    });
     let every = rules.every;
     Ok(Net::new(Role::Server(Server {
         rules,
@@ -764,6 +777,7 @@ pub fn serve(rules: Rules, world: Vec<u8>, write: Box<dyn Fn(&[u8]) -> bool>) ->
         prints: VecDeque::new(),
         checked: (0, 0),
         mended: None,
+        save_now: false,
     })))
 }
 
@@ -892,6 +906,7 @@ impl Net {
                 s.changed = true;
                 self.tell(text);
             }
+            Event::Order(line) => self.order(&line),
             Event::Gone(id) => {
                 if let Some(i) = at(s, id) {
                     self.remove(i, None);
@@ -937,6 +952,35 @@ impl Net {
                     self.tell(line);
                 }
             }
+        }
+    }
+
+    /// What the host typed.
+    fn order(&mut self, line: &str) {
+        let (what, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        let rest = rest.trim();
+        match what.to_ascii_lowercase().as_str() {
+            "" => {}
+            "list" => {
+                let s = self.server();
+                let names: Vec<String> = s.members.iter().map(|m| shown(&m.name)).collect();
+                println!("{} of {} playing: {}", names.len(), s.rules.most, names.join(", "));
+            }
+            "kick" => {
+                let name = name_of(rest);
+                match self.server().members.iter().position(|m| Some(m.name) == name) {
+                    Some(i) => self.remove(i, Some("THE HOST SENT YOU AWAY")),
+                    None => println!("nobody here is called {rest:?}"),
+                }
+            }
+            "say" if !rest.is_empty() => self.tell(format!("SERVER: {}", clean(rest.as_bytes()))),
+            "save" => {
+                let s = self.server();
+                s.save_now = true;
+                println!("saving");
+            }
+            "stop" => STOP.store(true, Ordering::SeqCst),
+            _ => println!("list, kick NAME, say TEXT, save, stop"),
         }
     }
 
@@ -1023,7 +1067,7 @@ impl Net {
         // One tick with every menu closed comes before the save for a new start.
         self.closing = self.server().changed;
         let s = self.server();
-        if s.saved.elapsed() > s.every {
+        if core::mem::take(&mut s.save_now) || s.saved.elapsed() > s.every {
             return Step::Save;
         }
         let now = Instant::now();
@@ -1182,6 +1226,32 @@ mod tests {
         assert_eq!(seen, theirs);
         assert!(seen.windows(2).all(|w| w[0] <= w[1]) && *seen.last().unwrap() > 20, "{seen:?}");
         assert_eq!(last, Step::Again);
+    }
+
+    #[test]
+    fn a_host_can_speak_and_send_players_away() {
+        let mut host = server(24652, None);
+        let a = std::thread::spawn(|| {
+            let mut a = join("127.0.0.1:24652", "", *b"ANNA    ", [0; SETTINGS], "T").unwrap();
+            assert!(a.start(&mut || true).is_some());
+            a.say("hello\x1b[2J");
+            while a.step(Input::idle(), &mut || true) == Step::Play {}
+            (core::mem::take(&mut a.why), core::mem::take(&mut a.said))
+        });
+        assert!(host.start(&mut || true).is_some());
+        for t in 0..60 {
+            host.step(Input::default(), &mut || true);
+            match t {
+                30 => host.order("say good evening"),
+                40 => host.order("kick nobody"),
+                50 => host.order("kick anna"),
+                _ => {}
+            }
+        }
+        let (why, said) = a.join().unwrap();
+        let said: Vec<String> = said.into_iter().map(|s| s.1).collect();
+        assert_eq!(why, "THE HOST SENT YOU AWAY");
+        assert!(said.contains(&"ANNA: hello?[2J".into()) && said.contains(&"SERVER: good evening".into()), "{said:?}");
     }
 
     #[test]

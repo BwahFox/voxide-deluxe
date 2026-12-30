@@ -128,6 +128,9 @@ world within the console's limits.
 
 ### Splitscreen
 
+SERVERS on the title is online play; `voxide-server`, which `make pc` builds too, hosts a world
+(`docs/PC-SERVER.md`).
+
 SPLITSCREEN on the title starts `voxide-pc-split`, which `make pc` puts beside
 `voxide-pc`; ONE PLAYER goes back. Player 1 has the keyboard and mouse, player 2
 the gamepad. With two gamepads, player 1 can use the first as well. SPLIT in the

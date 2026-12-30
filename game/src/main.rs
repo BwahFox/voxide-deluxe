@@ -6243,7 +6243,15 @@ pub(crate) fn title_sky_frame() {
 /// The disc holds two programs, this one and its other build (duo.rs); the
 /// title's last row starts the other. On the PC they are two files side by side.
 const PROGRAMS: bool = true;
-const TITLE_ROWS: usize = if duo::ON { 5 } else if PROGRAMS { 6 } else { 5 };
+const TITLE_ROWS: usize = (if duo::ON { 5 } else if PROGRAMS { 6 } else { 5 }) + cfg!(not(target_arch = "mips")) as usize;
+/// The PC's row above the last.
+#[cfg(not(target_arch = "mips"))]
+const TITLE_SERVERS: usize = TITLE_ROWS - 2;
+
+/// Where a title row is.
+const fn title_row_y(i: usize) -> i16 {
+    if cfg!(not(target_arch = "mips")) { 98 + i as i16 * 19 } else { 108 + i as i16 * 20 }
+}
 #[cfg(feature = "duo")]
 static mut STRAIGHT: bool = true;
 /// What `change_program` leaves for the program it starts (the scene core's
@@ -6420,7 +6428,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                 if let Some((mx, my)) = ui.logical() {
                     let mut r = 0usize;
                     while r < 5 {
-                        let y = 108 + r as i16 * 20;
+                        let y = title_row_y(r);
                         if mx >= 100 && mx < 220 && my >= y && my < y + 18 {
                             hover = Some(r);
                             break;
@@ -6474,6 +6482,11 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                 sfx::confirm();
                 return;
             }
+        }
+        #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+        if psx_io::ui::servers_asked() {
+            straight = false;
+            (go, sel) = (true, TITLE_SERVERS);
         }
         #[cfg(feature = "duo")]
         if core::mem::replace(&mut straight, false) {
@@ -6545,6 +6558,20 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         } else if go && sel == 3 {
             credits = 1;
             sfx::confirm();
+        } else if go && cfg!(not(target_arch = "mips")) && sel == TITLE_ROWS - 2 {
+            // Online play is in the program of several players.
+            sfx::confirm();
+            #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+            if online::servers(font, fb) {
+                return;
+            }
+            #[cfg(all(not(feature = "duo"), not(target_arch = "mips")))]
+            {
+                psx_io::ui::ask_for_servers();
+                change_program(fb, font);
+                set_title_notice("VOXIDE-PC-SPLIT IS MISSING");
+            }
+            prev = poll_pad().buttons;
         } else if go && sel == TITLE_ROWS - 1 && PROGRAMS {
             // The other game on the disc: two players from this one, one from that.
             sfx::confirm();
@@ -6583,16 +6610,18 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
         } else if settings {
             menus::draw(&controls::Now, font);
         } else {
-            menu_button_now(font, 108, "PLAY GAME", sel == 0, true);
-            menu_button_now(font, 128, "CONTROLS", sel == 1, true);
-            menu_button_now(font, 148, "SETTINGS", sel == 2, true);
-            menu_button_now(font, 168, "CREDITS", sel == 3, true);
+            menu_button_now(font, title_row_y(0), "PLAY GAME", sel == 0, true);
+            menu_button_now(font, title_row_y(1), "CONTROLS", sel == 1, true);
+            menu_button_now(font, title_row_y(2), "SETTINGS", sel == 2, true);
+            menu_button_now(font, title_row_y(3), "CREDITS", sel == 3, true);
             if !duo::ON {
-                menu_button_now(font, 188, "ATTRACT MODE", sel == 4, true);
+                menu_button_now(font, title_row_y(4), "ATTRACT MODE", sel == 4, true);
             }
             if PROGRAMS {
-                let (y, label) = if duo::ON { (188, "ONE PLAYER") } else { (208, "SPLITSCREEN") };
-                menu_button_now(font, y, label, sel == TITLE_ROWS - 1, true);
+                let label = if duo::ON { "ONE PLAYER" } else { "SPLITSCREEN" };
+                #[cfg(not(target_arch = "mips"))]
+                menu_button_now(font, title_row_y(TITLE_SERVERS), "SERVERS", sel == TITLE_SERVERS, true);
+                menu_button_now(font, title_row_y(TITLE_ROWS - 1), label, sel == TITLE_ROWS - 1, true);
             }
             let notice = if !probed {
                 "READING THE CARD..."
@@ -6605,7 +6634,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             };
             if !notice.is_empty() {
                 let x = ((SCREEN_W as i16 - notice.len() as i16 * 8) / 2).max(0);
-                text_now(font, x, if PROGRAMS { 96 } else { 210 }, notice, (0xFF, 0xB8, 0x68));
+                text_now(font, x, if PROGRAMS { title_row_y(0) - 12 } else { 210 }, notice, (0xFF, 0xB8, 0x68));
             }
             music::draw_disc_notice(font, 220);
             draw_splash_now(font, t, splash_seed);

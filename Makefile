@@ -439,8 +439,9 @@ PC_BIN := $(PC_DIR)/target/release/voxide-pc
 pc: psoxide
 	cd "$(PC_DIR)" && cargo build --release
 	# The splitscreen program; the title's SPLITSCREEN looks for it beside this one.
-	cd "$(PC_DIR)" && cargo build --release --features split --bin voxide-pc --target-dir target/split
+	cd "$(PC_DIR)" && cargo build --release --features split --bin voxide-pc --bin voxide-server --target-dir target/split
 	cp "$(PC_DIR)/target/split/release/voxide-pc" "$(PC_BIN)-split"
+	cp "$(PC_DIR)/target/split/release/voxide-server" "$(dir $(PC_BIN))voxide-server"
 	@echo "PC BIN -> $(PC_BIN)"
 
 pc-test: psoxide

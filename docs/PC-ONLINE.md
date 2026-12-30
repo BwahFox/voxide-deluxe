@@ -1,4 +1,4 @@
-# Online play for the PC port (plan; steps 1 and 2 are built)
+# Online play for the PC port (built; what is left is under Steps)
 
 Wanted: servers that anyone can host, as in Minecraft, beside splitscreen. PC only.
 
@@ -46,12 +46,18 @@ does not simulate, which this code has no part of yet.
    copies: all the same. `--seats=N` and a `--script-more=TAPE` for each seat from the third are for such
    tests: the screen is then in quarters, and from the fifth seat views are drawn over the first ones. The
    PLAYERS screen still chooses two.
-3. **`voxide-server`**: the game without a window, a world file, a port, a password, a list of names,
-   saving by itself. Two of these programs on one machine first, over TCP.
-4. **The client**: a SERVERS row on the title with addresses, the player's name, a full-frame view of one's
-   own seat, a list of who is on.
-5. **Joining while others play, leaving, going out of step**; then tests with added delay and loss.
-6. Chat, kicking, a README for hosts (which port to open).
+3. **`voxide-server`: done** (2026-12-29): `pc/host/voxide-host/src/net.rs` (the wire, both ends), `online.rs`
+   beside it (input, clock, the small menu), `game/src/online.rs`. How to host: `PC-SERVER.md`.
+4. **The client: done.** SERVERS on the title. Only one's own seat is drawn, on the whole screen; a copy that
+   is behind plays ticks without drawing until it has caught up.
+5. **Joining, leaving, going out of step: done**, and all the same thing: everyone starts again from one save
+   the server makes. It costs a short loading screen for all; joining without one can come later.
+   `tools/pc-online-test.sh` plays random input over real connections: `LAG=30` gives one player a slow,
+   uneven line, `ROUGH=1` freezes another for three seconds and then kills it.
+6. **Chat, kicking, a guide for hosts: done.**
+
+Still to do: two different computers, and a line over the internet, have not been tried. Footsteps and
+digging of other players are not heard. The jukebox does nothing online. Settings cannot be changed while playing.
 
 ## Decided
 

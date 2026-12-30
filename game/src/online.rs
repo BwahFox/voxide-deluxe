@@ -3,8 +3,10 @@
 //! `net.rs` brings the ticks; here a world is opened from the server's save, a
 //! server's own is handed over, and what only this player sees is drawn.
 
+extern crate std;
 use crate::*;
 use psx_io::net::{self, Step};
+use std::string::String;
 
 /// Is an online game on, or this a server?
 pub fn on() -> bool {
@@ -118,10 +120,17 @@ pub fn draw(font: &FontAtlas) {
         return;
     }
     let open = net::overlay().open;
+    if let Some(line) = &net::overlay().typing {
+        // The end of a long one: that is where the typing is.
+        let from = line.len().saturating_sub(34);
+        rect(8, 176, 304, 14, 24, 24, 24);
+        ui_text(font, 12, 179, &std::format!("> {}_", &line[from..]), (240, 240, 240));
+    }
     let mut y = 60;
     for (age, line) in net::said() {
-        if open || age < 8.0 {
-            ui_text(font, 12, y, &line[..line.len().min(37)], (240, 240, 240));
+        // Two rows are enough for the longest line anyone can type.
+        for part in line.as_bytes().chunks(37).take(2).filter(|_| !open && age < 8.0) {
+            ui_text(font, 12, y, core::str::from_utf8(part).unwrap_or(""), (240, 240, 240));
             y += 10;
         }
     }
@@ -141,4 +150,209 @@ pub fn draw(font: &FontAtlas) {
     ui_text(font, x, y, "BACK TO GAME", MC_INK);
     let x = ui_badge(font, 78, y + 12, "/\\", PS_TRIANGLE) + 3;
     ui_text(font, x, y + 12, "LEAVE SERVER", MC_INK);
+    ui_text(font, 176, 36, "T: TALK", MC_INK);
+}
+
+/// Type a line: with the keyboard, or with a pad on the keys on the screen.
+/// `max` is at most 36.
+fn ask(font: &FontAtlas, fb: &mut screen::Screen, label: &str, first: &str, max: usize, ok: fn(u8) -> bool) -> Option<String> {
+    let mut text = String::from(first);
+    let mut kb = osk::Keyboard::new();
+    let mut held = [0u16; 4];
+    let mut prev = poll_pad().buttons;
+    psx_io::ui::set_text_mode(true);
+    let done = loop {
+        sfx::tick();
+        music::tick();
+        let pad = poll_pad().buttons;
+        let mut end = None;
+        let mut put = |c: u8, text: &mut String| {
+            if ok(c) && text.len() < max {
+                text.push(c as char);
+            }
+            sfx::blip();
+        };
+        loop {
+            match psx_io::ui::take_text() {
+                0 => break,
+                8 => drop(text.pop()),
+                10 => end = Some(true),
+                27 => end = Some(false),
+                c => put(c as u8, &mut text),
+            }
+        }
+        use osk::{Action, Direction};
+        let dirs = [
+            (button::LEFT, Direction::Left),
+            (button::RIGHT, Direction::Right),
+            (button::UP, Direction::Up),
+            (button::DOWN, Direction::Down),
+        ];
+        for (i, (b, d)) in dirs.into_iter().enumerate() {
+            if nav_repeat(pad.is_held(b), &mut held[i]) {
+                kb.step(d);
+                sfx::blip();
+            }
+        }
+        let action = if pad.pressed_since(prev, button::CROSS) { Some(kb.activate()) } else { kb.shortcut(pad, prev) };
+        match action {
+            Some(Action::Insert(c)) => put(c, &mut text),
+            Some(Action::Backspace) => drop(text.pop()),
+            Some(Action::Commit) => end = Some(true),
+            _ => {}
+        }
+        if pad.pressed_since(prev, button::CIRCLE) {
+            end = Some(false);
+        }
+        if let Some(yes) = end {
+            break yes;
+        }
+        prev = pad;
+        gpu::draw_rect_flat(0, 0, screen_w() as u16, 240, 0x18, 0x14, 0x10);
+        text_now(font, 16, 28, label, (0xF0, 0xF0, 0xF0));
+        text_now(font, 16, 52, &std::format!("{text}_"), (0xF0, 0xF0, 0xF0));
+        kb.draw(font, "X: TYPE  O: CANCEL  []: DEL");
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+    };
+    psx_io::ui::set_text_mode(false);
+    sfx::confirm();
+    done.then_some(text)
+}
+
+fn address_letter(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || b".-:[]_".contains(&c)
+}
+
+fn password_letter(c: u8) -> bool {
+    (0x21..=0x7E).contains(&c)
+}
+
+fn name_letter(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || b" -_.!?".contains(&c)
+}
+
+/// SERVERS, from the title: join one, or add one. True once a game has begun.
+#[inline(never)]
+pub fn servers(font: &FontAtlas, fb: &mut screen::Screen) -> bool {
+    settle_gpu();
+    let mut book = net::book();
+    let mut sel = if book.servers.is_empty() { 0 } else { 1 };
+    let mut notice = String::new();
+    let mut erase = None;
+    let mut prev = poll_pad().buttons;
+    // Row 0 is the player's name, then the servers, then a new one.
+    loop {
+        sfx::tick();
+        music::tick();
+        let n = book.servers.len();
+        let rows = n + 1 + (n < 9) as usize;
+        sel = sel.min(rows - 1);
+        let pad = poll_pad().buttons;
+        let hit = |b| pad.pressed_since(prev, b);
+        let mut join = None;
+        if hit(button::UP) || hit(button::DOWN) {
+            sel = (sel + if hit(button::UP) { rows - 1 } else { 1 }) % rows;
+            (notice, erase) = (String::new(), None);
+            sfx::blip();
+        } else if hit(button::CIRCLE) {
+            sfx::blip();
+            return false;
+        } else if hit(button::SQUARE) && (1..=n).contains(&sel) {
+            if erase == Some(sel) {
+                book.servers.remove(sel - 1);
+                net::keep_book(&book);
+                (notice, erase) = ("REMOVED".into(), None);
+            } else {
+                (notice, erase) = ("SQUARE AGAIN TO REMOVE IT".into(), Some(sel));
+            }
+            sfx::blip();
+        } else if hit(button::TRIANGLE) && (1..=n).contains(&sel) {
+            join = Some((sel - 1, true));
+        } else if hit(button::CROSS) || hit(button::START) {
+            if sel == 0 {
+                if let Some(t) = ask(font, fb, "YOUR NAME ON SERVERS (8 CHARS)", &book.name, 8, name_letter) {
+                    book.name = t.trim().to_ascii_uppercase();
+                    net::keep_book(&book);
+                }
+            } else if sel <= n {
+                join = Some((sel - 1, false));
+            } else if let Some(t) = ask(font, fb, "SERVER ADDRESS", "", 36, address_letter).filter(|t| !t.is_empty()) {
+                book.servers.push((t, String::new()));
+                net::keep_book(&book);
+            }
+            prev = poll_pad().buttons;
+            if join.is_none() {
+                continue;
+            }
+        }
+        prev = pad;
+        if let Some((i, new_password)) = join {
+            if net::name_bytes(&book.name).is_none() {
+                let t = ask(font, fb, "YOUR NAME ON SERVERS (8 CHARS)", "", 8, name_letter);
+                book.name = t.unwrap_or_default().trim().to_ascii_uppercase();
+                net::keep_book(&book);
+            }
+            let mut again = new_password;
+            // A second try if it turns out to want a password.
+            while net::name_bytes(&book.name).is_some() {
+                if again {
+                    let Some(p) = ask(font, fb, "PASSWORD", "", 36, password_letter) else { break };
+                    book.servers[i].1 = p;
+                }
+                servers_frame(font, &book, sel, "CONNECTING...");
+                gpu::draw_sync();
+                fb.swap();
+                let (host, password) = book.servers[i].clone();
+                net::ask(net::Connect { host, password, name: book.name.clone() });
+                if open() {
+                    net::keep_book(&book);
+                    return true;
+                }
+                let why = unsafe { core::mem::replace(&mut TITLE_NOTICE_T, 0) };
+                notice = if why > 0 { unsafe { TITLE_NOTICE }.into() } else { String::new() };
+                if again || notice != "PASSWORD NEEDED" {
+                    break;
+                }
+                again = true;
+            }
+            prev = poll_pad().buttons;
+        }
+        servers_frame(font, &book, sel, &notice);
+        gpu::draw_sync();
+        fb.swap();
+    }
+}
+
+fn servers_frame(font: &FontAtlas, book: &psx_io::net::Book, sel: usize, notice: &str) {
+    title_sky_frame();
+    panel_frame_now(font, 24, 6, 272, MENU_PANEL_TALL_H, "SERVERS");
+    let n = book.servers.len();
+    let row = |r: usize, label: &str| {
+        let y = 28 + r as i16 * 14;
+        row_button_now(y, sel == r);
+        text_now(font, MENU_TEXT_X, y + 3, &label[..label.len().min(28)], MC_LABEL);
+    };
+    let name = if book.name.is_empty() { "?" } else { &book.name };
+    row(0, &std::format!("YOUR NAME: {name}"));
+    for (i, (host, _)) in book.servers.iter().enumerate() {
+        row(i + 1, host);
+    }
+    if n < 9 {
+        row(n + 1, "ADD A SERVER");
+    }
+    if !notice.is_empty() {
+        let t = &notice[..notice.len().min(32)];
+        text_now(font, (320 - t.len() as i16 * 8) / 2, 174, t, WARN_INK);
+    }
+    let x = hint_now(font, 34, 190, "X", PS_CROSS, if (1..=n).contains(&sel) { "JOIN" } else { "OK" });
+    let x = if (1..=n).contains(&sel) {
+        let _ = hint_now(font, x, 190, "/\\", PS_TRIANGLE, "PASSWORD");
+        hint_now(font, 34, 204, "[]", PS_SQUARE, "REMOVE")
+    } else {
+        34
+    };
+    let _ = hint_now(font, x, 204, "O", PS_CIRCLE, "BACK");
+    draw_brightness_now();
 }

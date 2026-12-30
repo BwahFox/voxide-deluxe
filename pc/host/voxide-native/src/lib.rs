@@ -327,6 +327,7 @@ pub fn run_cli(args: &[String], prog: &str) {
             a if a.starts_with("--script-more=") => cfg.more_scripts.push(PathBuf::from(&a[14..])),
             "--from-title" => cfg.from_title = true,
             "--fixed-ticks" => cfg.fixed_ticks = true,
+            "--servers" => cfg.servers = true,
             // `--connect=HOST[:PORT]`, with `--name=` and `--password=`.
             a if a.starts_with("--connect=") => connect.host = a[10..].into(),
             a if a.starts_with("--name=") => connect.name = a[7..].into(),

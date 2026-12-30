@@ -238,7 +238,13 @@ impl Source {
             }
             at = next;
         }
-        out.extend(&self.tail[end..]);
+        let mut rest = self.tail[end..].to_vec();
+        let riders = 1 + rest.first().map_or(0, |&c| c as usize) * crate::vehicle::REC_BYTES;
+        if riders < rest.len() {
+            let n = crate::guests::trim(&mut rest[riders..]);
+            rest.truncate(riders + n);
+        }
+        out.extend(&rest);
         payload_valid(&out).then_some(out)
     }
 

@@ -2,8 +2,8 @@
 
 pub use voxide_host::net::{Input, Start, Step, CURSOR, LEFT, MOVED, RIGHT, SETTINGS};
 pub use voxide_host::online::{
-    close, closing, distance, has_world, input, is_server, keep, on, open, overlay, owner, print, said, seat, start,
-    step, wanted, world_name, Cursor,
+    ask, book, close, closing, keep_book, distance, has_world, input, is_server, keep, on, open, overlay, owner, print, said, seat, start,
+    step, wanted, world_name, Book, Connect, Cursor,
 };
 
 pub fn name_bytes(name: &str) -> Option<[u8; 8]> {

@@ -36,6 +36,9 @@ pub struct Connect {
 #[derive(Default)]
 pub struct Overlay {
     pub open: bool,
+    /// A line being typed for everyone.
+    pub typing: Option<String>,
+    talk_held: bool,
     held: u16,
     /// The game has a menu of its own open: START belongs to that.
     pub game_menu: bool,
@@ -165,7 +168,40 @@ pub fn first_tick() -> Option<u32> {
     on().then_some(FIRST)
 }
 
+/// T, while no menu is open: say something. Enter sends it, Escape does not.
+fn talk(h: &mut Host) {
+    let key = !h.text_mode && h.keys[crate::sdl::SC_T as usize];
+    let new = key && !h.overlay.talk_held;
+    h.overlay.talk_held = key;
+    if h.overlay.typing.is_none() {
+        if new && !h.overlay.open && !h.overlay.game_menu {
+            h.overlay.typing = Some(String::new());
+            h.text_mode_now(true);
+        }
+        return;
+    }
+    for c in core::mem::take(&mut h.text_queue) {
+        let Some(line) = &mut h.overlay.typing else { break };
+        match c {
+            8 => drop(line.pop()),
+            10 | 27 => {
+                let line = h.overlay.typing.take().unwrap_or_default();
+                if let (10, Some(n)) = (c, &mut h.net) {
+                    n.say(line.trim());
+                }
+                h.text_mode_now(false);
+                break;
+            }
+            // The key that opened it comes as a letter too.
+            b't' | b'T' if line.is_empty() && h.overlay.talk_held => {}
+            0x20..=0x7E if line.len() < 60 => line.push(c as char),
+            _ => {}
+        }
+    }
+}
+
 fn mine(h: &mut Host) -> Input {
+    talk(h);
     let raw = h.pad;
     let new = raw.buttons & !h.overlay.held;
     h.overlay.held = raw.buttons;
@@ -182,7 +218,7 @@ fn mine(h: &mut Host) -> Input {
     let cursor = h.overlay.cursor.take();
     let text = if h.text_queue.is_empty() { 0 } else { h.text_queue.remove(0) };
     let mut i = Input { sticks: [128; 4], flags: net::STICKS, ..Input::default() };
-    if h.overlay.open || h.overlay.held & START != 0 && !h.overlay.game_menu {
+    if h.overlay.typing.is_some() || h.overlay.open || h.overlay.held & START != 0 && !h.overlay.game_menu {
         return i;
     }
     i.buttons = raw.buttons;
@@ -293,5 +329,76 @@ pub fn catch_stop() {
     unsafe {
         signal(2, stop);
         signal(15, stop);
+    }
+}
+
+/// The servers a player knows and the name they go by: `servers.conf`, beside
+/// the settings. A line is `name`, or `server` with its address and, after a
+/// space, its password.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Book {
+    pub name: String,
+    pub servers: Vec<(String, String)>,
+}
+
+fn read_book(text: &str) -> Book {
+    let mut b = Book::default();
+    for l in text.lines() {
+        if let Some(n) = l.strip_prefix("name ") {
+            b.name = n.trim().into();
+        } else if let Some(s) = l.strip_prefix("server ") {
+            let (host, pass) = s.split_once(' ').unwrap_or((s, ""));
+            if !host.is_empty() && b.servers.len() < 9 {
+                b.servers.push((host.into(), pass.into()));
+            }
+        }
+    }
+    b
+}
+
+fn write_book(b: &Book) -> String {
+    let mut t = format!("name {}\n", b.name);
+    for (h, p) in &b.servers {
+        t += format!("server {h} {p}").trim_end();
+        t.push('\n');
+    }
+    t
+}
+
+fn book_path() -> PathBuf {
+    crate::settings_path().with_file_name("servers.conf")
+}
+
+pub fn book() -> Book {
+    std::fs::read_to_string(book_path()).map(|t| read_book(&t)).unwrap_or_default()
+}
+
+pub fn keep_book(b: &Book) -> bool {
+    let path = book_path();
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    // Passwords are in it: for this user's eyes.
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path).and_then(|mut f| std::io::Write::write_all(&mut f, write_book(b).as_bytes())).is_ok()
+}
+
+/// `open` is to join this server.
+pub fn ask(c: Connect) {
+    host().cfg.connect = Some(c);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_book_of_servers_comes_back_as_it_was() {
+        let b = Book { name: "BWAH".into(), servers: vec![("a.example:1".into(), "p w".into()), ("10.0.0.2".into(), "".into())] };
+        assert_eq!(read_book(&write_book(&b)), b);
+        assert_eq!(read_book("junk\nserver \n"), Book::default());
     }
 }

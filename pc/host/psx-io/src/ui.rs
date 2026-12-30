@@ -199,3 +199,13 @@ pub fn begin_world() {
 pub fn quit() -> ! {
     voxide_host::quit()
 }
+
+/// The other program is to open its SERVERS screen.
+pub fn ask_for_servers() {
+    voxide_host::ask_for_servers(true);
+}
+
+/// Is that what this one was started for? Once.
+pub fn servers_asked() -> bool {
+    voxide_host::ask_for_servers(false)
+}

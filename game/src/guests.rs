@@ -20,8 +20,10 @@ use crate::*;
 const NAME: usize = 8;
 const HEAD: usize = 16;
 const REC: usize = 48 + crate::inventory::PLAYER_SLOTS_BYTES;
-/// Profiles a world remembers.
-const CAP: usize = 8;
+/// Profiles a world remembers on the console.
+const CAP_PS1: usize = 8;
+/// The most there is room for: a server sees more than a console does.
+const CAP: usize = if cfg!(target_arch = "mips") { CAP_PS1 } else { 64 };
 /// The section's largest size.
 pub const MAX: usize = HEAD + CAP * REC;
 const MAGIC: [u8; 4] = *b"GST1";
@@ -37,6 +39,55 @@ fn length(src: &[u8]) -> usize {
     }
     let n = HEAD + src[4] as usize * REC;
     if n <= src.len() { n } else { 0 }
+}
+
+/// Leave no more than a console takes in a section: the owner's and the first.
+#[cfg(not(target_arch = "mips"))]
+pub fn trim(s: &mut [u8]) -> usize {
+    let n = length(s);
+    if n <= HEAD + CAP_PS1 * REC {
+        return n;
+    }
+    let owner = (0..s[4] as usize).find(|i| s[HEAD + i * REC..][..NAME] == s[8..8 + NAME]);
+    if let Some(i) = owner.filter(|&i| i >= CAP_PS1) {
+        s.copy_within(HEAD + i * REC..HEAD + (i + 1) * REC, HEAD + (CAP_PS1 - 1) * REC);
+    }
+    s[4] = CAP_PS1 as u8;
+    HEAD + CAP_PS1 * REC
+}
+
+#[cfg(all(test, not(target_arch = "mips")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_servers_players_are_cut_to_a_consoles_and_the_owner_stays() {
+        extern crate std;
+        for (count, owner) in [(3usize, 1usize), (8, 7), (12, 2), (12, 11)] {
+            let mut s = std::vec![0u8; HEAD + count * REC];
+            s[..4].copy_from_slice(&MAGIC);
+            s[4] = count as u8;
+            for i in 0..count {
+                s[HEAD + i * REC..][..NAME].fill(b'A' + i as u8);
+            }
+            s[8..16].fill(b'A' + owner as u8);
+            let n = trim(&mut s);
+            let left = count.min(CAP_PS1);
+            assert_eq!((n, s[4] as usize), (HEAD + left * REC, left));
+            assert!((0..left).any(|i| s[HEAD + i * REC] == b'A' + owner as u8));
+        }
+    }
+}
+
+/// Records this world may have.
+#[cfg(feature = "duo")]
+#[inline(always)]
+fn cap() -> usize {
+    #[cfg(not(target_arch = "mips"))]
+    if big_world() {
+        return CAP;
+    }
+    CAP_PS1
 }
 
 /// A new world: nobody has played it.
@@ -91,13 +142,13 @@ mod seats {
     /// needs now.
     fn add(name: &[u8; NAME], seat: usize) -> usize {
         let n = data()[4] as usize;
-        let i = if n < CAP {
+        let i = if n < cap() {
             data()[4] = n as u8 + 1;
             n
         } else {
             let owner = owner();
             let kept = |i| (0..duo::seats()).any(|s| s != seat && unsafe { AT[s] } == i);
-            (0..CAP).find(|&i| !kept(i) && i != owner).unwrap_or(0)
+            (0..n).find(|&i| !kept(i) && i != owner).unwrap_or(0)
         };
         rec(i).fill(0);
         rec(i)[..NAME].copy_from_slice(name);

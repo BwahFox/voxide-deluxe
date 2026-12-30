@@ -175,6 +175,8 @@ pub struct Config {
     pub more_scripts: Vec<PathBuf>,
     /// Draw this seat only, -1 for none (`--view=N`; an online game).
     pub view: Option<i32>,
+    /// Open the SERVERS screen first.
+    pub servers: bool,
     /// Be a server (`voxide-server`), or join one.
     pub serve: Option<online::Serve>,
     pub connect: Option<online::Connect>,
@@ -225,6 +227,7 @@ impl Default for Config {
             seats: 2,
             more_scripts: Vec::new(),
             view: None,
+            servers: false,
             serve: None,
             connect: None,
             from_title: false,
@@ -2617,6 +2620,10 @@ pub fn change_program() {
         }
     }
     args.push("--from-title".into());
+    args.retain(|a| a != "--servers");
+    if host().cfg.servers {
+        args.push("--servers".into());
+    }
     let h = host();
     h.card.save();
     // The window and the pads belong to one program at a time.
@@ -2867,6 +2874,10 @@ pub fn fast_card() -> bool {
 
 pub fn save_and_exit(code: i32) -> ! {
     cleanup_and_exit(code);
+}
+
+pub fn ask_for_servers(on: bool) -> bool {
+    core::mem::replace(&mut host().cfg.servers, on)
 }
 
 pub fn quit() -> ! {

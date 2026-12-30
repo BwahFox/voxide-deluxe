@@ -61,7 +61,7 @@ jobs:
             # voxide-pc reads its sounds, music, layouts and disc demos from an
             # assets/ folder beside it; without one it runs mute and demo-less.
             stage="$(mktemp -d)"
-            cp pc/target/release/voxide-pc pc/target/release/voxide-pc-split \
+            cp pc/target/release/voxide-pc pc/target/release/voxide-pc-split pc/target/release/voxide-server \
               pc/target/release/voxide-map-editor "$stage/"
             cp --parents assets/sfx/pak/chunk_3000.bin assets/intro/INTRO.XA \
               assets/music/MUSIC*.XA assets/layouts/LAYOUT*.DAT assets/demos/DEMO*.VXD \
