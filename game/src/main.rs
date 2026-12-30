@@ -2339,9 +2339,29 @@ fn edit_tag(b: u8) -> u8 {
     }
 }
 
+/// Is this world played with the PC's limits? Not on a named card, which it has
+/// to fit, nor in a demo, which has to play on the console.
+#[cfg(not(target_arch = "mips"))]
+pub fn big_world() -> bool {
+    mode::pc_limits()
+        && psx_io::ui::worlds_folder()
+        && !demo_run::playing()
+        && !demo_run::recording()
+}
+
+/// Would the console take the world as it is?
+#[cfg(not(target_arch = "mips"))]
+pub fn fits_ps1() -> bool {
+    unsafe {
+        CHEST_USED.iter().filter(|u| **u).count() <= PS1_CHESTS
+            && FURN_USED.iter().filter(|u| **u).count() <= PS1_FURNACES
+            && EDITS.fits_ps1()
+    }
+}
+
 /// Bytes of the card this world's edits take, and the most they may.
 pub fn edit_space() -> (usize, usize) {
-    unsafe { (EDITS.bytes().min(edits::pages::LIMIT), edits::pages::LIMIT) }
+    unsafe { (EDITS.bytes().min(EDITS.limit()), EDITS.limit()) }
 }
 
 /// Edits held.
@@ -2501,7 +2521,10 @@ static mut RECIP: [i32; RECIP_LEN] = [0; RECIP_LEN];
 // Per-chest storage, keyed by the chest block's world position. 24 chests
 // (up from 16) times 27 double-stack slots (CHEST_STACK = 127) stores about
 // three times the old 16 x 27 x 64 capacity in the same VOXS v26 record shape.
-const MAX_CHESTS: usize = 24;
+/// The console's limits, and the tables' sizes: a save counts them in a byte.
+const PS1_CHESTS: usize = 24;
+const PS1_FURNACES: usize = 8;
+const MAX_CHESTS: usize = if cfg!(target_arch = "mips") { PS1_CHESTS } else { 255 };
 static mut CHEST_X: [i32; MAX_CHESTS] = [0; MAX_CHESTS];
 static mut CHEST_Y: [i32; MAX_CHESTS] = [0; MAX_CHESTS];
 static mut CHEST_Z: [i32; MAX_CHESTS] = [0; MAX_CHESTS];
@@ -2514,7 +2537,7 @@ static mut CHEST_USED: [bool; MAX_CHESTS] = [false; MAX_CHESTS];
 static mut CHEST_D: [u8; MAX_CHESTS] = [0; MAX_CHESTS];
 
 // Per-furnace state, keyed by the furnace block's world position.
-const MAX_FURNACES: usize = 8;
+const MAX_FURNACES: usize = if cfg!(target_arch = "mips") { PS1_FURNACES } else { 255 };
 // Deliberate VoXide pace: 5 s an item (half Java's 10 s); the old compressed
 // clock value, restored because 10 s felt slow in playtesting.
 const SMELT_TIME: u16 = units::secs(5) as u16;
@@ -3710,6 +3733,7 @@ pub fn main() {
             #[cfg(not(target_arch = "mips"))]
             {
                 sync_screen_mode();
+                unsafe { EDITS.big = big_world() };
                 if duo::first_pass() && far::stale() && !psx_io::ui::menu_open() && !save::busy() {
                     change_view(&player, &mut fb, &font);
                 }
@@ -6886,6 +6910,18 @@ fn setting_adjust(row: usize, dir: i32) {
             S_SPLIT_UI => duo::set_ui_size(duo::seat(), (duo::ui_size() as i32 + dir).clamp(0, 4) as u8),
             S_SPRINT_TOGGLE => SET_SPRINT_TOGGLE = !SET_SPRINT_TOGGLE,
             S_SNEAK_TOGGLE => SET_SNEAK_TOGGLE = !SET_SNEAK_TOGGLE,
+            #[cfg(not(target_arch = "mips"))]
+            S_PS1_MODE => {
+                // The world's own, kept in its save.
+                if !psx_io::ui::worlds_folder() {
+                    OPT_MSG = "WORLDS ON A CARD NEED PS1 MODE";
+                } else if mode::pc_limits() && !fits_ps1() {
+                    OPT_MSG = "THIS WORLD IS TOO BIG FOR A PS1";
+                } else {
+                    mode::set_pc_limits(!mode::pc_limits());
+                }
+                return;
+            }
             S_SFX => sfx::set_volume_pct(sfx::volume_pct() + dir * 25),
             S_MUSIC => music::set_volume_pct(music::volume_pct() + dir * 25),
             S_BRIGHTNESS => {
@@ -6953,6 +6989,13 @@ fn setting_value(row: usize, buf: &mut [u8; 12]) -> usize {
             S_LOOK_DEADZONE => (SET_LOOK_DZ as i32, false),
             S_LOOK_SPEED => (SET_LOOK_PCT, true),
             S_LOOK_SPEED_Y => (SET_LOOK_PCT_Y, true),
+            #[cfg(not(target_arch = "mips"))]
+            S_PS1_MODE => {
+                let on = !(mode::pc_limits() && psx_io::ui::worlds_folder());
+                let v: &[u8] = if on { b"ON" } else { b"OFF" };
+                buf[..v.len()].copy_from_slice(v);
+                return v.len();
+            }
             S_INVERT_Y | S_BOBBING | S_COORDS | S_FPS30 | S_SPRINT_TOGGLE | S_SNEAK_TOGGLE => {
                 let on = match row {
                     S_INVERT_Y => SET_INVERT_Y,
@@ -19595,6 +19638,14 @@ fn container_room(item: u8) -> bool {
         FURNACE => MAX_FURNACES,
         _ => return true,
     };
+    #[cfg(not(target_arch = "mips"))]
+    let most = match item {
+        _ if big_world() => cap,
+        CHEST => PS1_CHESTS,
+        _ => PS1_FURNACES,
+    };
+    #[cfg(target_arch = "mips")]
+    let most = cap;
     let mut used = 0;
     let mut i = 0;
     while i < cap {
@@ -19607,7 +19658,7 @@ fn container_room(item: u8) -> bool {
         } as usize;
         i += 1;
     }
-    let full = used == cap;
+    let full = used >= most;
     if full {
         unsafe {
             EQUIP_MSG = if item == CHEST {

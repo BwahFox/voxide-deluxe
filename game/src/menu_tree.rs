@@ -99,6 +99,8 @@ pub const S_SPRINT_TOGGLE: usize = 14;
 pub const S_SNEAK_TOGGLE: usize = 15;
 /// LIMIT TO 30 FPS: an even frame rate instead of the fastest one.
 pub const S_FPS30: usize = 16;
+/// The world keeps the console's limits (PC only).
+pub const S_PS1_MODE: usize = 19;
 
 /// SPLIT SCREEN (the duo build): the views side by side or one above the other.
 pub const S_SPLIT: usize = 17;
@@ -172,10 +174,12 @@ const STICKS: [Row; 7] = [
     row("CALIBRATE STICKS...", Kind::Calibrate),
     apart("DONE", Kind::Done),
 ];
-const GAMEPLAY: [Row; 6] = [
+const GAMEPLAY: [Row; if cfg!(target_arch = "mips") { 6 } else { 7 }] = [
     row("TUTORIAL", Kind::Tutorial),
     row("CHEATS...", Kind::Cheats),
     row("RESET CHUNK...", Kind::ResetChunk),
+    #[cfg(not(target_arch = "mips"))]
+    row("PS1 MODE", Kind::Set(S_PS1_MODE)),
     row("TOGGLE SPRINT", Kind::Set(S_SPRINT_TOGGLE)),
     row("TOGGLE SNEAK", Kind::Set(S_SNEAK_TOGGLE)),
     apart("DONE", Kind::Done),

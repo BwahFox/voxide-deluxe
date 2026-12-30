@@ -21,9 +21,13 @@ use super::*;
 pub const LIMIT: usize = 106_000;
 /// Room behind a full arena for the page being packed.
 const TAIL: usize = 6_144;
-const ARENA: usize = LIMIT + TAIL;
+const ARENA: usize = ROOM + TAIL;
 /// Pages a world can have.
 pub const PAGES: usize = 1_536;
+/// What there is memory for: more on the PC, for worlds that need not fit a
+/// card (`Store::big`). A world read back may always use all of it.
+pub const ROOM: usize = if cfg!(target_arch = "mips") { LIMIT } else { 800_000 };
+const PAGE_ROOM: usize = if cfg!(target_arch = "mips") { PAGES } else { 12_288 };
 /// Chunks along z in a page, as a shift.
 const PZ: i32 = 2;
 
@@ -510,17 +514,20 @@ struct Area {
 const NOWHERE: Area = Area { dim: 3, x0: 0, x1: 0, z0: 0, z1: 0 };
 
 pub struct Store {
+    /// Room for more than a card holds: a PC world without PS1 mode.
+    #[cfg(not(target_arch = "mips"))]
+    pub big: bool,
     /// The unpacked pages' records.
     pub hot: Edits,
     /// Page key (`super::page_key`) and flags, in store order.
-    key: [u32; PAGES],
+    key: [u32; PAGE_ROOM],
     /// Packed bytes and the records in them.
-    len: [u16; PAGES],
-    cnt: [u16; PAGES],
+    len: [u16; PAGE_ROOM],
+    cnt: [u16; PAGE_ROOM],
     /// How far the packed records reach past the page: +x, +z, -z.
-    far: [[u8; 3]; PAGES],
+    far: [[u8; 3]; PAGE_ROOM],
     /// What kinds of block the packed records hold (`tag`).
-    tags: [u8; PAGES],
+    tags: [u8; PAGE_ROOM],
     np: usize,
     used: usize,
     win_on: bool,
@@ -538,12 +545,14 @@ pub struct Store {
 impl Store {
     pub const fn new() -> Self {
         Store {
+            #[cfg(not(target_arch = "mips"))]
+            big: false,
             hot: Edits::new(),
-            key: [0; PAGES],
-            len: [0; PAGES],
-            cnt: [0; PAGES],
-            far: [[0; 3]; PAGES],
-            tags: [0; PAGES],
+            key: [0; PAGE_ROOM],
+            len: [0; PAGE_ROOM],
+            cnt: [0; PAGE_ROOM],
+            far: [[0; 3]; PAGE_ROOM],
+            tags: [0; PAGE_ROOM],
             np: 0,
             used: 0,
             win_on: false,
@@ -555,6 +564,31 @@ impl Store {
             odds: [0; ODDS],
             arena: [0; ARENA],
         }
+    }
+
+    /// The limits in force.
+    #[inline(always)]
+    pub fn limit(&self) -> usize {
+        #[cfg(not(target_arch = "mips"))]
+        if self.big {
+            return ROOM;
+        }
+        LIMIT
+    }
+    #[inline(always)]
+    fn page_cap(&self) -> usize {
+        #[cfg(not(target_arch = "mips"))]
+        if self.big {
+            return PAGE_ROOM;
+        }
+        PAGES
+    }
+
+    /// Would the console take these edits?
+    #[cfg(not(target_arch = "mips"))]
+    #[allow(dead_code)]
+    pub fn fits_ps1(&self) -> bool {
+        self.bytes() <= LIMIT && self.np <= PAGES
     }
 
     /// Records `hot` may hold.
@@ -597,7 +631,7 @@ impl Store {
         if i < self.np && self.key[i] >> FLAGS == k {
             return Some(i);
         }
-        if self.np == PAGES {
+        if self.np == PAGE_ROOM {
             return None;
         }
         let n = self.np;
@@ -1041,13 +1075,13 @@ impl Store {
     #[optimize(size)]
     fn left(&mut self) -> usize {
         const CLOSE: usize = 2_200 * CHARGE;
-        if self.hot.grown > 64 && self.bytes() + CLOSE > LIMIT {
+        if self.hot.grown > 64 && self.bytes() + CLOSE > self.limit() {
             self.flush(&mut |_| {});
         }
         // A little is held back for changing blocks already edited in a full world.
-        let bytes = (LIMIT - 1_024).saturating_sub(self.bytes()) / CHARGE;
+        let bytes = (self.limit() - 1_024).saturating_sub(self.bytes()) / CHARGE;
         // A change can name a few new pages.
-        let pages = if self.np + 8 > PAGES { 0 } else { CAP };
+        let pages = if self.np + 8 > self.page_cap() { 0 } else { CAP };
         // Leave room to unpack what is a step away.
         let hot = self.cap().saturating_sub(self.hot.n);
         bytes.min(pages).min(hot)
@@ -1123,7 +1157,7 @@ impl Store {
     #[optimize(size)]
     fn takes(&mut self, dim: u8, x: i32, y: i32, z: i32) -> bool {
         self.left() >= 7
-            || self.bytes() + 7 * CHARGE <= LIMIT && self.np + 8 <= PAGES && self.hot.get(dim, x, y, z).is_some()
+            || self.bytes() + 7 * CHARGE <= self.limit() && self.np + 8 <= self.page_cap() && self.hot.get(dim, x, y, z).is_some()
     }
 
     #[optimize(size)]
@@ -1460,7 +1494,7 @@ impl Store {
         }
         out[at..at + self.used].copy_from_slice(&self.arena[..self.used]);
         at += self.used;
-        if at > LIMIT {
+        if at > self.limit() {
             return 0;
         }
         let sum = checksum(&out[12..at]);
@@ -1484,7 +1518,7 @@ impl Store {
         }
         let np = u16::from_le_bytes([src[2], src[3]]) as usize;
         let used = u32::from_le_bytes([src[4], src[5], src[6], src[7]]) as usize;
-        if np > PAGES || used > LIMIT {
+        if np > PAGE_ROOM || used > ROOM {
             return None;
         }
         let mut at = 12;
@@ -2025,6 +2059,38 @@ mod tests {
             assert_eq!(Store::check(&out[..i]), None);
         }
         assert_eq!(Store::check(&out[..n]), Some(n));
+    }
+
+    #[test]
+    fn a_big_world_goes_past_the_card_and_comes_back_whole() {
+        let mut s = store();
+        s.big = true;
+        let mut rng = Rng(11);
+        let mut m = Cells::new();
+        // One patch at a time, as a player builds.
+        for patch in 0..700 {
+            let (px, pz) = ((patch % 28) * 40 - 560, (patch / 28) * 72 - 900);
+            while s.tick(0, px, pz, usize::MAX) {}
+            for _ in 0..200 {
+                let (x, y, z, b) = (px + rng.up(32), rng.up(60), pz + rng.up(32), rng.up(60) as u8);
+                assert!(s.record(0, x, y, z, b), "refused in patch {patch} at {} bytes", s.bytes());
+                m.insert((0, x, y, z), b);
+            }
+        }
+        assert!(s.flush(&mut |_| {}));
+        assert!(s.bytes() > 2 * LIMIT && !s.fits_ps1(), "{} bytes", s.bytes());
+        sound(&s);
+        let mut out = vec![0; ROOM + 32_768];
+        let n = s.write(&mut out, &mut |_| {});
+        assert!(n > 0);
+        let mut t = store();
+        t.big = true;
+        assert_eq!(t.read(&out[..n]), Some(n));
+        assert!(all(&mut t) == m, "cells lost or changed");
+        // The same world under the console's limit is neither saved nor added to.
+        t.big = false;
+        assert_eq!(t.write(&mut out, &mut |_| {}), 0);
+        assert!(!t.record(0, 5_000, 5, 5_000, 3));
     }
 
     #[test]

@@ -407,6 +407,11 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
     let mut world_type = 0usize;
     let mut size = 0usize;
     let mut sel = 0usize;
+    // One row more on the PC, before the buttons: whose limits the world has.
+    #[cfg(not(target_arch = "mips"))]
+    let mut ps1_mode = !psx_io::ui::worlds_folder();
+    const MORE: usize = !cfg!(target_arch = "mips") as usize;
+    const CREATE: usize = 6 + MORE;
     let mut error = false;
     let mut prev = poll_pad().buttons;
     loop {
@@ -422,7 +427,7 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                 let mut hit = None;
                 if mx >= crate::MENU_BTN_X && mx < crate::MENU_BTN_X + crate::MENU_BTN_W {
                     let mut r = 0usize;
-                    while r < 8 {
+                    while r < 8 + MORE {
                         let y = list_row_y(r);
                         if my >= y && my < y + 13 {
                             hit = Some(r);
@@ -447,11 +452,11 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                     pad = ButtonState::from_bits(pad.bits() | button::CIRCLE);
                 }
                 if ui.wheel > 0 {
-                    sel = if sel == 0 { 7 } else { sel - 1 };
+                    sel = if sel == 0 { 7 + MORE } else { sel - 1 };
                     error = false;
                     sfx::blip();
                 } else if ui.wheel < 0 {
-                    sel = (sel + 1) % 8;
+                    sel = (sel + 1) % (8 + MORE);
                     error = false;
                     sfx::blip();
                 }
@@ -464,18 +469,18 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
             return None;
         }
         if pad.pressed_since(prev, button::UP) {
-            sel = if sel == 0 { 7 } else { sel - 1 };
+            sel = if sel == 0 { 7 + MORE } else { sel - 1 };
             error = false;
             sfx::blip();
         }
         if pad.pressed_since(prev, button::DOWN) {
-            sel = (sel + 1) % 8;
+            sel = (sel + 1) % (8 + MORE);
             error = false;
             sfx::blip();
         }
         let left = pad.pressed_since(prev, button::LEFT);
         let right = pad.pressed_since(prev, button::RIGHT);
-        if (left || right) && (2..=5).contains(&sel) {
+        if (left || right) && (2..=5 + MORE).contains(&sel) {
             let flip = |v: &mut usize| {
                 if left && !right {
                     *v = 1 - *v;
@@ -494,6 +499,8 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                     }
                 }
                 4 => flip(&mut difficulty),
+                #[cfg(not(target_arch = "mips"))]
+                6 => ps1_mode = !(ps1_mode && psx_io::ui::worlds_folder()),
                 _ => flip(&mut game_mode),
             }
             error = false;
@@ -530,7 +537,9 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                 3 => world_type = (world_type + 1) % WORLD_TYPES.len(),
                 4 => difficulty = 1 - difficulty,
                 5 => game_mode = 1 - game_mode,
-                6 => match seed_value(&seed[..seed_len], entropy) {
+                #[cfg(not(target_arch = "mips"))]
+                6 => ps1_mode = !(ps1_mode && psx_io::ui::worlds_folder()),
+                CREATE => match seed_value(&seed[..seed_len], entropy) {
                     Ok(v) => {
                         let (regions, _) = MODES[size];
                         let mut flags = 0u8;
@@ -541,6 +550,10 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
                             flags |= mode::FLAG_PEACEFUL;
                         }
                         flags |= WORLD_TYPE_FLAGS[world_type];
+                        #[cfg(not(target_arch = "mips"))]
+                        if !ps1_mode {
+                            flags |= mode::FLAG_PC;
+                        }
                         return Some(WorldCreate {
                             name,
                             seed: v,
@@ -557,7 +570,7 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
         prev = pad;
 
         backdrop();
-        panel_frame_h(font, "CREATE NEW WORLD", CREATE_H);
+        panel_frame_h(font, "CREATE NEW WORLD", CREATE_H + MORE as i16 * LIST_ROW_H);
         let x = hint(font, LIST_X + 18, 26, "X", crate::PS_CROSS, "CHANGE");
         let x = hint(font, x, 26, "<>", crate::PS_KEY, "ADJUST");
         let _ = hint(font, x, 26, "O", crate::PS_CIRCLE, "BACK");
@@ -580,10 +593,12 @@ fn create_screen(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32) -> Opt
         put_row(3, b"WORLD TYPE: ", WORLD_TYPES[world_type].as_bytes());
         put_row(4, b"DIFFICULTY: ", DIFFICULTIES[difficulty].as_bytes());
         put_row(5, b"GAME MODE: ", GAME_MODES[game_mode].as_bytes());
-        list_row(font, list_row_y(6), "CREATE WORLD", "", sel == 6);
-        list_row(font, list_row_y(7), "BACK", "", sel == 7);
+        #[cfg(not(target_arch = "mips"))]
+        put_row(6, b"PS1 MODE: ", if ps1_mode { b"ON" } else { b"OFF" });
+        list_row(font, list_row_y(CREATE), "CREATE WORLD", "", sel == CREATE);
+        list_row(font, list_row_y(CREATE + 1), "BACK", "", sel == CREATE + 1);
         if error {
-            text(font, CREATE_MSG_Y, "SEED MUST BE A NUMBER", crate::WARN_INK);
+            text(font, CREATE_MSG_Y + MORE as i16 * LIST_ROW_H, "SEED MUST BE A NUMBER", crate::WARN_INK);
         }
         draw_brightness_now();
         gpu::draw_sync();

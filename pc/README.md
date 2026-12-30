@@ -115,6 +115,12 @@ the card stays as it is, and is not deleted or renamed from here. Settings,
 profiles and demos are still on the card file. With `--card FILE` everything is
 on that card, as on the console, and no folder is used.
 
+A new world has the PC's limits: about seven times the edits a card holds, 255
+chests and 255 furnaces. With PS1 MODE on, when making it or later in OPTIONS,
+GAMEPLAY, it keeps the console's limits, so it always fits a memory card. A
+world that came from a card starts with it on. Demos can only be recorded in a
+world within the console's limits.
+
 ### Splitscreen
 
 SPLITSCREEN on the title starts `voxide-pc-split`, which `make pc` puts beside

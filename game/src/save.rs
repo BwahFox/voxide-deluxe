@@ -1015,7 +1015,7 @@ const MAX_PAYLOAD: usize =
     CUR.hdr
         + MAX_CHESTS * (CUR.pos + CHEST_SLOTS_BYTES)
         + MAX_FURNACES * furn_rec(CUR)
-        + crate::edits::pages::LIMIT
+        + crate::edits::pages::ROOM
         + crate::sign::SAVE_MAX
         + crate::guests::MAX;
 
@@ -1032,6 +1032,7 @@ const BUF_LEN: usize = if MAX_PAYLOAD + REGION_HDR > MAX_DEMO_LEN {
 } else {
     MAX_DEMO_LEN
 };
+#[cfg(target_arch = "mips")]
 const _: () = assert!(MAX_PAYLOAD <= MAX_DEMO_LEN, "a full world has to fit the card");
 static mut BUF: [u8; BUF_LEN] = [0; BUF_LEN];
 
@@ -1439,7 +1440,7 @@ pub(crate) fn pack_tables() -> &'static mut crate::fastlz::Tables {
 /// a previous interruption left both names present.
 const _: () = assert!(FORMAT_FRAMES >= psx_mc::DATA_BLOCKS);
 /// The biggest write the job ever stages: a full-size demo, or a world save.
-const LARGEST_WRITE: usize = if MAX_PAYLOAD > MAX_DEMO_LEN {
+const LARGEST_WRITE: usize = if cfg!(target_arch = "mips") && MAX_PAYLOAD > MAX_DEMO_LEN {
     MAX_PAYLOAD
 } else {
     MAX_DEMO_LEN

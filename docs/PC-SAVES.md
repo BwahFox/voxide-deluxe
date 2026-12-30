@@ -1,6 +1,6 @@
 # PC worlds as files, and "convert to PS1"
 
-Asked for by BwahFox, 2026-12-29. Step 1 is built for worlds; settings, profiles and demos are still on the card file.
+Asked for by BwahFox, 2026-12-29. Step 1 is built for worlds (settings, profiles and demos are still on the card file), and step 2.
 
 ## Worlds
 
@@ -13,7 +13,14 @@ Asked for by BwahFox, 2026-12-29. Step 1 is built for worlds; settings, profiles
 
 ## Limits
 
-Raised on the PC first: edits, the size of a save, chests (24) and furnaces (8). A build that has more than the console can hold is marked in the list of worlds.
+| | PS1, and PS1 mode | PC |
+|---|---|---|
+| Edits, packed | 106,000 bytes | 800,000 bytes |
+| Pages of 16 x 64 blocks with edits | 1,536 | 12,288 |
+| Chests | 24 | 255 |
+| Furnaces | 8 | 255 |
+
+The tables are always the PC's size, so any world loads; `big_world()` in `main.rs` says which limits hold. Signs, crops, saplings, drops, mobs, vehicles and guests keep the console's numbers for now. Marking a world that is over the limits in the list of worlds is still to do. A demo of a world over the limits is refused.
 
 Chest and furnace counts are one byte each in the save, so more than 255 needs a wider field, which the console's reader has to refuse cleanly.
 
@@ -22,9 +29,11 @@ Chest and furnace counts are one byte each in the save, so more than 255 needs a
 A switch kept in each save. While it is on, the world has the console's limits, with the console's own messages when one is reached, so it always fits a card and never needs cutting.
 
 - Chosen when a world is made. A world opened from a card starts with it on.
-- It can be turned off at any time. It can be turned on when the world is within the limits; otherwise the convert screen opens.
+- Bit 7 of the save's flags (`mode::FLAG_PC`) is set while it is off. The console ignores the bit, and its saves never have it.
+- PS1 MODE is on the CREATE NEW WORLD page and under OPTIONS, GAMEPLAY.
+- With `--card` it is always on.
+- It can be turned off at any time. It can be turned on when the world is within the limits; otherwise the game says the world is too big (the convert screen, when there is one).
 - It holds the limits only. View distance and resolution stay the player's own.
-- The limits become values read while playing, not constants, in the PC build; the console's stay constants.
 
 ## Convert to PS1
 

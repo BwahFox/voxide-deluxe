@@ -17,12 +17,27 @@ pub const FLAG_CREATIVE_INV: u8 = 32;
 /// so an old card loads as V1 without any conversion. New worlds set
 /// this bit by default.
 pub const FLAG_ALPHA: u8 = 64;
+/// The PC's: this world has the PC's limits, not the console's. The console and
+/// older versions ignore the bit, and a save of theirs is without it: PS1 mode.
+pub const FLAG_PC: u8 = 128;
 /// All flags this build understands (older loaders masked with 7). Every bit
 /// of the byte is now named and bit 7 stays 0: a new option needs a VOXS bump,
 /// because `save::readable` refuses a newer version outright rather than
-/// masking bits it does not know.
+/// masking bits it does not know. (The PC took bit 7 for `FLAG_PC`, which only it reads.)
 pub const FLAG_MASK: u8 =
-    FLAG_CREATIVE | FLAG_FLAT | FLAG_PEACEFUL | FLAG_SKY | FLAG_TIME_LOCK | FLAG_CREATIVE_INV | FLAG_ALPHA;
+    FLAG_CREATIVE | FLAG_FLAT | FLAG_PEACEFUL | FLAG_SKY | FLAG_TIME_LOCK | FLAG_CREATIVE_INV | FLAG_ALPHA
+        | if cfg!(target_arch = "mips") { 0 } else { FLAG_PC };
+
+#[cfg(not(target_arch = "mips"))]
+static mut PC: bool = false;
+#[cfg(not(target_arch = "mips"))]
+pub fn pc_limits() -> bool {
+    unsafe { PC }
+}
+#[cfg(not(target_arch = "mips"))]
+pub fn set_pc_limits(on: bool) {
+    unsafe { PC = on };
+}
 
 static mut CREATIVE: bool = false;
 static mut FLAT: bool = false;
@@ -124,7 +139,11 @@ pub fn set_time_locked(on: bool) {
 }
 
 pub fn flags() -> u8 {
-    (creative() as u8) * FLAG_CREATIVE
+    #[cfg(not(target_arch = "mips"))]
+    let pc = pc_limits() as u8 * FLAG_PC;
+    #[cfg(target_arch = "mips")]
+    let pc = 0;
+    pc | (creative() as u8) * FLAG_CREATIVE
         | (flat() as u8) * FLAG_FLAT
         | (peaceful() as u8) * FLAG_PEACEFUL
         | (sky() as u8) * FLAG_SKY
@@ -145,6 +164,10 @@ pub fn apply_flags(flags: u8) {
         TIME_LOCK = flags & FLAG_TIME_LOCK != 0;
         CREATIVE_INV = flags & FLAG_CREATIVE_INV != 0;
         ALPHA = flags & FLAG_ALPHA != 0;
+        #[cfg(not(target_arch = "mips"))]
+        {
+            PC = flags & FLAG_PC != 0;
+        }
     }
 }
 

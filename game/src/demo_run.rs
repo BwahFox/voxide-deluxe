@@ -929,6 +929,12 @@ pub(crate) fn start_recording_flow(
         sfx::blip();
         return false;
     }
+    #[cfg(not(target_arch = "mips"))]
+    if !crate::fits_ps1() {
+        unsafe { OPT_MSG = "WORLD TOO LARGE FOR DEMO" };
+        sfx::blip();
+        return false;
+    }
     if !music::disc_is_game() {
         unsafe { OPT_MSG = "INSERT GAME DISC TO RECORD DEMO" };
         sfx::blip();

@@ -248,6 +248,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
                                 | tree::S_BOBBING
                                 | tree::S_COORDS
                             | tree::S_FPS30
+                            | tree::S_PS1_MODE
                                 | tree::S_SPLIT
                                 | tree::S_SPRINT_TOGGLE
                                 | tree::S_SNEAK_TOGGLE
@@ -291,6 +292,7 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
                             | tree::S_BOBBING
                             | tree::S_COORDS
                             | tree::S_FPS30
+                            | tree::S_PS1_MODE
                             | tree::S_SPLIT
                             | tree::S_SPRINT_TOGGLE
                             | tree::S_SNEAK_TOGGLE
@@ -316,13 +318,14 @@ fn step(pad: ButtonState, prev: ButtonState, up: bool, down: bool) -> Option<Kin
                             | tree::S_BOBBING
                             | tree::S_COORDS
                             | tree::S_FPS30
+                            | tree::S_PS1_MODE
                             | tree::S_SPLIT
                             | tree::S_SPRINT_TOGGLE
                             | tree::S_SNEAK_TOGGLE
                     )) =>
         {
-            setting_adjust(i, dir);
             clear_msg();
+            setting_adjust(i, dir);
         }
         Kind::Tutorial if dir != 0 || cross => toggle_tutorial(),
         Kind::Difficulty if dir != 0 || cross => {

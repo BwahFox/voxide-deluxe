@@ -281,7 +281,7 @@ fn world_hash(player: &Player, day: u32, dwell: u16) -> u32 {
     // remainder, which a newly claimed slot does keep.
     unsafe {
         let mut i = 0;
-        while i < MAX_FURNACES {
+        while i < PS1_FURNACES {
             h = h.b(FURN_USED[i]).i(FURN_XP_FRAC[i]);
             if !FURN_USED[i] {
                 i += 1;
@@ -302,7 +302,7 @@ fn world_hash(player: &Player, day: u32, dwell: u16) -> u32 {
             i += 1;
         }
         i = 0;
-        while i < MAX_CHESTS {
+        while i < PS1_CHESTS {
             h = h.b(CHEST_USED[i]);
             if !CHEST_USED[i] {
                 i += 1;
