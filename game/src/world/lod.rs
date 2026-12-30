@@ -18,7 +18,7 @@ use psx_gte::{read_data, scene, write_data};
 /// Lever: VOXIDE_LOD=0 leaves the far view out. Splitscreen has none, and the
 /// PC draws real chunks as far as it likes.
 pub const ON: bool = cfg!(target_arch = "mips")
-    && !crate::duo::ON
+    && (!crate::duo::ON || option_env!("VOXIDE_LOD_DUO").is_some())
     && match option_env!("VOXIDE_LOD") {
         Some(v) => v.as_bytes()[0] != b'0',
         None => true,
@@ -79,8 +79,8 @@ static mut OT: [psx_gpu::ot::OrderingTable<OT_LEN>; 2] =
 static mut TO_WORLD: [u32; 2] = [0; 2];
 
 const NONE: u8 = 0xFF;
-/// Faces by way they face: up, +x, -x, +z, -z, then trees.
-const KINDS: usize = 6;
+/// Faces by way they face: up, +x, -x, +z, -z, then trees, then down.
+const KINDS: usize = 7;
 #[derive(Clone, Copy)]
 struct Slot {
     cx: i16,
@@ -146,6 +146,9 @@ const DEEP: i32 = num(option_env!("VOXIDE_LOD_DEEP"), 4) as i32;
 pub fn under() -> bool {
     ON && unsafe { UNDER }
 }
+
+/// There is a roof over the player: buildings are seen from the inside.
+pub static mut ROOFED: bool = false;
 
 /// How enclosed the camera is (`CAVE`), each frame. Coming up takes longer than
 /// going down, so that a cave's mouth does not flip it.
@@ -464,6 +467,13 @@ pub fn build_until(end: u32, hard: u32) {
 #[cfg(feature = "perf-bench")]
 static mut COST: [u32; PHASES] = [0; PHASES];
 
+/// The chunk being built is one of the nearest: with no time for it the horizon
+/// comes in as far as `HUNGRY_REACH` until they stand, if there is a roof over
+/// the player and little of it to be seen.
+static mut HUNGRY: bool = false;
+const NEXT_DOOR: i32 = 2;
+const HUNGRY_REACH: i32 = num(option_env!("VOXIDE_LOD_HUNGRY"), 5) as i32;
+
 /// Which way the camera looked last (q12).
 static mut LOOK: (i32, i32) = (0, 4096);
 
@@ -474,7 +484,7 @@ fn next(px: i32, pz: i32) -> Option<(i32, i32, u8)> {
     unsafe {
         let calm = psx_rt::interrupts::vblank_count().wrapping_sub(TOUCHED) > SETTLE;
         let mut waiting = false;
-        let (mut best, mut bx, mut bz) = (i32::MAX, 0, 0);
+        let (mut best, mut bx, mut bz, mut far) = (i32::MAX, 0, 0, 0);
         let r = if UNDER { DEEP } else { R };
         let mut j = -r;
         while j <= r {
@@ -484,28 +494,38 @@ fn next(px: i32, pz: i32) -> Option<(i32, i32, u8)> {
                 let s = &RING[at(px + i, pz + j)];
                 let mine = s.level != NONE && s.cx as i32 == px + i && s.cz as i32 == pz + j;
                 let l = level_for(d);
-                // A finer one than needed can stay; a missing one goes first.
+                // The nearest first. A finer one than needed can stay, and one too
+                // coarse is better than none: it waits for the missing ones up to
+                // three farther out, no more, and next door not at all, or the
+                // rooms there would have no roof until the whole horizon stood.
                 let want = if !mine {
                     // Caves take long to build: those in front go first.
                     if UNDER && d > 0 && i * LOOK.0 + j * LOOK.1 < 0 { d + 8 } else { d }
                 } else if s.level > l || s.stale && calm {
-                    d + 64
+                    if s.level <= l {
+                        d + 16
+                    } else if d <= NEXT_DOOR {
+                        d
+                    } else {
+                        d + 3
+                    }
                 } else {
                     waiting |= s.stale;
                     i32::MAX
                 };
                 if want < best {
-                    (best, bx, bz) = (want, px + i, pz + j);
+                    (best, bx, bz, far) = (want, px + i, pz + j, d);
                 }
                 i += 1;
             }
             j += 1;
         }
+        HUNGRY = far <= NEXT_DOOR && best != i32::MAX;
         if best == i32::MAX {
             SETTLED = !waiting;
             return None;
         }
-        Some((bx, bz, level_for(best & 63)))
+        Some((bx, bz, level_for(far)))
     }
 }
 
@@ -538,7 +558,7 @@ const EDITED: u8 = 9;
 const CELLS: u8 = 10;
 const CELL_TOPS: u8 = 11;
 const CELL_SIDES: u8 = 12;
-/// Underground only: the generator's tunnels, its rooms, and the roofs.
+/// Underground only: the generator's tunnels and its rooms. Then the roofs.
 const CAVES: u8 = 13;
 const ROOMS: u8 = 14;
 const ROOFS: u8 = 15;
@@ -672,8 +692,8 @@ fn highest(s: &Slot) -> u8 {
             f += 1;
             top = top.max(match k {
                 0 => w >> 12 & 0xFF,
-                5 if unsafe { !UNDER } => (w >> 8 & 0xFF) + 6,
-                5 => w >> 12 & 0xFF,
+                5 => (w >> 8 & 0xFF) + 6,
+                6 => w >> 12 & 0xFF,
                 _ => (w >> 10 & 127) + (w >> 17 & 127),
             });
         }
@@ -888,13 +908,13 @@ fn step(j: &mut Job) -> bool {
             ROOFS => {
                 let to = (j.row + 4).min(j.hi - 1);
                 while j.row < to {
-                    if meet(&ROCK[j.row + 1], &VOID[j.row]) {
+                    if !UNDER || meet(&ROCK[j.row + 1], &VOID[j.row]) {
                         tops(&mut j.out, level, j.row, true);
                     }
                     j.row += 1;
                 }
                 if j.row == j.hi - 1 {
-                    j.n[5] = j.out.end();
+                    j.n[6] = j.out.end();
                     finish(j);
                 }
             }
@@ -905,17 +925,19 @@ fn step(j: &mut Job) -> bool {
                 if j.row % n == 0 {
                     j.n[1 + dir] = j.out.end();
                 }
-                if j.row == 4 * n && UNDER {
-                    j.row = j.lo;
-                    j.phase = ROOFS;
-                } else if j.row == 4 * n {
+                if j.row == 4 * n {
                     let mut i = 0;
-                    while i < j.kept {
+                    while !UNDER && i < j.kept {
                         j.out.put(KEPT[i]);
                         i += 1;
                     }
                     j.n[5] = j.out.end();
-                    finish(j);
+                    if UNDER || level <= INSIDE {
+                        j.row = j.lo;
+                        j.phase = ROOFS;
+                    } else {
+                        finish(j);
+                    }
                 }
             }
         }
@@ -1273,6 +1295,10 @@ fn bare(y: usize, dir: usize, p: usize) -> u32 {
     }
 }
 
+/// The coarsest level that has the rooms of buildings, and roofs from below.
+/// From farther off a building is its outside.
+const INSIDE: u32 = num(option_env!("VOXIDE_LOD_INSIDE"), 1) as u32;
+
 /// Is an empty cell in the open: nothing over it, or over one beside it?
 #[inline]
 fn open(i: usize, j: usize, n: usize, y: usize) -> bool {
@@ -1282,6 +1308,10 @@ fn open(i: usize, j: usize, n: usize, y: usize) -> bool {
         if UNDER {
             // What is empty inside the land.
             return y < HIGH[k];
+        }
+        // Near enough, the rooms of what stands on the land.
+        if n >= CWU >> INSIDE && y > TOP[(j + 1) * GRID_N + i + 1] {
+            return true;
         }
         HIGH[k] <= y
             || i == 0
@@ -1858,6 +1888,11 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             LATE = LATE.saturating_sub(1);
             PAUSE = PAUSE.saturating_sub(1);
         }
+        let hungry = ROOFED && HUNGRY && !SETTLED && JOB.phase != IDLE;
+        if hungry && WAITED >= PATIENCE && REACH > HUNGRY_REACH.max(least) {
+            REACH -= 1;
+            ROOMY = 0;
+        }
         let mut at = 0;
         let mut d = 0;
         while at < SLOTS {
@@ -1911,7 +1946,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             chunk(cam, rows, s, near < CLOSE, &mut pen);
         }
         // Farther again after a while with time for it.
-        if REACH < R && PAUSE == 0 && crate::slack::busy() + RING_TICKS < limit {
+        if REACH < if hungry { HUNGRY_REACH.min(R) } else { R } && PAUSE == 0 && crate::slack::busy() + RING_TICKS < limit {
             ROOMY += 1;
             if ROOMY > 4 {
                 ROOMY = 0;
@@ -2090,11 +2125,13 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
             kind += 1;
         }
         let n = s.n[5] as usize;
-        if n != 0 && UNDER {
-            let lit = core::ptr::addr_of!(LIT[1]) as *const u32;
-            flats::<NEAR>(f, n, lit, true, ey, pen);
-        } else if n != 0 {
+        if n != 0 {
             stand::<NEAR>(f, n, s.level, eye, pen);
+        }
+        let lit = core::ptr::addr_of!(LIT[1]) as *const u32;
+        // From the open a roof's underside is eaves at the most.
+        if ROOFED {
+            flats::<NEAR>(f.add(n), s.n[6] as usize, lit, true, ey, pen);
         }
     }
 }

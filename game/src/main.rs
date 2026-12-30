@@ -1980,6 +1980,7 @@ fn cave_amount(py: i32, bx: i32, bz: i32) -> u8 {
     }
     let y = world_to_block_y(py);
     let mut depth = world::surface_y(bx, bz) - y;
+    unsafe { world::lod::ROOFED = depth > 3 };
     if depth > 3 {
         // Under a tall building's floors is not underground: what counts is how
         // far down the land itself goes over the player.
