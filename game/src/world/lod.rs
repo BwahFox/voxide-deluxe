@@ -39,7 +39,7 @@ const fn num(v: Option<&str>, or: usize) -> usize {
 /// Lever: VOXIDE_LOD_R, chunks the far view reaches each way from the player's.
 pub const R: i32 = num(option_env!("VOXIDE_LOD_R"), 5) as i32;
 /// Lever: VOXIDE_LOD_WORDS, faces kept for the whole ring (4 bytes each).
-const WORDS: usize = if ON { num(option_env!("VOXIDE_LOD_WORDS"), 7000) } else { 1 };
+const WORDS: usize = num(option_env!("VOXIDE_LOD_WORDS"), 10000);
 const SIDE: usize = if ON { 2 * R as usize + 1 } else { 1 };
 const SLOTS: usize = SIDE * SIDE;
 
@@ -82,7 +82,11 @@ struct Slot {
 }
 static mut RING: [Slot; SLOTS] =
     [Slot { cx: 0, cz: 0, start: 0, n: [0; KINDS], level: NONE, stale: false }; SLOTS];
-static mut FACES: [u32; WORDS] = [0; WORDS];
+/// The faces lie at the end of the card buffer (`save::idle`), which is only in
+/// use while something is saved, loaded or listed. Room for CAP of them; 0 when
+/// it was taken back, and then the ring is empty.
+static mut FACES: *mut u32 = core::ptr::null_mut();
+static mut CAP: usize = 0;
 static mut USED: usize = 0;
 /// Nothing to build until the player changes chunk or something goes stale.
 static mut SETTLED: bool = false;
@@ -170,6 +174,7 @@ fn tile_rgb(material: u8) -> [u8; 3] {
 }
 
 #[inline(never)]
+#[optimize(size)]
 fn tile_colour(tile: u8) -> u8 {
     unsafe {
         let at = tile as usize % TILE_COL.len();
@@ -219,10 +224,45 @@ pub fn relight() {
     }
 }
 
-/// The block under the camera moved to another chunk, or the world changed.
+/// Take the idle end of the card buffer, if there is enough of it.
+#[optimize(size)]
+fn hold() -> bool {
+    unsafe {
+        if CAP == 0 {
+            let (from, to) = crate::save::idle();
+            let n = (to.saturating_sub(from + 8) / 4).min(WORDS);
+            if n >= 4 * MOST {
+                let end = (crate::save::buf_at() as usize + to) & !3;
+                FACES = (end - n * 4) as *mut u32;
+                CAP = n;
+            }
+        }
+        CAP != 0
+    }
+}
+
+/// Where in the card buffer the faces begin, if they are there.
+pub fn held_from() -> Option<usize> {
+    unsafe { if ON && CAP != 0 { Some(FACES as usize - crate::save::buf_at() as usize) } else { None } }
+}
+
+/// The card buffer is wanted whole: the faces are gone.
+#[inline]
+pub fn evicted() {
+    if ON && unsafe { CAP } != 0 {
+        forget();
+    }
+}
+
+/// Another world, or its faces are gone.
+#[inline(never)]
+#[optimize(size)]
 pub fn forget() {
     if ON {
         unsafe {
+            CAP = 0;
+            JOB.phase = IDLE;
+            ORDERED = 0;
             let mut i = 0;
             while i < SLOTS {
                 RING[i].level = NONE;
@@ -278,7 +318,7 @@ static mut WAITED: u8 = 0;
 /// long as another still ends before `end`; now and then one before `hard`.
 #[inline(never)]
 pub fn build_until(end: u32, hard: u32) {
-    if !ON || !showing() {
+    if !ON || !showing() || !hold() {
         return;
     }
     unsafe {
@@ -323,6 +363,7 @@ static mut COST: [u32; PHASES] = [0; PHASES];
 
 /// The chunk to build next.
 #[inline(never)]
+#[optimize(size)]
 fn next(px: i32, pz: i32) -> Option<(i32, i32, u8)> {
     unsafe {
         let calm = psx_rt::interrupts::vblank_count().wrapping_sub(TOUCHED) > SETTLE;
@@ -443,8 +484,8 @@ impl Out {
     #[inline]
     fn put(&mut self, w: u32) {
         unsafe {
-            if self.at < WORDS && self.n < 255 {
-                FACES[self.at] = w;
+            if self.at < CAP && self.n < 255 {
+                *FACES.add(self.at) = w;
                 self.at += 1;
                 self.n += 1;
             }
@@ -465,6 +506,7 @@ static mut ORDERED: usize = 0;
 
 /// Close the gaps chunks that went away left.
 #[inline(never)]
+#[optimize(size)]
 fn compact() {
     unsafe {
         let (mut to, mut kept, mut i) = (0usize, 0, 0);
@@ -482,7 +524,7 @@ fn compact() {
             if from != to {
                 let mut k = 0;
                 while k < n {
-                    FACES[to + k] = FACES[from + k];
+                    *FACES.add(to + k) = *FACES.add(from + k);
                     k += 1;
                 }
             }
@@ -505,6 +547,7 @@ fn count(s: &Slot) -> usize {
 /// The most faces one chunk may take.
 const MOST: usize = 400;
 
+#[optimize(size)]
 fn finish(j: &mut Job) {
     unsafe {
         let (cx, cz) = j.at;
@@ -520,6 +563,7 @@ fn finish(j: &mut Job) {
 
 /// One step. False if it has to wait for the generator.
 #[inline(never)]
+#[optimize(size)]
 fn step(j: &mut Job) -> bool {
     let level = j.level as u32;
     let n = CWU >> level;
@@ -536,7 +580,7 @@ fn step(j: &mut Job) -> bool {
             }
             START => {
                 RING[at(cx, cz)].level = NONE;
-                if USED + MOST > WORDS || ORDERED == ORDERS {
+                if USED + MOST > CAP || ORDERED == ORDERS {
                     compact();
                 }
                 j.out = Out { at: USED, n: 0 };
@@ -673,6 +717,7 @@ fn step(j: &mut Job) -> bool {
 
 /// The colour a block shows on top (0) or on a side (1), plus one; 0 for what
 /// is not worth a shape: air, plants, torches, rails.
+#[optimize(size)]
 fn block_colour(b: u8, side: usize) -> u8 {
     let b = crate::kind_of(b);
     if b == AIR || matches!(crate::shape::solid(b), crate::shape::Solid::No) && !is_water(b) && !is_lava(b) {
@@ -686,6 +731,7 @@ static mut BLOCKS_KNOWN: usize = 0;
 
 /// Empty the scratch from a little under the lowest ground up.
 #[inline(never)]
+#[optimize(size)]
 fn clear(j: &mut Job, n: usize) {
     unsafe {
         let (mut lo, mut hi) = (CHU, 0usize);
@@ -746,6 +792,7 @@ fn spot(w: u32) -> [usize; 3] {
 
 /// Put some of the player's edits on the ground. True when all are.
 #[inline(never)]
+#[optimize(size)]
 fn edited(j: &mut Job) -> bool {
     unsafe {
         let blk = &mut *core::ptr::addr_of_mut!(GEN_SCRATCH);
@@ -1131,6 +1178,7 @@ unsafe fn field(i: usize) -> *const NoiseTile {
 }
 
 #[inline(never)]
+#[optimize(size)]
 fn noise(ox: i32, oz: i32, level: u32) {
     if crate::mode::flat() || crate::mode::sky() {
         return;
@@ -1374,6 +1422,7 @@ fn bare_sides(out: &mut Out, level: u32, dir: usize) {
 
 /// The generator's trees (`maybe_tree`) on two rows of a chunk, a word each.
 #[inline(never)]
+#[optimize(size)]
 fn trees(level: u32, ox: i32, oz: i32, part: usize, put: &mut dyn FnMut(u32)) {
     if crate::mode::flat() {
         return;
@@ -1586,7 +1635,7 @@ fn chunk(cam: &Camera, rows: &[[i32; 3]; 3], s: &Slot, zc: i32, pen: &mut Pen) {
             k += 1;
         }
         scene::load_translation(Vec3I32::new(t[0], t[1], t[2]));
-        let f = (core::ptr::addr_of!(FACES) as *const u32).add(s.start as usize);
+        let f = (FACES as *const u32).add(s.start as usize);
         let eye = (-ox, cam.y, -oz);
         if near {
             chunk_faces::<true>(f, s, eye, pen);

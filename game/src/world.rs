@@ -5423,6 +5423,7 @@ fn try_ignite(x: i32, y: i32, z: i32) {
 /// remeshes, the fire generator and the rain flag, back to a cold boot's values.
 /// Quitting to the title (main.rs `reset_session`).
 pub fn reset_session() {
+    lod::forget();
     fluid_reset();
     unsafe {
         EDIT_Q_LEN = 0;
