@@ -49,7 +49,12 @@ does not simulate, which this code has no part of yet.
 5. **Joining while others play, leaving, going out of step**; then tests with added delay and loss.
 6. Chat, kicking, a README for hosts (which port to open).
 
+## Decided
+
+- The host sets how many players a server takes. 8 unless changed.
+- The PC may outgrow the console's limits, with a "move to PS1" that brings a save back inside them.
+- Each player's view distance is their own picture only. Which chunks are loaded decides what grows and spawns, so an online game has to load the same ones on every copy (`far.rs`).
+
 ## To decide
 
-- How many players at most. The save holds 8 player records on a memory card; a server's file could hold more.
 - Whether a server needs a password from the first version. A public port without one is open to anybody.

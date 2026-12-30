@@ -173,7 +173,7 @@ pub fn render(cam: &Camera, count: &mut usize) {
         else {
             continue;
         };
-        if low.z < GTE_NEAR as i32 || low.z >= FAR_Z || *count + 2 > MAX_MOB_QUADS {
+        if low.z < GTE_NEAR as i32 || low.z >= far::z() || *count + 2 > MAX_MOB_QUADS {
             continue;
         }
         let h = (low.y - top.y).max(4);

@@ -23,6 +23,7 @@ mod width {
 #[cfg(not(target_arch = "mips"))]
 mod width {
     pub type Cell = i16;
+    // psx-numeric-allow-next-line: not in the PlayStation build
     pub type Long = i64;
 }
 pub use width::{Cell, Long};

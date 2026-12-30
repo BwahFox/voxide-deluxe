@@ -125,6 +125,10 @@ Window and display options:
     60 Hz tick clock; higher rates render interpolated frames between ticks,
     so the game does not speed up. Frame pacing is relative to the previous
     present, so a slightly slow frame no longer snaps to 30 fps.
+    **Render distance**: 32 blocks unless you change it, twice the console's;
+    16 (PS1), 32, 48, 64, 96 or 128. It applies when the menu closes. Each half
+    of a splitscreen sees three quarters of it, up to 96. Demos are recorded and
+    played at the console's distance, whatever is set.
   - **CONTROLS**: mouse sensitivity (10..500%), mouse UI cursor toggle,
     mouse flick-look toggle, reset key bindings.
   - **KEYS**: rebind all 20 keyboard actions (move, look, jump, sneak, use,
@@ -446,6 +450,7 @@ generated world can be framed and screenshotted with `voxide-pc --load-slot`.
 voxide-pc [--card PATH] [play]
 voxide-pc [--card PATH] [--scale N|auto] [--window WxH] [--fullscreen|--windowed]
           [--skip-intro] [--renderer pc|ps1] [--texture-filter] [--fps N] [--widescreen]
+          [--render-distance=16..128]
 voxide-pc --card PATH --shot out.ppm --frames N [--new-world] [--seed N] [--flat] [--sky]
           [--load-slot N] [--demo N] [--speed N] [--script FILE] [--headless]
           [--mouse-sensitivity PCT] [--res N]
