@@ -18,7 +18,7 @@ Implementation notes (0.9.0):
   and host tools. Live non-demo gameplay still uses raw sticks; recording maps
   them through the current deadzones into the canonical codec and feeds the
   decoded result to gameplay *and* the stream, so replay cannot desync. The
-  recording profile (look speeds, invert Y, sprint/sneak toggles, bobbing) is
+  recording profile (look speeds, invert Y, sprint/sneak toggles) is
   stored in the header; settings and difficulty rows are locked while recording
   and playback uses the recorded profile. Normal creative play stays on the
   live virtual catalogue and does not stock `INV`; recording a creative demo
