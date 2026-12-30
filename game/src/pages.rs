@@ -1299,6 +1299,31 @@ impl Store {
         }
     }
 
+    /// Might a record reach this chunk? Yes for some it does not (a page is four
+    /// chunks long).
+    #[optimize(size)]
+    pub fn near_chunk(&self, dim: u8, cx: i32, cz: i32) -> bool {
+        let a = Area { dim, x0: cx * 16, x1: cx * 16 + 15, z0: cz * 16, z1: cz * 16 + 15 };
+        let (mut i, end) = self.columns(&a);
+        while i < end {
+            if self.key[i] & LOADED == 0 && self.cnt[i] != 0 && self.touches(i, &a) {
+                return true;
+            }
+            i += 1;
+        }
+        self.hot.chunk_has_edits(dim, cx, cz)
+    }
+
+    /// `for_chunk` that leaves the pages as they are: for the far view, which
+    /// must not change what is unpacked when.
+    #[optimize(size)]
+    pub fn peek_chunk(&mut self, dim: u8, cx: i32, cz: i32, f: &mut dyn FnMut(i32, i32, i32, u8)) {
+        self.packed_chunk(dim, cx, cz, f);
+        self.hot.for_chunk(dim, cx, cz, |x, y, z, b| {
+            f(cx * 16 + x as i32, y as i32, cz * 16 + z as i32, b)
+        });
+    }
+
     /// Every edited cell, as `Edits::for_each`.
     pub fn for_each<F: FnMut(u8, i32, i32, i32, u8)>(&mut self, mut f: F) {
         self.for_kinds(ALL, &mut f)

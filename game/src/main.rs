@@ -2100,7 +2100,7 @@ fn ramp_row(tint: (u8, u8, u8), ramp_t: &[i32; RAMP], ramp_f: &[(i32, i32, i32);
 fn refresh_mat_ccmd() {
     let fog = unsafe { FOG_RGB }; // already faded toward CAVE_FOG by the caller
                                   // The weather too: it tints the ground haze the far bands meet.
-    let key = unsafe { (LIGHT, fog, CAVE, rain_amount() << 8 | thunder_amount()) };
+    let key = unsafe { (LIGHT, fog, CAVE, rain_amount() << 8 | thunder_amount() | (world::lod::showing() as i32) << 20) };
     if unsafe { MAT_CCMD_KEY } == key {
         return;
     }
@@ -2181,6 +2181,9 @@ fn refresh_mat_ccmd() {
     let op_o = TextureMaterial::opaque(0, 0, (0, 0, 0)).flat_textured_polygon_header(true);
     let op_a = TextureMaterial::blended(0, 0, (0, 0, 0), BlendMode::Average)
         .flat_textured_polygon_header(true);
+    world::lod::relight();
+    // With the far view up the haze is out there, not in the chunks near by.
+    let clear = world::lod::showing();
     // SAFETY: the table is only touched from the one thread of the game.
     let table = unsafe { &mut *core::ptr::addr_of_mut!(MAT_CCMD) };
     // A row is the near bands, the ramp and the far bands, which are the fog for every row, a shade
@@ -2224,6 +2227,10 @@ fn refresh_mat_ccmd() {
                     ramp[i] = max_colour(ramp[i], torch_ramp[tier][i]);
                     i += 1;
                 }
+            }
+            if clear {
+                ramp = [near; RAMP];
+                far = [near; FOG_BANDS];
             }
             fill_row(&mut table[level][0][shade], op_o, near, &ramp, &far);
             fill_row(&mut table[level][1][shade], op_a, near, &ramp, &far);
@@ -5589,6 +5596,7 @@ pub fn main() {
             // SAFETY: nothing else is live in the scratchpad between phases, and
             // the SDK's stack-guard proves each tree fits (see FullStack).
             unsafe { FullStack::run(|| draw_frame_sky(&cam, day, tod, light, sky, rain > 128)) };
+            unsafe { FAR_UP = world::lod::showing() };
             ui_finish_sky(false);
             telemetry::stage_end(ST_R_SKY);
             telemetry::stage_begin(ST_RENDER);
@@ -5601,6 +5609,9 @@ pub fn main() {
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
             draw_sign_text(&cam, &font);
+            if world::lod::ON && unsafe { FAR_UP } {
+                far_view(&cam);
+            }
             if !render_only {
                 plant_adaptive_update(unsafe { PLANT_CROSS_N });
             }
@@ -5627,6 +5638,9 @@ pub fn main() {
             // pacing. Live gameplay keeps the clock-aware throttling.
             if !render_only && recording_frame {
                 advance_streaming(LIVE_STREAM || !demo_run::input_semantic());
+            }
+            if world::lod::ON {
+                far_build();
             }
             telemetry::stage_end(ST_MESH);
             telemetry::stage_end(ST_RENDER);
@@ -15074,7 +15088,7 @@ fn emit_face(
     // haze across the quad instead.
     let (b0, b1) = (fog_band(z0), fog_band(z1));
     let (b2, b3) = (fog_band(z2), fog_band(z3));
-    let spans_fog = b0 != b1 || b0 != b2 || b0 != b3;
+    let spans_fog = !world::lod::ON && (b0 != b1 || b0 != b2 || b0 != b3);
     // AO faces take the 13-word Gouraud packet; everything else keeps the
     // 9-data-word flat one.
     //
@@ -16882,6 +16896,37 @@ fn ui_alloc(words: usize) -> *mut u32 {
     }
 }
 
+/// The far view is part of the frame being built (`ui_finish_sky`).
+static mut FAR_UP: bool = false;
+
+#[inline(never)]
+fn far_view(cam: &Camera) {
+    let h = ground_haze(unsafe { LIGHT });
+    let c = unsafe { CAVE } as i32;
+    let haze = (
+        lerp_u8(h.0 as i32, CAVE_FOG.0 as i32, c, 255),
+        lerp_u8(h.1 as i32, CAVE_FOG.1 as i32, c, 255),
+        lerp_u8(h.2 as i32, CAVE_FOG.2 as i32, c, 255),
+    );
+    unsafe { world::lod::draw(cam, &CAM_ROWS, RENDER_ARENA, haze, FRAME_TICKS - 40_000) };
+}
+
+/// Far chunks are built with what the frame has left. They are only ever looked
+/// at, so a recorded take does not mind when they turn up.
+#[inline(never)]
+fn far_build() {
+    let mut est = unsafe { FAR_EST };
+    while slack::used() + est < STREAM_END {
+        let t = slack::used();
+        if !world::lod::build_one() {
+            break;
+        }
+        est = (slack::used() - t).max(est - est / 8);
+    }
+    unsafe { FAR_EST = est.min(STREAM_END / 2) };
+}
+static mut FAR_EST: u32 = 20_000;
+
 /// Copy SDK-generated GP0 words into the arena retained until its DMA fence.
 fn ui_packet(words: &[u32]) -> bool {
     let packet = ui_alloc(words.len());
@@ -16949,7 +16994,11 @@ fn ui_finish_sky(submit_now: bool) {
             // after all of them (insertion prepends within a slot).
             let link = core::ptr::addr_of_mut!(SKY_TO_OT[arena]) as *mut u32;
             (*core::ptr::addr_of_mut!(SKY_OT))[arena].insert(0, link, 0);
-            *link = OT[arena].submit_head() as u32 & 0x00FF_FFFF;
+            let mut world = OT[arena].submit_head();
+            if FAR_UP {
+                world = world::lod::link(arena, world);
+            }
+            *link = world as u32 & 0x00FF_FFFF;
         }
         ui_flush(&mut (*core::ptr::addr_of_mut!(SKY_OT))[arena], 0);
         if submit_now && !PROFILE_SKIP_SUBMIT {
