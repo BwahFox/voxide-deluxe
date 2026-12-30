@@ -3920,7 +3920,7 @@ static mut BJ_LIVE: bool = false;
 static mut BLAST_DONE: u32 = 0;
 /// The next column of the snapshot to read, 0..SIDE^2.
 static mut BJ_SNAP: usize = 0;
-/// The next ray to cast, 0..RAYS.
+/// The next grid point to cast a ray from, 0..GRID_POINTS.
 static mut BJ_K: u32 = 0;
 /// The next cube column to break, 0..SIDE^2.
 static mut BJ_COL: usize = 0;
@@ -4131,32 +4131,33 @@ pub fn blast_tick() {
                     return;
                 }
             }
-            if BJ_K < crate::blast::RAYS {
+            if BJ_K < crate::blast::GRID_POINTS {
                 let mut scene = crate::blast::Scene {
                     snap: &*(&raw const BSNAP),
                     res: &*(&raw const BRES),
                     cube: &mut *(&raw mut BCUBE),
                 };
                 crate::telemetry::stage_begin(36);
-                while BJ_K < crate::blast::RAYS && crate::slack::room() {
+                while BJ_K < crate::blast::GRID_POINTS && crate::slack::room() {
                     let mut cast = 0;
-                    while BJ_K < crate::blast::RAYS && cast < BLAST_RAY_BATCH {
-                        let d = &crate::blast::RAY_DIRS[BJ_K as usize];
-                        BJ_K += 1;
-                        if crate::blast::band_is_air(BJ_LAYERS, job.fy, d.sy as i32, BJ_STEPS) {
+                    while BJ_K < crate::blast::GRID_POINTS && cast < BLAST_RAY_BATCH {
+                        let k = BJ_K;
+                        let d = crate::blast::ray_dir(k);
+                        BJ_K = crate::blast::next_ray(k + 1);
+                        if crate::blast::band_is_air(BJ_LAYERS, job.fy, d.1, BJ_STEPS) {
                             continue;
                         }
                         cast += 1;
                         crate::blast::trace(
                             &mut scene,
                             (job.fx, job.fy, job.fz),
-                            (d.sx as i32, d.sy as i32, d.sz as i32),
-                            crate::blast::ray_power(job.power, job.seed, d.k as u32),
+                            d,
+                            crate::blast::ray_power(job.power, job.seed, k),
                         );
                     }
                 }
                 crate::telemetry::stage_end(36);
-                if BJ_K < crate::blast::RAYS {
+                if BJ_K < crate::blast::GRID_POINTS {
                     return;
                 }
                 // Log the holes only if all of them fit with room to spare: a
@@ -5129,7 +5130,7 @@ pub fn lab_stage() -> i32 {
             0
         } else if BJ_SNAP < side * side {
             1
-        } else if BJ_K < crate::blast::RAYS {
+        } else if BJ_K < crate::blast::GRID_POINTS {
             2
         } else if BJ_COL < side * side {
             3

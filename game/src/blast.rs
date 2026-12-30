@@ -62,45 +62,58 @@ pub const fn ray_step(k: u32) -> Option<(i32, i32, i32)> {
     ))
 }
 
-/// One ray of the table: the grid point it leaves through (the hash key of its
-/// strength roll) and its step per axis, Q16 of a block. A step is under
-/// 19,661, so 16 bits hold it.
-#[derive(Copy, Clone)]
-pub struct RayDir {
-    pub k: u16,
-    pub sx: i16,
-    pub sy: i16,
-    pub sz: i16,
-}
+/// The steps of `ray_step` by symmetry. Every ray leaves through a face of the
+/// grid, so one of its offsets is 15 halves and its length hangs on the sizes of
+/// the other two alone: `[a][b]` is the step along the axis of size 2a + 1 when
+/// the third is 2b + 1, and along the axis of 15. A root and three divides a ray
+/// were a third of the ray stage, and all 1,352 worked out took 10.8 KB.
+static STEPS: [[[i16; 2]; 8]; 8] = steps();
 
-/// The 1,352 rays in grid order, worked out when the game is compiled. Every
-/// blast used to find each direction again: a square root by Newton's method
-/// (some fifteen divides, 36 cycles each on the R3000) and three more
-/// divides, a third of the whole ray stage.
-pub static RAY_DIRS: [RayDir; RAYS as usize] = ray_dirs();
-
-const fn ray_dirs() -> [RayDir; RAYS as usize] {
-    let mut out = [RayDir {
-        k: 0,
-        sx: 0,
-        sy: 0,
-        sz: 0,
-    }; RAYS as usize];
-    let mut k = 0;
-    let mut n = 0;
-    while k < GRID_POINTS {
-        if let Some((x, y, z)) = ray_step(k) {
-            out[n] = RayDir {
-                k: k as u16,
-                sx: x as i16,
-                sy: y as i16,
-                sz: z as i16,
-            };
-            n += 1;
+const fn steps() -> [[[i16; 2]; 8]; 8] {
+    let mut out = [[[0; 2]; 8]; 8];
+    let mut i = 0;
+    while i < 64 {
+        let (a, b) = (i / 8, i % 8);
+        // Grid points on the high side of the centre, at the face x = 15.
+        if let Some((x, y, _)) = ray_step(15 | (a as u32 + 8) << 4 | (b as u32 + 8) << 8) {
+            out[a][b] = [y as i16, x as i16];
         }
-        k += 1;
+        i += 1;
     }
     out
+}
+
+/// The first grid point from `k` on that casts a ray; `GRID_POINTS` after the last.
+#[inline]
+pub fn next_ray(k: u32) -> u32 {
+    let (y, z) = (k >> 4 & 15, k >> 8);
+    if k & 15 != 0 && k & 15 != 15 && y != 0 && y != 15 && z != 0 && z != 15 {
+        k | 15
+    } else {
+        k
+    }
+}
+
+/// `ray_step` of a grid point that casts a ray, looked up.
+#[inline]
+pub fn ray_dir(k: u32) -> (i32, i32, i32) {
+    let v = [2 * (k & 15) as i32 - 15, 2 * (k >> 4 & 15) as i32 - 15, 2 * (k >> 8 & 15) as i32 - 15];
+    let size = |i: usize| (v[i].unsigned_abs() >> 1 & 7) as usize;
+    let face = if v[0].abs() == 15 {
+        0
+    } else if v[1].abs() == 15 {
+        1
+    } else {
+        2
+    };
+    let (i, j) = ([1, 0, 0][face], [2, 2, 1][face]);
+    let (a, b) = (size(i), size(j));
+    let mut out = [0; 3];
+    out[face] = STEPS[a][b][1] as i32;
+    out[i] = STEPS[a][b][0] as i32;
+    out[j] = STEPS[b][a][0] as i32;
+    let sign = |i: usize| if v[i] < 0 { -out[i] } else { out[i] };
+    (sign(0), sign(1), sign(2))
 }
 
 /// The most steps any ray of a blast of `power` can take: its strongest roll
@@ -456,20 +469,17 @@ mod tests {
 
     #[test]
     fn ray_table_is_the_rays_in_grid_order() {
-        let mut n = 0;
-        let mut k = 0;
+        let (mut n, mut k, mut at) = (0, 0, next_ray(0));
         while k < GRID_POINTS {
-            if let Some((x, y, z)) = ray_step(k) {
-                let d = RAY_DIRS[n];
-                assert_eq!(
-                    (d.k as u32, d.sx as i32, d.sy as i32, d.sz as i32),
-                    (k, x, y, z)
-                );
+            if let Some(step) = ray_step(k) {
+                assert_eq!(at, k);
+                assert_eq!(ray_dir(k), step);
+                at = next_ray(k + 1);
                 n += 1;
             }
             k += 1;
         }
-        assert_eq!(n, RAYS as usize);
+        assert_eq!((n, at), (RAYS, GRID_POINTS));
     }
 
     #[test]
