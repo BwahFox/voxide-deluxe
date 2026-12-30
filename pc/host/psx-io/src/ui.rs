@@ -209,3 +209,9 @@ pub fn ask_for_servers() {
 pub fn servers_asked() -> bool {
     voxide_host::ask_for_servers(false)
 }
+
+/// The packet at `packet` draws the quad projected last (RTPT, then RTPS), so
+/// that the renderer gives it that one's exact corners.
+pub fn quad_packet<T>(packet: *const T) {
+    voxide_pgxp::quad_packet(packet as usize);
+}

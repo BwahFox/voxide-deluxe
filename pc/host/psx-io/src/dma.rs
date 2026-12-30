@@ -80,8 +80,8 @@ pub unsafe fn start(ch: Channel, transfer: Transfer) {
             } else if sync == reg::CHCR_SYNC_BLOCK {
                 let block_words = (transfer.size & 0xffff) as usize;
                 let blocks = ((transfer.size >> 16) & 0xffff).max(1) as usize;
-                let src = transfer.address as usize as *const u32;
-                if !src.is_null() {
+                let src = whole(transfer.address);
+                if transfer.address != 0 {
                     for i in 0..block_words * blocks {
                         let word = core::ptr::read_unaligned(src.add(i));
                         crate::gpu::push_gp0(word);
@@ -90,8 +90,8 @@ pub unsafe fn start(ch: Channel, transfer: Transfer) {
             } else {
                 // Manual GPU transfer
                 let words = (transfer.size & 0xffff) as usize;
-                let src = transfer.address as usize as *const u32;
-                if !src.is_null() {
+                let src = whole(transfer.address);
+                if transfer.address != 0 {
                     for i in 0..words {
                         let word = core::ptr::read_unaligned(src.add(i));
                         crate::gpu::push_gp0(word);
@@ -102,8 +102,8 @@ pub unsafe fn start(ch: Channel, transfer: Transfer) {
         Channel::Spu => {
             let block_words = (transfer.size & 0xffff) as usize;
             let blocks = ((transfer.size >> 16) & 0xffff).max(1) as usize;
-            let src = transfer.address as usize as *const u32;
-            if !src.is_null() {
+            let src = whole(transfer.address);
+            if transfer.address != 0 {
                 let mut words = Vec::with_capacity(block_words * blocks);
                 for i in 0..block_words * blocks {
                     words.push(core::ptr::read_unaligned(src.add(i)));
@@ -112,9 +112,9 @@ pub unsafe fn start(ch: Channel, transfer: Transfer) {
             }
         }
         Channel::OrderingTableClear => {
-            let last = transfer.address as usize as *mut u32;
+            let last = whole(transfer.address) as *mut u32;
             let words = (transfer.size & 0xffff) as usize;
-            if !last.is_null() {
+            if transfer.address != 0 {
                 unsafe {
                     *last = linked_list::END;
                     for i in 1..words {
@@ -133,11 +133,50 @@ pub unsafe fn start_unguarded(ch: Channel, transfer: Transfer) {
     unsafe { start(ch, transfer) }
 }
 
+/// Where the program or library this code is part of was loaded. Everything DMA
+/// reads is a static of the game's, so it lies in the 16 MB from here, and an
+/// address of which only the low bits were kept can be made whole.
+fn image() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        #[repr(C)]
+        struct Info {
+            file: *const c_char,
+            base: *mut c_void,
+            name: *const c_char,
+            at: *mut c_void,
+        }
+        extern "C" {
+            fn dladdr(at: *const c_void, info: *mut Info) -> c_int;
+        }
+        static BASE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *BASE.get_or_init(|| unsafe {
+            let mut info: Info = core::mem::zeroed();
+            if dladdr(&raw const BASE as *const c_void, &mut info) == 0 { 0 } else { info.base as usize }
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    0
+}
+
+/// The whole of a 32-bit address.
+fn whole(address: u32) -> *const u32 {
+    let base = image();
+    (base + address.wrapping_sub(base as u32) as usize) as *const u32
+}
+
+/// The whole of an ordering table's 24-bit one.
+fn linked(low: u32) -> *const u32 {
+    let base = image();
+    (base + (low.wrapping_sub(base as u32) & linked_list::ADDRESS_MASK) as usize) as *const u32
+}
+
 fn walk_linked_list(address: u32) {
-    let mut node = address as usize as *const u32;
-    if node.is_null() {
+    if address == 0 {
         return;
     }
+    let mut node = whole(address);
     // Bound the walk so a corrupt/list pointer can never hang the host.
     let mut guard = 0usize;
     loop {
@@ -149,13 +188,17 @@ fn walk_linked_list(address: u32) {
         let tag = unsafe { *node };
         let words = (tag >> 24) as usize;
         let next = tag & linked_list::ADDRESS_MASK;
+        if words > 0 {
+            voxide_pgxp::drawing(node as usize);
+        }
         for i in 1..=words {
             let word = unsafe { *node.add(i) };
             crate::gpu::push_gp0(word);
         }
-        if next == linked_list::END || next == 0 {
+        if next == linked_list::END || tag == 0 {
             break;
         }
-        node = next as usize as *const u32;
+        node = linked(next);
     }
+    voxide_pgxp::drawing(0);
 }

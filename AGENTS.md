@@ -125,9 +125,9 @@ changes, then read the document that owns the area you are changing.
      uses those copies. Edit the PS1 originals, not copies.
    - PC platform code may use `std`/`Vec`/`HashMap`, but the shared game and
      simulation rules preserve PS1 block/save semantics and coordinate
-     conventions. The host build must stay non-PIE with static data below
-     16 MiB (`pc/.cargo/config.toml`): PS1 ordering tables store 24-bit
-     low-RAM addresses.
+     conventions. The game's code and static data must stay under 16 MiB in the
+     host build: PS1 ordering tables store 24-bit addresses, which the host
+     DMA makes whole from where the program was loaded (`psx-io/src/dma.rs`).
    - If you change a shared game module's API, hardware-facing SDK call, or a
      save field, rebuild and test both PS1 (`make host-tests`, `make compile`)
      and PC (`make pc-test`).
@@ -243,8 +243,10 @@ from a card save or CD demo for automation/AI experiments.
 
 - `pc/Cargo.toml` is a standalone workspace whose default member is
   `voxide-pc` (bins: `voxide-pc` true game + card/save CLI,
-  `voxide-map-editor`). `pc/.cargo/config.toml` forces non-PIE static
-  relocation so PS1 24-bit OT/DMA addresses stay reversible on the host.
+  `voxide-map-editor`).
+- `pc/host/voxide-program` — the game once more, as a library
+  (`voxide-one.so`, `voxide-split.so`), for changing between one player and
+  splitscreen in the same window (`pc/host/voxide-host/src/switch.rs`).
 - `pc/host/voxide-game` — compiles `game/src/main.rs` directly as the host game
   library `voxide-game` (the actual PS1 game source, not a copy).
 - `pc/host/voxide-host` — host platform services: Instant VBlank clock

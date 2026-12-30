@@ -15,6 +15,8 @@ pub mod worlds;
 mod agent;
 mod gl_gpu;
 mod pc_menu;
+#[cfg(target_os = "linux")]
+pub mod switch;
 pub mod xa;
 
 use std::collections::HashMap;
@@ -1024,7 +1026,7 @@ pub fn init(mut cfg: Config) {
                     if cfg.render_mode == RenderMode::Ps1 && cfg.widescreen {
                         s.set_display_aspect(16, 9);
                     }
-                    if cfg.fullscreen {
+                    if cfg.fullscreen && !s.handed {
                         s.set_fullscreen(true);
                     }
                     s.set_relative_mouse(true);
@@ -2595,17 +2597,21 @@ pub fn from_title() -> bool {
     host().cfg.from_title
 }
 
-/// Run the other game program, `voxide-pc` or `voxide-pc-split` beside it, in
-/// place of this one. Returns if it is not there.
+/// Play the other game in this one's place: in the same window (switch.rs), or
+/// where that cannot be, by starting the other program, `voxide-pc` or
+/// `voxide-pc-split`, beside this one. Returns if there is neither.
 pub fn change_program() {
     let Ok(me) = std::env::current_exe() else { return };
+    let to_split = host().cfg.players != 2;
+    #[cfg(target_os = "linux")]
+    let library = switch::load(&me.with_file_name(if to_split { "voxide-split.so" } else { "voxide-one.so" }));
+    #[cfg(not(target_os = "linux"))]
+    let library: Option<()> = None;
     let name = me.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let other = match name.strip_suffix("-split") {
-        Some(one) => one.to_string(),
-        None => format!("{name}-split"),
-    };
+    let name = name.strip_suffix("-split").unwrap_or(&name);
+    let other = if to_split { format!("{name}-split") } else { name.to_string() };
     let other = me.with_file_name(other).with_extension(me.extension().unwrap_or_default());
-    if !other.is_file() {
+    if library.is_none() && !other.is_file() {
         return;
     }
     // The same options, less what starts a world by itself.
@@ -2626,6 +2632,19 @@ pub fn change_program() {
     }
     let h = host();
     h.card.save();
+    #[cfg(target_os = "linux")]
+    if let Some(entry) = library {
+        // Everything of this game's but the window goes.
+        let mut h = unsafe { (*std::ptr::addr_of_mut!(HOST)).take() }.expect("the host");
+        h.pc_gl = None;
+        h.mixer = None;
+        let window = h.sdl.take().map_or(std::ptr::null_mut(), Sdl::into_window);
+        if !h.audio_dir.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&h.audio_dir);
+        }
+        drop(h);
+        switch::enter(entry, &args, window);
+    }
     // The window and the pads belong to one program at a time.
     h.pc_gl = None;
     h.mixer = None;

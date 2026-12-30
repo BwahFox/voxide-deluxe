@@ -25,6 +25,31 @@ struct GlVertex {
     uv: [f32; 2],
     col: [f32; 3],
     w: f32,
+    /// Its texture, so that faces of different ones go in one draw: page, CLUT,
+    /// window (mask and offset, a byte each), and `kind`.
+    page: [i16; 2],
+    clut: [i16; 2],
+    window: [u8; 4],
+    /// Textured (1), raw (2), filtered (4), and the depth from bit 3.
+    kind: u32,
+}
+
+/// What can only change between two draws. The rest of a `PcState` is in the vertices.
+#[derive(Clone, Copy, PartialEq)]
+struct Batch {
+    /// Textured and half see-through: two passes.
+    semi: bool,
+    blend: u8,
+    clip: [i16; 4],
+    target: u8,
+}
+
+impl Batch {
+    fn of(s: &PcState) -> Batch {
+        let semi = s.tex && s.semi;
+        // An opaque textured face is not blended, whatever its mode says.
+        Batch { semi, blend: if semi || !s.tex { s.blend } else { 0 }, clip: s.clip, target: s.target }
+    }
 }
 
 struct Fbo {
@@ -35,14 +60,6 @@ struct Fbo {
 struct DrawUniforms {
     native: glow::UniformLocation,
     vram: glow::UniformLocation,
-    tex: glow::UniformLocation,
-    depth: glow::UniformLocation,
-    page: glow::UniformLocation,
-    clut: glow::UniformLocation,
-    mask: glow::UniformLocation,
-    off: glow::UniformLocation,
-    raw: glow::UniformLocation,
-    filter: glow::UniformLocation,
     pass: glow::UniformLocation,
 }
 
@@ -80,15 +97,24 @@ layout(location=0) in vec2 a_pos;
 layout(location=1) in vec2 a_uv;
 layout(location=2) in vec3 a_color;
 layout(location=3) in float a_w;
+layout(location=4) in ivec4 a_place;
+layout(location=5) in uvec4 a_window;
+layout(location=6) in uint a_kind;
 uniform vec2 u_native;
 out vec2 v_uv;
 out vec3 v_color;
+flat out ivec4 v_place;
+flat out ivec4 v_window;
+flat out int v_kind;
 void main() {
     vec2 ndc = vec2(a_pos.x / u_native.x * 2.0 - 1.0,
                     1.0 - a_pos.y / u_native.y * 2.0);
     gl_Position = vec4(ndc * a_w, 0.0, a_w);
     v_uv = a_uv;
     v_color = a_color;
+    v_place = a_place;
+    v_window = ivec4(a_window);
+    v_kind = int(a_kind);
 }
 "#;
 
@@ -97,15 +123,18 @@ in vec2 v_uv;
 in vec3 v_color;
 out vec4 FragColor;
 uniform usampler2D u_vram;
-uniform int u_tex;
-uniform int u_depth;
-uniform ivec2 u_page;
-uniform ivec2 u_clut;
-uniform ivec2 u_mask;
-uniform ivec2 u_off;
-uniform int u_raw;
-uniform int u_filter;
+flat in ivec4 v_place;
+flat in ivec4 v_window;
+flat in int v_kind;
 uniform int u_pass;
+#define u_page v_place.xy
+#define u_clut v_place.zw
+#define u_mask v_window.xy
+#define u_off v_window.zw
+#define u_tex (v_kind & 1)
+#define u_raw (v_kind & 2)
+#define u_filter (v_kind & 4)
+#define u_depth (v_kind >> 3)
 
 uint vram_at(ivec2 p) {
     p &= ivec2(1023, 511);
@@ -273,14 +302,6 @@ impl PcGl {
         let draw_u = DrawUniforms {
             native: uniform(&gl, draw_prog, "u_native")?,
             vram: uniform(&gl, draw_prog, "u_vram")?,
-            tex: uniform(&gl, draw_prog, "u_tex")?,
-            depth: uniform(&gl, draw_prog, "u_depth")?,
-            page: uniform(&gl, draw_prog, "u_page")?,
-            clut: uniform(&gl, draw_prog, "u_clut")?,
-            mask: uniform(&gl, draw_prog, "u_mask")?,
-            off: uniform(&gl, draw_prog, "u_off")?,
-            raw: uniform(&gl, draw_prog, "u_raw")?,
-            filter: uniform(&gl, draw_prog, "u_filter")?,
             pass: uniform(&gl, draw_prog, "u_pass")?,
         };
         let present_u = PresentUniforms {
@@ -323,6 +344,12 @@ impl PcGl {
             gl.vertex_attrib_pointer_f32(2, 3, glow::FLOAT, false, stride, 16);
             gl.enable_vertex_attrib_array(3);
             gl.vertex_attrib_pointer_f32(3, 1, glow::FLOAT, false, stride, 28);
+            gl.enable_vertex_attrib_array(4);
+            gl.vertex_attrib_pointer_i32(4, 4, glow::SHORT, stride, 32);
+            gl.enable_vertex_attrib_array(5);
+            gl.vertex_attrib_pointer_i32(5, 4, glow::UNSIGNED_BYTE, stride, 40);
+            gl.enable_vertex_attrib_array(6);
+            gl.vertex_attrib_pointer_i32(6, 1, glow::UNSIGNED_INT, stride, 44);
 
             // Fullscreen quad for presenting textures.
             let present_vao = gl.create_vertex_array()?;
@@ -583,7 +610,7 @@ impl PcGl {
         }
     }
 
-    unsafe fn flush_batch(&mut self, state: &PcState, native_w: f32, native_h: f32, out_w: i32, out_h: i32) {
+    unsafe fn flush_batch(&mut self, state: &Batch, native_w: f32, native_h: f32, out_w: i32, out_h: i32) {
         if self.verts.is_empty() {
             return;
         }
@@ -597,19 +624,11 @@ impl PcGl {
         self.gl.use_program(Some(self.draw_prog));
         self.gl.uniform_2_f32(Some(&self.draw_u.native), native_w, native_h);
         self.gl.uniform_1_i32(Some(&self.draw_u.vram), 0);
-        self.gl.uniform_1_i32(Some(&self.draw_u.tex), if state.tex { 1 } else { 0 });
-        self.gl.uniform_1_i32(Some(&self.draw_u.depth), state.depth as i32);
-        self.gl.uniform_2_i32(Some(&self.draw_u.page), state.page_x as i32, state.page_y as i32);
-        self.gl.uniform_2_i32(Some(&self.draw_u.clut), state.clut_x as i32, state.clut_y as i32);
-        self.gl.uniform_2_i32(Some(&self.draw_u.mask), state.mask_x as i32, state.mask_y as i32);
-        self.gl.uniform_2_i32(Some(&self.draw_u.off), state.off_x as i32, state.off_y as i32);
-        self.gl.uniform_1_i32(Some(&self.draw_u.raw), state.raw as i32);
-        self.gl.uniform_1_i32(Some(&self.draw_u.filter), state.filter as i32);
         self.set_scissor(state.clip, native_w, out_w, out_h);
         self.gl.active_texture(glow::TEXTURE0);
         self.gl.bind_texture(glow::TEXTURE_2D, Some(self.vram_tex));
         let count = self.verts.len() as i32;
-        if state.tex && state.semi {
+        if state.semi {
             // Pass 1: opaque texels (bit15 clear) overwrite.
             self.gl.uniform_1_i32(Some(&self.draw_u.pass), 1);
             self.apply_blend(0);
@@ -620,7 +639,7 @@ impl PcGl {
             self.gl.draw_arrays(glow::TRIANGLES, 0, count);
         } else {
             self.gl.uniform_1_i32(Some(&self.draw_u.pass), 0);
-            self.apply_blend(if state.tex { 0 } else { state.blend });
+            self.apply_blend(state.blend);
             self.gl.draw_arrays(glow::TRIANGLES, 0, count);
         }
         self.gl.bind_vertex_array(None);
@@ -629,25 +648,37 @@ impl PcGl {
 
     unsafe fn push_draw(&mut self, d: &PcDraw) {
         let v = &d.verts;
+        let s = &d.state;
+        let look = GlVertex {
+            pos: [0.0; 2],
+            uv: [0.0; 2],
+            col: [0.0; 3],
+            w: 1.0,
+            page: [s.page_x, s.page_y],
+            clut: [s.clut_x, s.clut_y],
+            window: [s.mask_x as u8, s.mask_y as u8, s.off_x as u8, s.off_y as u8],
+            kind: s.tex as u32 | (s.raw as u32) << 1 | (s.filter as u32) << 2 | (s.depth as u32) << 3,
+        };
         if d.count == 3 {
             for p in &v[..3] {
-                self.push_vertex(*p);
+                self.push_vertex(*p, look);
             }
         } else {
             // Preserve the PS1 quad split/order: (v1,v3,v2), (v0,v1,v2).
             for i in [1usize, 3, 2, 0, 1, 2] {
-                self.push_vertex(v[i]);
+                self.push_vertex(v[i], look);
             }
         }
     }
 
     #[inline]
-    fn push_vertex(&mut self, p: PcVertex) {
+    fn push_vertex(&mut self, p: PcVertex, look: GlVertex) {
         self.verts.push(GlVertex {
             pos: [p.x, p.y],
             uv: [p.u, p.v],
             col: [p.r, p.g, p.b],
             w: p.w.max(1e-4),
+            ..look
         });
     }
 
@@ -692,11 +723,12 @@ impl PcGl {
             self.gl.enable(glow::SCISSOR_TEST);
             self.gl.viewport(0, 0, ow, oh);
             self.verts.clear();
-            let mut cur_state: Option<PcState> = None;
+            let mut cur_state: Option<Batch> = None;
             let mut cur_target: i32 = -1;
             for d in draws {
                 let target = d.state.target as i32;
-                if cur_state != Some(d.state) || cur_target != target {
+                let batch = Batch::of(&d.state);
+                if cur_state != Some(batch) || cur_target != target {
                     if let Some(st) = cur_state {
                         self.flush_batch(&st, nw, NATIVE_H, ow, oh);
                     }
@@ -706,7 +738,7 @@ impl PcGl {
                         }
                         cur_target = target;
                     }
-                    cur_state = Some(d.state);
+                    cur_state = Some(batch);
                 }
                 self.push_draw(d);
             }

@@ -305,9 +305,20 @@ pub struct Sdl {
     pub headless: bool,
     ctrl: *mut SdlGameController,
     ctrl2: *mut SdlGameController,
+    /// The window was another game's before, and stays as its player left it.
+    pub handed: bool,
 }
 
 unsafe impl Send for Sdl {}
+
+/// The window the next `new_gl` takes instead of making one.
+static mut HANDED: *mut c_void = std::ptr::null_mut();
+
+/// # Safety
+/// `window` is an OpenGL window of this process's SDL that nobody else uses, or null.
+pub unsafe fn hand_over(window: *mut c_void) {
+    HANDED = window;
+}
 
 impl Sdl {
     pub fn new(title: &str, w: usize, h: usize, headless: bool) -> Result<Self, String> {
@@ -398,6 +409,7 @@ impl Sdl {
                 headless: headless || window.is_null() || renderer.is_null(),
                 ctrl,
                 ctrl2: std::ptr::null_mut(),
+                handed: false,
             })
         }
     }
@@ -432,7 +444,13 @@ impl Sdl {
             } else {
                 flags |= SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
             }
-            let window = SDL_CreateWindow(title_c.as_ptr(), -1, -1, ww, hh, flags);
+            let given = std::ptr::replace(std::ptr::addr_of_mut!(HANDED), std::ptr::null_mut());
+            let handed = !given.is_null() && !hidden;
+            let window = if handed {
+                given.cast()
+            } else {
+                SDL_CreateWindow(title_c.as_ptr(), -1, -1, ww, hh, flags)
+            };
             if window.is_null() {
                 let err = std::ffi::CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned();
                 return Err(format!("SDL_CreateWindow(GL) failed: {err}"));
@@ -471,6 +489,7 @@ impl Sdl {
                 headless: hidden,
                 ctrl,
                 ctrl2: std::ptr::null_mut(),
+                handed,
             })
         }
     }
@@ -840,8 +859,21 @@ impl Sdl {
     }
 }
 
+impl Sdl {
+    /// Let go of the window and leave it open, for `hand_over`. Null, and all
+    /// is closed, if it is not an OpenGL one.
+    pub fn into_window(mut self) -> *mut c_void {
+        if !self.has_gl() {
+            return std::ptr::null_mut();
+        }
+        std::mem::replace(&mut self.window, std::ptr::null_mut()).cast()
+    }
+}
+
 impl Drop for Sdl {
     fn drop(&mut self) {
+        // Handed on: SDL goes on running.
+        let handed_on = self.window.is_null() && !self.gl_context.is_null();
         unsafe {
             if !self.ctrl.is_null() {
                 SDL_GameControllerClose(self.ctrl);
@@ -864,7 +896,9 @@ impl Drop for Sdl {
             if !self.window.is_null() {
                 SDL_DestroyWindow(self.window);
             }
-            SDL_Quit();
+            if !handed_on {
+                SDL_Quit();
+            }
         }
     }
 }

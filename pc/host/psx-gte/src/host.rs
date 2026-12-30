@@ -140,6 +140,7 @@ pub fn execute(instr: u32) {
             )
         });
         if is_rtpt {
+            voxide_pgxp::begin_quad();
             let p0 = record_projection(&inp, 0, a);
             let p1 = record_projection(&inp, 1, b);
             let p2 = record_projection(&inp, 2, c);

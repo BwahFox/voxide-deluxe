@@ -238,15 +238,22 @@ prints text maps, aims, walks, and writes what it played as a demo. The view is
 `wheel <frame> <delta>` directives (in 320x240 screen pixels), which drives
 the same headless UI cursor for deterministic tests/captures.
 
-### Low-address layout requirement
+### Packet addresses
 
-PS1 GPU ordering tables store 24-bit low-RAM packet addresses (`ptr as u32 &
-0x00ff_ffff`). The host build therefore uses
-`-C relocation-model=static -C link-arg=-no-pie` (in `pc/.cargo/config.toml`),
-placing all game/SDK statics at fixed low addresses below 16 MiB so those
-24-bit links resolve back to real host pointers. Do not enable PIE or move
-the static data segment above 16 MiB without also changing the GPU/DMA
-addressing layer.
+PS1 GPU ordering tables store 24-bit packet addresses (`ptr as u32 &
+0x00ff_ffff`). `psx-io/src/dma.rs` makes them whole again from the address the
+program, or the library it is in, was loaded at (`dladdr`), so the build may be
+position independent. The game's code and static data together must stay under
+16 MiB (`size pc/target/release/voxide-pc`; 14.9 MB in 1.5.0), and only statics
+may be linked into an ordering table.
+
+### Far views
+
+A face's packet names the quad the GTE last projected (`ui::quad_packet`), and
+the PC renderer draws that one's exact corners. Looking them up by the rounded
+screen corners, as other quads still do, mixes up the many small faces of a view
+of 64 blocks or more and leaves holes. Faces with different textures go into one
+OpenGL draw: the texture page, palette and window are in the vertices.
 
 ### Presentation and audio
 

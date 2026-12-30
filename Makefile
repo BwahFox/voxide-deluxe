@@ -438,8 +438,13 @@ PC_BIN := $(PC_DIR)/target/release/voxide-pc
 
 pc: psoxide
 	cd "$(PC_DIR)" && cargo build --release
-	# The splitscreen program; the title's SPLITSCREEN looks for it beside this one.
+	# The splitscreen game. The title's SPLITSCREEN loads it, as voxide-split.so, into the
+	# window of the one running; voxide-pc-split is for starting it by itself.
 	cd "$(PC_DIR)" && cargo build --release --features split --bin voxide-pc --bin voxide-server --target-dir target/split
+	cd "$(PC_DIR)" && cargo build --release -p voxide-program
+	cd "$(PC_DIR)" && cargo build --release -p voxide-program --features duo --target-dir target/split
+	cp "$(PC_DIR)/target/release/libvoxide_program.so" "$(dir $(PC_BIN))voxide-one.so"
+	cp "$(PC_DIR)/target/split/release/libvoxide_program.so" "$(dir $(PC_BIN))voxide-split.so"
 	cp "$(PC_DIR)/target/split/release/voxide-pc" "$(PC_BIN)-split"
 	cp "$(PC_DIR)/target/split/release/voxide-server" "$(dir $(PC_BIN))voxide-server"
 	@echo "PC BIN -> $(PC_BIN)"

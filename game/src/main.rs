@@ -1185,7 +1185,11 @@ static mut RESPAWN_BX: i32 = SPAWN_BX;
 static mut RESPAWN_BZ: i32 = SPAWN_BZ;
 
 const OT_LEN: usize = if cfg!(target_arch = "mips") { 1024 } else { 8192 };
-const MAX_QUADS: usize = if cfg!(target_arch = "mips") { 512 } else { 4096 };
+// The PC's 128 blocks took 24,000 from high up. All packets have to lie within
+// the 16 MB an ordering table can name, so there one arena does (its GPU has
+// finished when `submit` returns).
+const MAX_QUADS: usize = if cfg!(target_arch = "mips") { 512 } else { 65_536 };
+const QUAD_ARENAS: usize = if cfg!(target_arch = "mips") { RENDER_ARENAS } else { 1 };
 const RECIP_LEN: usize = (far::MAX_Z + 1) as usize; // 1/z table for the perspective divide
                                                // Profiling toggles (ship = all false; const-folded, zero runtime cost). Flip one
                                                // to true and read `cmd_log fills=N` from `make smoke` as a CPU dynamometer:
@@ -1621,8 +1625,7 @@ static mut OT: [OrderingTable<OT_LEN>; RENDER_ARENAS] =
 /// Both are submitted only after the previous frame has finished: while the GPU
 /// rasterises them, the CPU builds the next frame in the other arena.
 static mut SKY_OT: [OrderingTable<2>; RENDER_ARENAS] = [OrderingTable::new(), OrderingTable::new()];
-static mut QUADS: [[QuadTexturedMaterial; MAX_QUADS]; RENDER_ARENAS] =
-    [[EMPTY_QUAD; MAX_QUADS], [EMPTY_QUAD; MAX_QUADS]];
+static mut QUADS: [[QuadTexturedMaterial; MAX_QUADS]; QUAD_ARENAS] = [[EMPTY_QUAD; MAX_QUADS]; QUAD_ARENAS];
 static mut MOB_QUADS: [[QuadFlat; MAX_MOB_QUADS]; RENDER_ARENAS] =
     [[EMPTY_FLAT; MAX_MOB_QUADS], [EMPTY_FLAT; MAX_MOB_QUADS]];
 
@@ -6434,7 +6437,7 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                 let mut hover = None;
                 if let Some((mx, my)) = ui.logical() {
                     let mut r = 0usize;
-                    while r < 5 {
+                    while r < TITLE_ROWS {
                         let y = title_row_y(r);
                         if mx >= 100 && mx < 220 && my >= y && my < y + 18 {
                             hover = Some(r);
@@ -6454,10 +6457,10 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                     }
                 }
                 if ui.wheel > 0 {
-                    sel = (sel + 4) % 5;
+                    sel = (sel + TITLE_ROWS - 1) % TITLE_ROWS;
                     sfx::blip();
                 } else if ui.wheel < 0 {
-                    sel = (sel + 1) % 5;
+                    sel = (sel + 1) % TITLE_ROWS;
                     sfx::blip();
                 }
                 click
@@ -12005,8 +12008,8 @@ const PLANT_SINGLE_D2: i32 = (8 * BLOCK) * (8 * BLOCK);
 /// Quads a frame for built shapes, drops and dust, and for cross-sprite plants.
 /// Neither can use the other's: a meadow must not starve a door, and the fences
 /// round a field used to fill a pool of 128 between them and leave no wheat.
-const SHAPE_QUADS: usize = if cfg!(target_arch = "mips") { 160 } else { 1024 };
-const CROSS_PLANT_QUADS: usize = if cfg!(target_arch = "mips") { 224 } else { 2048 };
+const SHAPE_QUADS: usize = if cfg!(target_arch = "mips") { 160 } else { 4096 };
+const CROSS_PLANT_QUADS: usize = if cfg!(target_arch = "mips") { 224 } else { 8192 };
 const MAX_PLANT_QUADS: usize = SHAPE_QUADS + CROSS_PLANT_QUADS;
 /// Adaptive cross-sprite distance: when the cross-plant quads get near their
 /// budget (shaped blocks and drops do not count), shrink the far plant radius
@@ -12057,7 +12060,7 @@ fn plant_adaptive_update(used: usize) {
         } else {
             PLANT_RELAX = 0;
         }
-        world::PLANT_SPRITE_FAR_LIMIT = plant_scaled_far(PLANT_SPRITE_FAR, PLANT_SCALE);
+        world::PLANT_SPRITE_FAR_LIMIT = plant_scaled_far(plant_sprite_far(), PLANT_SCALE);
     }
 }
 
@@ -12066,7 +12069,7 @@ fn plant_adaptive_reset() {
         PLANT_SCALE = PLANT_SCALE_MAX;
         PLANT_RELAX = 0;
         PLANT_CROSS_N = 0;
-        world::PLANT_SPRITE_FAR_LIMIT = PLANT_SPRITE_FAR;
+        world::PLANT_SPRITE_FAR_LIMIT = plant_sprite_far();
     }
 }
 
@@ -12170,7 +12173,7 @@ fn render_plants(cam: &Camera, tick: u32) {
         }
         // The chunk gate now reaches 20 blocks for built shapes; a cross sprite
         // that far out is a couple of pixels, so drop it here.
-        if plant_d2 > PLANT_SPRITE_FAR_D2 {
+        if plant_d2 > plant_sprite_far() * plant_sprite_far() {
             return;
         }
         // ONE quad past PLANT_SINGLE_D2, two inside it. A cross sprite is two
@@ -15371,6 +15374,8 @@ fn emit_face(
                 q.color3 = ao_shade(rgb3, (ao >> 6) as u32);
                 q.v3 = screen_xy(x3, y3);
                 q.uv3 = (sv << 8) | su;
+                #[cfg(not(target_arch = "mips"))]
+                psx_io::ui::quad_packet(q);
                 // depth_slot is 1..=OT_LEN-1.
                 OT[arena].insert_unchecked(
                     slot,
@@ -15386,7 +15391,7 @@ fn emit_face(
     // Raw in-place packet stores from the prepacked tables: the builder path
     // (window + material + with_material + copy) measured ~600 cyc/face.
     unsafe {
-        let q = &mut QUADS[arena][*count];
+        let q = &mut QUADS[if cfg!(target_arch = "mips") { arena } else { 0 }][*count];
         q.tex_window = win;
         q.color_cmd = ccmd;
         q.v0 = screen_xy(x0, y0);
@@ -15397,6 +15402,8 @@ fn emit_face(
         q.uv2 = sv << 8;
         q.v3 = screen_xy(x3, y3);
         q.uv3 = (sv << 8) | su;
+        #[cfg(not(target_arch = "mips"))]
+        psx_io::ui::quad_packet(q);
         OT[arena].insert_unchecked(
             slot,
             q as *mut QuadTexturedMaterial as *mut u32,
@@ -15626,7 +15633,16 @@ const NEAR_PLANT_D2: i32 = 104 * 104;
 /// Past this a cross sprite is a couple of pixels. The chunk-level gate in
 /// world::for_plants reaches further now, for slabs and fences.
 const PLANT_SPRITE_FAR: i32 = 11 * BLOCK;
-const PLANT_SPRITE_FAR_D2: i32 = PLANT_SPRITE_FAR * PLANT_SPRITE_FAR;
+#[cfg(target_arch = "mips")]
+#[inline(always)]
+const fn plant_sprite_far() -> i32 {
+    PLANT_SPRITE_FAR
+}
+/// On the PC they go out with the view, as far of the way.
+#[cfg(not(target_arch = "mips"))]
+fn plant_sprite_far() -> i32 {
+    PLANT_SPRITE_FAR.max(far::z() * PLANT_SPRITE_FAR / (16 * BLOCK))
+}
 
 #[inline]
 fn quad_exploded(p: &[Proj; 4]) -> bool {

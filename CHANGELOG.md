@@ -88,8 +88,10 @@ On the PC:
   online, and everyone sees a short loading screen when somebody joins or
   leaves. How to host: `docs/PC-SERVER.md`.
 - **Splitscreen.** Player 1 has the keyboard and mouse, player 2 a gamepad.
+  Changing between one player and splitscreen keeps the same window.
 - **See twice as far**: 32 blocks instead of the console's 16, and up to 128, in
-  VIDEO SETTINGS. A splitscreen half sees three quarters of it.
+  VIDEO SETTINGS. A splitscreen half sees three quarters of it. Fences and slabs
+  are drawn as far as the ground, and plants farther than before.
 - **Worlds are files in a folder**, one folder a world. Worlds on a memory card
   image are still listed, and saving one makes a folder of it; the card keeps
   its own copy. Settings, profiles and demos stay on the card image.
@@ -101,6 +103,8 @@ On the PC:
 - **MOVE TO PS1**: R1 on a world in WORLDS shows what is over the limits, lets
   you pick chunks, chests and furnaces to reset from lists or a map, and writes
   a new memory card image. The PC world is not changed.
+- SERVERS and SPLITSCREEN on the title can be clicked with the mouse.
+- Looking down from high up no longer leaves out chunks at the edge of the view.
 
 Before 1.5.0 is released:
 

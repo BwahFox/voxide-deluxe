@@ -42,9 +42,8 @@ cargo test --workspace
 
 The `voxide-pc` binary is the game (plus card/save CLI utilities);
 `voxide-native` is the same true-port runner under a standalone binary name.
-The PC build requires non-PIE low-address static layout (configured in
-`pc/.cargo/config.toml`): the PS1 ordering-table/DMA format stores 24-bit
-low-RAM addresses, so game statics live below 16 MiB at a fixed load address.
+The PS1 ordering-table/DMA format stores 24-bit addresses, so the game's code and
+static data have to stay under 16 MiB together; see `docs/PC-PARITY.md`.
 
 ## Memory card and saves
 
@@ -131,8 +130,10 @@ world within the console's limits.
 SERVERS on the title is online play; `voxide-server`, which `make pc` builds too, hosts a world
 (`docs/PC-SERVER.md`).
 
-SPLITSCREEN on the title starts `voxide-pc-split`, which `make pc` puts beside
-`voxide-pc`; ONE PLAYER goes back. Player 1 has the keyboard and mouse, player 2
+SPLITSCREEN on the title changes to the splitscreen game in the same window, and ONE
+PLAYER goes back; `make pc` puts the files for it, `voxide-one.so` and
+`voxide-split.so`, beside `voxide-pc` (without them, and not on Linux, the other
+program is started, in a window of its own). Player 1 has the keyboard and mouse, player 2
 the gamepad. With two gamepads, player 1 can use the first as well. SPLIT in the
 pause menu puts the views one above the other or side by side, and both fill a
 window of any shape. For tests, `--script2` is `--script` for player 2.

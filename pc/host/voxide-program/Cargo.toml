@@ -1,0 +1,20 @@
+[package]
+name = "voxide-program"
+version = "1.5.0-pre1"
+edition = "2021"
+description = "A game of the PC port as a library, for changing games in one window"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+test = false
+
+[dependencies]
+voxide-host = { path = "../voxide-host" }
+voxide-native = { path = "../voxide-native" }
+
+[features]
+duo = ["voxide-native/duo"]
+net-audit = ["voxide-native/net-audit"]

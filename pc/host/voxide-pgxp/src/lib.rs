@@ -37,26 +37,71 @@ pub struct Projected {
 /// axis, so up to ~4.2 px in Euclidean distance).
 pub const MATCH_RADIUS: i32 = 5;
 
+/// Its keys are screen positions and addresses, so any quick mixing will do.
+#[derive(Default)]
+struct Mix(u64);
+
+impl std::hash::Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut w = [0u8; 8];
+            w[..c.len()].copy_from_slice(c);
+            self.write_u64(u64::from_le_bytes(w));
+        }
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(v as u64);
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(23) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type Map<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Mix>>;
+
+fn map<K, V>(room: usize) -> Map<K, V> {
+    Map::with_capacity_and_hasher(room, Default::default())
+}
+
 struct Cache {
     entries: Vec<Projected>,
-    exact: HashMap<u32, usize>,
-    buckets: HashMap<u32, Vec<usize>>,
+    exact: Map<u32, usize>,
+    buckets: Map<u32, Vec<usize>>,
     quads: Vec<[Projected; 4]>,
-    quad_buckets: HashMap<u32, Vec<usize>>,
+    quad_buckets: Map<u32, Vec<usize>>,
+    /// The first quad with exactly these corners. From far off hundreds of small
+    /// faces fall into one bucket, too many to look through for each of them.
+    quad_exact: Map<[u32; 4], usize>,
+    /// The quad last projected, and the packets that say which one is theirs.
+    /// Corners alone cannot tell the many small faces of a long view apart.
+    last_quad: Option<usize>,
+    packets: Map<usize, usize>,
+    /// The one of the packet being drawn.
+    drawing: Option<usize>,
     tris: Vec<[Projected; 3]>,
-    tri_buckets: HashMap<u32, Vec<usize>>,
+    tri_buckets: Map<u32, Vec<usize>>,
 }
 
 impl Cache {
     fn new() -> Self {
         Self {
             entries: Vec::with_capacity(16384),
-            exact: HashMap::with_capacity(16384),
-            buckets: HashMap::with_capacity(4096),
+            exact: map(16384),
+            buckets: map(4096),
             quads: Vec::with_capacity(4096),
-            quad_buckets: HashMap::with_capacity(1024),
+            quad_buckets: map(1024),
+            quad_exact: map(4096),
+            last_quad: None,
+            packets: map(4096),
+            drawing: None,
             tris: Vec::with_capacity(8192),
-            tri_buckets: HashMap::with_capacity(2048),
+            tri_buckets: map(2048),
         }
     }
 
@@ -72,6 +117,7 @@ impl Cache {
             v.clear();
         }
         self.quad_buckets.clear();
+        self.forget_quads();
         self.tris.clear();
         for v in self.tri_buckets.values_mut() {
             v.clear();
@@ -145,13 +191,23 @@ impl Cache {
         })
     }
 
+    fn forget_quads(&mut self) {
+        self.quad_exact.clear();
+        self.packets.clear();
+        self.last_quad = None;
+        self.drawing = None;
+    }
+
     fn push_quad(&mut self, q: [Projected; 4]) {
-        if self.quads.len() >= 32_768 {
+        if self.quads.len() >= 131_072 {
             self.quads.clear();
             self.quad_buckets.clear();
+            self.forget_quads();
         }
         let idx = self.quads.len();
         self.quads.push(q);
+        self.quad_exact.entry(q.map(|p| Self::exact_key(p.ix, p.iy))).or_insert(idx);
+        self.last_quad = Some(idx);
         self.quad_buckets
             .entry(Self::bucket_key(q[0].ix, q[0].iy))
             .or_default()
@@ -163,6 +219,21 @@ impl Cache {
         let y0 = keys[0].1.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         let bx = i32::from(x0).div_euclid(8);
         let by = i32::from(y0).div_euclid(8);
+        if let Some(idx) = self.drawing {
+            let mut q = self.quads[idx];
+            if patch {
+                for (p, k) in q.iter_mut().zip(keys) {
+                    *p = patch_delta(p, k.0, k.1);
+                }
+            }
+            return Some(q);
+        }
+        let fits = keys.iter().all(|k| i16::try_from(k.0).is_ok() && i16::try_from(k.1).is_ok());
+        if fits {
+            if let Some(&idx) = self.quad_exact.get(&keys.map(|k| Self::exact_key(k.0 as i16, k.1 as i16))) {
+                return Some(self.quads[idx]); // nothing to patch
+            }
+        }
         let r2 = radius * radius;
         let mut best: Option<(i32, [Projected; 4])> = None;
         for dy in -1..=1 {
@@ -171,7 +242,7 @@ impl Cache {
                     | ((by + dy) as i16 as u16 as u32);
                 if let Some(bucket) = self.quad_buckets.get(&key) {
                     for &idx in bucket {
-                        let q = self.quads[idx];
+                        let q = &self.quads[idx];
                         let mut score = 0i32;
                         let mut ok = true;
                         for i in 0..4 {
@@ -185,7 +256,7 @@ impl Cache {
                             score += d2;
                         }
                         if ok && best.map_or(true, |(bs, _)| score < bs) {
-                            let mut out = q;
+                            let mut out = *q;
                             if patch {
                                 for i in 0..4 {
                                     out[i] = patch_delta(&mut out[i], keys[i].0, keys[i].1);
@@ -308,6 +379,30 @@ pub fn record_quad(q: [Projected; 4]) {
 
 /// Resolve a quad's four integer screen corners against recorded GTE quads.
 /// Returns the matched quad with subpixel float positions and depths.
+/// A new quad is being projected: the last one is no longer the last.
+pub fn begin_quad() {
+    CACHE.with(|c| c.borrow_mut().last_quad = None);
+}
+
+/// The packet at `packet` draws the quad projected last.
+pub fn quad_packet(packet: usize) {
+    CACHE.with(|c| {
+        let c = &mut *c.borrow_mut();
+        match c.last_quad {
+            Some(q) => drop(c.packets.insert(packet, q)),
+            None => drop(c.packets.remove(&packet)),
+        }
+    });
+}
+
+/// The packet at `packet` is being drawn; 0 when none is.
+pub fn drawing(packet: usize) {
+    CACHE.with(|c| {
+        let c = &mut *c.borrow_mut();
+        c.drawing = c.packets.get(&packet).copied();
+    });
+}
+
 pub fn lookup_quad(keys: [(i32, i32); 4]) -> Option<[Projected; 4]> {
     CACHE.with(|c| c.borrow().lookup_quad(keys, 6, true))
 }
@@ -374,6 +469,32 @@ mod tests {
         assert!(lookup(150, 80).is_none());
         begin_frame();
         assert_eq!(len(), 0);
+    }
+
+    #[test]
+    fn a_packet_gets_its_own_quad_among_others_just_like_it() {
+        begin_frame();
+        let at = |dy: f64| [(100, 80), (101, 80), (100, 80), (101, 80)].map(|(ix, iy)| Projected {
+            ix,
+            iy,
+            x: f64::from(ix),
+            y: f64::from(iy) + dy,
+            depth: 5000.0,
+        });
+        let keys = [(100, 80), (101, 80), (100, 80), (101, 80)];
+        for (packet, dy) in [(8, 0.1), (16, 0.2), (24, 0.3)] {
+            begin_quad();
+            record_quad(at(dy));
+            quad_packet(packet);
+        }
+        // One whose corners could not be recorded has none, not the last one's.
+        begin_quad();
+        quad_packet(32);
+        for (packet, y) in [(16, 80.2), (24, 80.3), (8, 80.1), (32, 80.1), (0, 80.1)] {
+            drawing(packet);
+            assert!((lookup_quad_unsealed(keys).unwrap()[0].y - y).abs() < 1e-9, "{packet}");
+        }
+        begin_frame();
     }
 
     #[test]
