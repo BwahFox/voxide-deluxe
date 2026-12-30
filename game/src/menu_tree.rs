@@ -97,7 +97,9 @@ pub const S_LOOK_SPEED_Y: usize = 13;
 pub const S_SPRINT_TOGGLE: usize = 14;
 /// Toggle sneak: Circle flips sneak on/off instead of holding it.
 pub const S_SNEAK_TOGGLE: usize = 15;
-/// LIMIT TO 30 FPS: an even frame rate instead of the fastest one.
+/// The frame limit's row: 20 for the console's splitscreen (`FPS_LIMIT_VBLANKS`).
+const LIMIT: &str = if cfg!(all(feature = "duo", target_arch = "mips")) { "LIMIT TO 20 FPS" } else { "LIMIT TO 30 FPS" };
+/// An even frame rate instead of the fastest one.
 pub const S_FPS30: usize = 16;
 /// The world keeps the console's limits (PC only).
 pub const S_PS1_MODE: usize = 19;
@@ -146,7 +148,7 @@ const VIDEO: [Row; 9] = [
     row("SPLIT UI SIZE", Kind::Set(S_SPLIT_UI)),
     row("VIEW BOBBING", Kind::Set(S_BOBBING)),
     row("SHOW COORDINATES", Kind::Set(S_COORDS)),
-    row("LIMIT TO 30 FPS", Kind::Set(S_FPS30)),
+    row(LIMIT, Kind::Set(S_FPS30)),
     row("DONE", Kind::Done), // nine fill the panel: no gap
 ];
 #[cfg(not(feature = "duo"))]
@@ -157,7 +159,7 @@ const VIDEO: [Row; 8] = [
     row("UI SAFE AREA", Kind::Set(S_UI_SAFE)),
     row("VIEW BOBBING", Kind::Set(S_BOBBING)),
     row("SHOW COORDINATES", Kind::Set(S_COORDS)),
-    row("LIMIT TO 30 FPS", Kind::Set(S_FPS30)),
+    row(LIMIT, Kind::Set(S_FPS30)),
     apart("DONE", Kind::Done),
 ];
 const SOUND: [Row; 3] = [

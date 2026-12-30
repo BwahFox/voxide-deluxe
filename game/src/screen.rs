@@ -58,6 +58,8 @@ impl Screen {
     /// until it is on screen and point the draw area at the other side.
     #[inline(never)]
     pub fn swap(&mut self) {
+        #[cfg(all(feature = "duo", target_arch = "mips"))]
+        present::set_cap(PresentCap::UNCAPPED); // a menu of its own
         presenter().present_drawn(buffers());
         presenter().begin_frame(buffers());
     }

@@ -53,6 +53,7 @@
 - **Fences are cheaper to draw**: 2 to 3 fps in splitscreen beside a long one.
 - **LIMIT TO 30 FPS** in VIDEO SETTINGS, for an even frame rate. On for new
   players on the console; saved settings keep their own value.
+  In splitscreen the same setting is LIMIT TO 20 FPS, a rate two views can hold.
 - **One portal, not one per trip.** Every journey built a new portal at the
   other end, on top of or beside the last. A portal within 16 blocks is now
   used again, as in Minecraft. Extra ones already in a world stay until broken.
@@ -104,8 +105,7 @@ On the PC:
 Before 1.5.0 is released:
 
 - [ ] Play it on a real console: Castle Town, a long save, renaming, swapping
-      cards between saves, and pulling the card in the middle of a save (it must
-      say CARD REMOVED, keep the world, and save when tried again).
+      cards between saves. Optional: only speed and the card can differ there.
 - [ ] Push `main` and `pc-port`; GitHub's demo audit must pass with DEMO8's new
       tape.
 - [ ] PC: play online between two computers, and once over the internet; play

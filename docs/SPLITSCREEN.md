@@ -36,6 +36,9 @@ the last extra if need be, and fewer are wanted until a player moves on: the vie
 by stays whole. Try it with budgets of 800 and 4,000. Castle Town runs at 18-27 fps in the emulator (22-30 at
 8 blocks), new terrain at 23-28.
 
+The target is an even 20 fps. The frame limit, on for new players, holds a frame for three VBlanks here
+(`FPS_LIMIT_VBLANKS`); without it the rate swings between 30 and 15 with the view.
+
 ## The UI in a half
 
 The locator bar (`avatar::find_locator`, `compass::draw`) is drawn after the kept bars, not into them: it
