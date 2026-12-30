@@ -504,6 +504,8 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**1.5.0** (2026-12-30): the splitscreen and far view release. It is the same game as 1.5.0-pre3, played on a real console, and has everything in the three prereleases below.
+
 **1.5.0-pre3** (prerelease): the far view of 1.5.0-pre2 is drawn whole on a real console, where its shapes were half missing.
 
 **1.5.0-pre2** (prerelease): everything in 1.5.0-pre1, and a far view on the PS1: past the detailed blocks the land goes on in plain colours, up to 160 blocks away (80 in splitscreen), caves and buildings included.

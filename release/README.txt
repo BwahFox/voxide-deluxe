@@ -1,5 +1,5 @@
-VoXide Deluxe (PSX)  -  v1.5.0-pre3
-====================================
+VoXide Deluxe (PSX)  -  v1.5.0
+===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
 top of the PSoXide SDK.
@@ -10,18 +10,11 @@ non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
 native PC port ships as a separate Linux x86_64 zip with the map editor and PC
 README.
 
-New in v1.5.0-pre3 (a prerelease, so keep copies of your saves):
-- On a real console half of every far shape was missing in v1.5.0-pre2. They are
-  whole now, and far trees have an underside.
-
-Includes v1.5.0-pre2 (the far view):
+New in v1.5.0 (the splitscreen and far view release):
 - See much farther: past the detailed blocks the land goes on, up to 160 blocks
   away, as plain shapes in the average colour of their blocks. Hills, trees,
   what you built, caves and the insides of buildings; lumistone and lava shine
   at night. Up to 80 blocks in splitscreen, less where the land is dense.
-- Saves are unchanged: VOXS v31, the same as 1.5.0-pre1.
-
-Includes v1.5.0-pre1 (the splitscreen release):
 - SPLITSCREEN on the title: two players, two controllers. Each picks a player
   profile (up to 8 on a card) and has their own pack, health, place and
   settings. Views one above the other or side by side, players in different

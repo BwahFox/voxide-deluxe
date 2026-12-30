@@ -1,6 +1,6 @@
 [package]
 name = "voxide-program"
-version = "1.5.0-pre3"
+version = "1.5.0"
 edition = "2021"
 description = "A game of the PC port as a library, for changing games in one window"
 license = "GPL-2.0-or-later"

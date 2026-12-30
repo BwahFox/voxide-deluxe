@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.0 | 2026-12-30
+
+The splitscreen and far view release. The game is the same as 1.5.0-pre3, which
+was played on a real console. In short, with the details under the three
+prereleases below:
+
+- Splitscreen for two players on one console.
+- Land, buildings and caves are seen up to 160 blocks away.
+- A new tutorial world, compasses and lodestones, and a rod with a float.
+- About 50,000 edits a world instead of 20,000, and a faster game with a 30 FPS
+  limit.
+- Worlds from 1.4 load. A world saved by 1.5 does not load in 1.4.
+
 ## 1.5.0-pre3 | 2026-12-30
 
 - **The far view is whole on a real console.** In 1.5.0-pre2 every far shape
@@ -127,14 +140,8 @@ On the PC:
 - SERVERS and SPLITSCREEN on the title can be clicked with the mouse.
 - Looking down from high up no longer leaves out chunks at the edge of the view.
 
-Before 1.5.0 is released:
-
-- [ ] Play it on a real console: Castle Town, a long save, renaming, swapping
-      cards between saves. Optional: only speed and the card can differ there.
-- [ ] PC: play splitscreen in a real window with two gamepads.
-
-Online play on the PC stays experimental and does not hold 1.5.0 back: it has
-only been tried with every program on one computer.
+Online play has only been tried with every program on one computer, and
+splitscreen on the PC not yet with two gamepads.
 
 ## 1.4.0 | 2026-12-28
 
