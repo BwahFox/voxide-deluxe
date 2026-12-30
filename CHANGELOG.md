@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0-pre3 | 2026-12-30
+
+- **The far view is whole on a real console.** In 1.5.0-pre2 every far shape
+  there was half of one, a triangle, and hills had sky in them. Emulators never
+  showed it: the console's geometry chip was given a shape's last corner while it
+  still worked on the first.
+- Far trees have an underside: from below the sky showed through them.
+
 ## 1.5.0-pre2 | 2026-12-30
 
 - **See much farther.** Past the detailed blocks the land goes on, up to 160

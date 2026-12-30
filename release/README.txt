@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.5.0-pre2
+VoXide Deluxe (PSX)  -  v1.5.0-pre3
 ====================================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -10,7 +10,11 @@ non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
 native PC port ships as a separate Linux x86_64 zip with the map editor and PC
 README.
 
-New in v1.5.0-pre2 (a prerelease, so keep copies of your saves):
+New in v1.5.0-pre3 (a prerelease, so keep copies of your saves):
+- On a real console half of every far shape was missing in v1.5.0-pre2. They are
+  whole now, and far trees have an underside.
+
+Includes v1.5.0-pre2 (the far view):
 - See much farther: past the detailed blocks the land goes on, up to 160 blocks
   away, as plain shapes in the average colour of their blocks. Hills, trees,
   what you built, caves and the insides of buildings; lumistone and lava shine

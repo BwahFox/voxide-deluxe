@@ -1,6 +1,6 @@
 [package]
 name = "voxide-native"
-version = "1.5.0-pre2"
+version = "1.5.0-pre3"
 edition = "2021"
 license = "GPL-2.0-or-later"
 publish = false

@@ -2335,6 +2335,9 @@ fn stand<const NEAR: bool>(f: *const u32, n: usize, level: u8, eye: (i32, i32, i
             emit::<NEAR>([y1 | l, y1 | r, y0 | l, y0 | r], [m, q, m, q], leaf[1], pen);
             continue;
         }
+        if (y0 >> 16) as i32 > eye.1 {
+            emit::<NEAR>([y0 | x0, y0 | x1, y0 | x0, y0 | x1], [z0, z0, z1, z1], leaf[2], pen);
+        }
         let (dx, dz) = (eye.0 - x, eye.2 - z);
         if dx.abs() > HALF {
             let v = if dx > 0 { x1 } else { x0 };
@@ -2388,9 +2391,12 @@ fn project<const NEAR: bool>(xy: &[u32; 4], z: &[u32; 4], colour: u32, pen: &mut
         write_data!(4, xy[2]);
         write_data!(5, z[2]);
         psx_gte::ops::project_triple();
+        // This read waits for the three. A write does not wait: the last corner
+        // written before it took the first one's place on the console, and every
+        // face was half of one there (no emulator shows it).
+        let a = read_data!(12);
         write_data!(0, xy[3]);
         write_data!(1, z[3]);
-        let a = read_data!(12);
         psx_gte::ops::project_single();
         let (b, c, d) = (read_data!(12), read_data!(13), read_data!(14));
         if NEAR {
