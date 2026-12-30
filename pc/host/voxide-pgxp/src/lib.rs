@@ -37,6 +37,12 @@ pub struct Projected {
 /// axis, so up to ~4.2 px in Euclidean distance).
 pub const MATCH_RADIUS: i32 = 5;
 
+/// Vertices kept of one frame. Reaching this forgets the frame so far, and every
+/// face already projected is drawn at whole PS1 pixels: a torn picture. So it is
+/// only there for a frame that never ends. 128 blocks of wooded hills took
+/// 148,600 from the air in widescreen, which the old 131,072 did not hold.
+const MAX_VERTICES: usize = 1 << 20;
+
 /// Its keys are screen positions and addresses, so any quick mixing will do.
 #[derive(Default)]
 struct Mix(u64);
@@ -140,7 +146,7 @@ impl Cache {
     fn push(&mut self, p: Projected) {
         // Keep the cache bounded if a frame projects an unusual amount of
         // geometry without presenting.
-        if self.entries.len() >= 131_072 {
+        if self.entries.len() >= MAX_VERTICES {
             self.clear();
         }
         let idx = self.entries.len();
@@ -199,7 +205,7 @@ impl Cache {
     }
 
     fn push_quad(&mut self, q: [Projected; 4]) {
-        if self.quads.len() >= 131_072 {
+        if self.quads.len() >= MAX_VERTICES / 4 {
             self.quads.clear();
             self.quad_buckets.clear();
             self.forget_quads();
@@ -551,6 +557,23 @@ mod tests {
         assert_eq!(p.0, 100.0);
         assert_eq!(p.1, 80.0);
         assert_eq!(p.2, 240.0);
+        begin_frame();
+    }
+
+    #[test]
+    fn a_long_view_keeps_the_corners_of_its_first_faces() {
+        begin_frame();
+        begin_quad();
+        let p = |x: i16, y: i16| Projected { ix: x, iy: y, x: f64::from(x) + 0.25, y: f64::from(y), depth: 500.0 };
+        record_quad([p(10, 10), p(20, 10), p(10, 20), p(20, 20)]);
+        quad_packet(64);
+        for i in 0..200_000 {
+            record((i % 300) as i16, 100, f64::from(i % 300), 100.0, 900.0);
+        }
+        drawing(64);
+        let q = lookup_quad_unsealed([(10, 10), (20, 10), (10, 20), (20, 20)]).unwrap();
+        drawing(0);
+        assert_eq!(q[0].x, 10.25);
         begin_frame();
     }
 }
