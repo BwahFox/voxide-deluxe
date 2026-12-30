@@ -47,6 +47,15 @@ fn main() {
             "RAM_SIZE_OVERRIDE = {RAM_SIZE_OVERRIDE:#X};\nBOOT_STACK_OVERRIDE = {boot:#X};\nSTACK_RESERVE_OVERRIDE = {reserve:#X};\n__psx_splash_stack_bytes = 0;\n"
         );
     }
+    // The splitscreen program shows no boot splash, whose stack the default 32 KiB reserve is for.
+    // Its own goes 8 KiB down at the deepest (`rain_build` while a card loads; RAM dumped after
+    // walks, random play, loads and saves). Packing a demo take goes deeper, over 12 KiB, but
+    // splitscreen records none: give it back 32 KiB if that changes.
+    else if std::env::var_os("CARGO_FEATURE_DUO").is_some() {
+        overrides = format!(
+            "RAM_SIZE_OVERRIDE = {RAM_SIZE_OVERRIDE:#X};\nBOOT_STACK_OVERRIDE = 0x0;\nSTACK_RESERVE_OVERRIDE = 0x4000;\n__psx_splash_stack_bytes = 0;\n"
+        );
+    }
     std::fs::write(&ram_size, overrides).expect("write ram-size.ld");
     println!("cargo:rustc-link-arg=-T{}", ram_size.display());
     for name in ["sdk/psoxide-core.ld", "sdk/psoxide-boot.ld"] {

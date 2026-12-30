@@ -15,10 +15,9 @@ use psx_gpu::prim::QuadFlat;
 use psx_gte::math::Vec3I32;
 use psx_gte::{read_data, scene, write_data};
 
-/// Lever: VOXIDE_LOD=0 leaves the far view out. Splitscreen has none, and the
-/// PC draws real chunks as far as it likes.
+/// Lever: VOXIDE_LOD=0 leaves the far view out. The PC draws real chunks as far
+/// as it likes.
 pub const ON: bool = cfg!(target_arch = "mips")
-    && (!crate::duo::ON || option_env!("VOXIDE_LOD_DUO").is_some())
     && match option_env!("VOXIDE_LOD") {
         Some(v) => v.as_bytes()[0] != b'0',
         None => true,
@@ -37,14 +36,26 @@ const fn num(v: Option<&str>, or: usize) -> usize {
     }
 }
 /// Lever: VOXIDE_LOD_R, chunks the far view reaches each way from the player's.
-pub const R: i32 = num(option_env!("VOXIDE_LOD_R"), 10) as i32;
+pub const R: i32 = num(option_env!("VOXIDE_LOD_R"), if crate::duo::ON { 5 } else { 10 }) as i32;
 /// Lever: VOXIDE_LOD_WORDS, faces kept for the whole ring (4 bytes each).
-const WORDS: usize = num(option_env!("VOXIDE_LOD_WORDS"), 14000);
+const WORDS: usize = num(option_env!("VOXIDE_LOD_WORDS"), if crate::duo::ON { 9000 } else { 14000 });
 /// Lever: VOXIDE_LOD_AFTER, clock ticks (8 cycles) of a frame kept for what
 /// comes after the far view; it reaches less far while they are not left.
 pub const AFTER: u32 = num(option_env!("VOXIDE_LOD_AFTER"), 45_000) as u32;
 const SIDE: usize = if ON { 2 * R as usize + 1 } else { 1 };
 const SLOTS: usize = SIDE * SIDE;
+/// Splitscreen has a ring around each player.
+const RINGS: usize = if ON && crate::duo::ON { 2 } else { 1 };
+/// Vblanks a frame may last.
+const PERIOD: u32 = if crate::duo::ON { 3 } else { 2 };
+
+/// Exchange what is one player's with the other's.
+#[cfg(feature = "duo")]
+pub fn seat_statics() {
+    if ON {
+        crate::seat_swap!(SETTLED, AT, UNDER, ROOFED, WAITED, HUNGRY, LOOK, REACH, ROOMY, LATE, EASE, PAUSE);
+    }
+}
 
 /// Where the last far shape is solid haze, world units.
 pub const FAR: i32 = (R * CW - 4) * BLOCK;
@@ -93,8 +104,22 @@ struct Slot {
     /// Blocks from the floor to over its highest shape.
     top: u8,
 }
-static mut RING: [Slot; SLOTS] =
-    [Slot { cx: 0, cz: 0, start: 0, n: [0; KINDS], level: NONE, stale: false, top: 0 }; SLOTS];
+/// What is known of the faces. It lies right after them and goes with them, so
+/// while CAP is 0 there is none to ask.
+struct Store {
+    ring: [Slot; SLOTS * RINGS],
+    /// See `ORDERS`.
+    order: [u16; ORDERS],
+    /// Underground: which cells of each row are solid, and which are empty inside
+    /// the land. Most of it is rock through and through, with nothing to show.
+    rock: [[u32; 2]; CHU],
+    void: [[u32; 2]; CHU],
+}
+static mut STORE: *mut Store = core::ptr::null_mut();
+#[inline(always)]
+fn store() -> &'static mut Store {
+    unsafe { &mut *STORE }
+}
 /// The faces lie at the end of the card buffer (`save::idle`), which is only in
 /// use while something is saved, loaded or listed. Room for CAP of them; 0 when
 /// it was taken back, and then the ring is empty.
@@ -103,6 +128,8 @@ static mut CAP: usize = 0;
 static mut USED: usize = 0;
 /// Nothing to build until the player changes chunk or something goes stale.
 static mut SETTLED: bool = false;
+/// Something did, a bit a player.
+static mut STIRRED: u8 = 0;
 static mut AT: (i32, i32) = (i32::MIN, 0);
 
 /// Colours the far shapes have, and what the light makes of each on a top, an
@@ -160,13 +187,27 @@ pub fn covered(cave: u8) {
         let now = dimension() == DIM_OVERWORLD && if UNDER { cave >= 32 } else { cave >= crate::CAVE_SOLID };
         if now != UNDER {
             UNDER = now;
-            empty();
+            if RINGS == 1 {
+                empty();
+                return;
+            }
+            // The other player's stays.
+            if JOB.seat == crate::duo::seat() {
+                JOB.phase = IDLE;
+            }
+            let mut i = 0;
+            while CAP != 0 && i < SLOTS {
+                store().ring[crate::duo::seat() * SLOTS + i].level = NONE;
+                i += 1;
+            }
+            SETTLED = false;
         }
     }
 }
 
 /// The nearest colour there is, or a new one.
 #[inline(never)]
+#[optimize(size)]
 fn colour(c: [u8; 3]) -> u8 {
     unsafe {
         if ON && NCOL == 0 {
@@ -299,11 +340,13 @@ fn hold() -> bool {
     unsafe {
         if CAP == 0 {
             let (from, to) = crate::save::idle();
-            let n = (to.saturating_sub(from + 8) / 4).min(WORDS);
+            let n = (to.saturating_sub(from + 8 + core::mem::size_of::<Store>()) / 4).min(WORDS);
             if n >= 4 * MOST {
                 let end = (crate::save::buf_at() as usize + to) & !3;
-                FACES = (end - n * 4) as *mut u32;
+                STORE = (end - core::mem::size_of::<Store>()) as *mut Store;
+                FACES = (STORE as *mut u32).sub(n);
                 CAP = n;
+                empty();
             }
         }
         CAP != 0
@@ -343,12 +386,12 @@ fn empty() {
             JOB.phase = IDLE;
             ORDERED = 0;
             let mut i = 0;
-            while i < SLOTS {
-                RING[i].level = NONE;
+            while CAP != 0 && i < SLOTS * RINGS {
+                store().ring[i].level = NONE;
                 i += 1;
             }
             USED = 0;
-            SETTLED = false;
+            STIRRED = 3;
         }
     }
 }
@@ -358,11 +401,15 @@ fn empty() {
 pub fn touched(cx: i32, cz: i32) {
     if ON {
         unsafe {
-            let s = &mut RING[at(cx, cz)];
-            if s.cx as i32 == cx && s.cz as i32 == cz {
-                s.stale = true;
-                SETTLED = false;
-                TOUCHED = psx_rt::interrupts::vblank_count();
+            let mut ring = 0;
+            while CAP != 0 && ring < RINGS {
+                let s = &mut store().ring[at_in(ring, cx, cz)];
+                if s.cx as i32 == cx && s.cz as i32 == cz {
+                    s.stale = true;
+                    STIRRED = 3;
+                    TOUCHED = psx_rt::interrupts::vblank_count();
+                }
+                ring += 1;
             }
         }
     }
@@ -370,14 +417,21 @@ pub fn touched(cx: i32, cz: i32) {
 
 #[inline]
 fn at(cx: i32, cz: i32) -> usize {
+    at_in(if RINGS == 1 { 0 } else { crate::duo::seat() }, cx, cz)
+}
+#[inline]
+fn at_in(ring: usize, cx: i32, cz: i32) -> usize {
     let n = SIDE as i32;
-    (cz.rem_euclid(n) * n + cx.rem_euclid(n)) as usize
+    ring * SLOTS + (cz.rem_euclid(n) * n + cx.rem_euclid(n)) as usize
 }
 
 /// log2 of the cell width for a chunk `d` chunks away.
 #[inline]
 fn level_for(d: i32) -> u8 {
-    if d <= 2 || under() {
+    if crate::duo::ON {
+        // Half a screen shows less, and has half the time.
+        if d <= 3 || under() { 2 } else { 3 }
+    } else if d <= 2 || under() {
         1
     } else if d <= 5 {
         2
@@ -411,6 +465,7 @@ pub fn prefill() {
                     return;
                 }
                 (j.at, j.level, j.phase) = ((cx, cz), level, START);
+                j.seat = crate::duo::seat();
             }
             if !step(j) {
                 return;
@@ -428,11 +483,17 @@ pub fn build_until(end: u32, hard: u32) {
     }
     unsafe {
         let (px, pz) = (PLAYER_CX, PLAYER_CZ);
-        if AT != (px, pz) {
+        let me = 1u8 << crate::duo::seat();
+        if AT != (px, pz) || STIRRED & me != 0 {
             AT = (px, pz);
+            STIRRED &= !me;
             SETTLED = false;
         }
         let (end, hard) = (end - EASE, hard - EASE);
+        // The other player's chunk is built in the other's pass.
+        if RINGS > 1 && JOB.phase != IDLE && JOB.seat != crate::duo::seat() {
+            return;
+        }
         let mut stepped = false;
         loop {
             let t = crate::slack::busy();
@@ -448,6 +509,7 @@ pub fn build_until(end: u32, hard: u32) {
                 JOB.at = (cx, cz);
                 JOB.level = level;
                 JOB.phase = START;
+                JOB.seat = crate::duo::seat();
             }
             #[cfg(feature = "perf-bench")]
             let phase = JOB.phase as usize;
@@ -491,7 +553,7 @@ fn next(px: i32, pz: i32) -> Option<(i32, i32, u8)> {
             let mut i = -r;
             while i <= r {
                 let d = i.abs().max(j.abs());
-                let s = &RING[at(px + i, pz + j)];
+                let s = &store().ring[at(px + i, pz + j)];
                 let mine = s.level != NONE && s.cx as i32 == px + i && s.cz as i32 == pz + j;
                 let l = level_for(d);
                 // The nearest first. A finer one than needed can stay, and one too
@@ -566,6 +628,8 @@ const ROOFS: u8 = 15;
 const PHASES: usize = 16;
 
 struct Job {
+    /// Whose ring it is for.
+    seat: usize,
     phase: u8,
     level: u8,
     /// Where the phase has got to.
@@ -581,6 +645,7 @@ struct Job {
     kept: usize,
 }
 static mut JOB: Job = Job {
+    seat: 0,
     phase: IDLE,
     level: 1,
     row: 0,
@@ -637,9 +702,8 @@ impl Out {
 
 /// The slots in the order their faces lie in `FACES`, each at most once; `GONE`
 /// is where one was that has been built again since.
-const ORDERS: usize = SLOTS + 64;
+const ORDERS: usize = SLOTS * RINGS + 64;
 const GONE: u16 = 0xFFFF;
-static mut ORDER: [u16; ORDERS] = [0; ORDERS];
 static mut ORDERED: usize = 0;
 
 /// Close the gaps chunks that went away left.
@@ -649,15 +713,15 @@ fn compact() {
     unsafe {
         let (mut to, mut kept, mut i) = (0usize, 0, 0);
         while i < ORDERED {
-            let s = ORDER[i];
+            let s = store().order[i];
             i += 1;
-            if s == GONE || RING[s as usize].level == NONE {
+            if s == GONE || store().ring[s as usize].level == NONE {
                 continue;
             }
-            let r = &mut RING[s as usize];
+            let r = &mut store().ring[s as usize];
             let (from, n) = (r.start as usize, count(r));
             r.start = to as u16;
-            ORDER[kept] = s;
+            store().order[kept] = s;
             kept += 1;
             if from != to {
                 let mut k = 0;
@@ -709,16 +773,16 @@ fn finish(j: &mut Job) {
     unsafe {
         let (cx, cz) = j.at;
         let s = at(cx, cz);
-        RING[s] = Slot { cx: cx as i16, cz: cz as i16, start: USED as u16, n: j.n, level: j.level, stale: false, top: 0 };
-        RING[s].top = highest(&RING[s]);
+        store().ring[s] = Slot { cx: cx as i16, cz: cz as i16, start: USED as u16, n: j.n, level: j.level, stale: false, top: 0 };
+        store().ring[s].top = highest(&store().ring[s]);
         let mut i = 0;
         while i < ORDERED {
-            if ORDER[i] == s as u16 {
-                ORDER[i] = GONE;
+            if store().order[i] == s as u16 {
+                store().order[i] = GONE;
             }
             i += 1;
         }
-        ORDER[ORDERED] = s as u16;
+        store().order[ORDERED] = s as u16;
         ORDERED += 1;
         USED = j.out.at;
         j.phase = IDLE;
@@ -744,7 +808,7 @@ fn step(j: &mut Job) -> bool {
                 }
             }
             START => {
-                RING[at(cx, cz)].level = NONE;
+                store().ring[at(cx, cz)].level = NONE;
                 if USED + MOST > CAP || ORDERED == ORDERS {
                     compact();
                 }
@@ -894,7 +958,7 @@ fn step(j: &mut Job) -> bool {
             CELL_TOPS => {
                 let to = (j.row + 4).min(j.hi - 1);
                 while j.row < to {
-                    if !UNDER || meet(&ROCK[j.row], &VOID[j.row + 1]) {
+                    if !UNDER || meet(&store().rock[j.row], &store().void[j.row + 1]) {
                         tops(&mut j.out, level, j.row, false);
                     }
                     j.row += 1;
@@ -908,7 +972,7 @@ fn step(j: &mut Job) -> bool {
             ROOFS => {
                 let to = (j.row + 4).min(j.hi - 1);
                 while j.row < to {
-                    if !UNDER || meet(&ROCK[j.row + 1], &VOID[j.row]) {
+                    if !UNDER || meet(&store().rock[j.row + 1], &store().void[j.row]) {
                         tops(&mut j.out, level, j.row, true);
                     }
                     j.row += 1;
@@ -1237,11 +1301,6 @@ fn highs(lo: usize, hi: usize) {
 /// One past the highest filled cell of each column.
 static mut HIGH: [u8; 64] = [0; 64];
 
-/// Underground: which cells of each row are solid, and which are empty inside
-/// the land. Most of it is rock through and through, with nothing to show.
-static mut ROCK: [[u32; 2]; if ON { CHU } else { 1 }] = [[0; 2]; if ON { CHU } else { 1 }];
-static mut VOID: [[u32; 2]; if ON { CHU } else { 1 }] = [[0; 2]; if ON { CHU } else { 1 }];
-
 /// Has the first of the two rows a cell where the second has one?
 #[inline]
 fn meet(a: &[u32; 2], b: &[u32; 2]) -> bool {
@@ -1263,8 +1322,8 @@ fn sift(y: usize) {
             }
             k += 1;
         }
-        ROCK[y] = rock;
-        VOID[y] = void;
+        store().rock[y] = rock;
+        store().void[y] = void;
     }
 }
 
@@ -1272,11 +1331,11 @@ fn sift(y: usize) {
 #[inline]
 fn bare(y: usize, dir: usize, p: usize) -> u32 {
     unsafe {
-        let v = &VOID[y];
+        let v = &store().void[y];
         if v[0] | v[1] == 0 {
             return 0;
         }
-        let r = &ROCK[y];
+        let r = &store().rock[y];
         if dir < 2 {
             let q = if dir == 0 { p + 1 } else { p.wrapping_sub(1) };
             if q > 7 {
@@ -1854,6 +1913,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
         };
         let (px, pz) = (floor_div(floor_div(cam.x, BLOCK), CW), floor_div(floor_div(cam.z, BLOCK), CW));
         let n = SIDE as i32;
+        let base = if RINGS == 1 { 0 } else { crate::duo::seat() * SLOTS };
         // The middle of the eye's own chunk, in view space, and a chunk's step.
         let (mx, mz) = ((px * CW + CW / 2) * BLOCK - cam.x, (pz * CW + CW / 2) * BLOCK - cam.z);
         let (z0, x0) = ((mx * cam.sy + mz * cam.cy) >> 12, (mx * cam.cy - mz * cam.sy) >> 12);
@@ -1869,7 +1929,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
         // one's picture before it draws, so a busy GPU takes from it too. So a
         // late frame, whatever made it so, takes time from the building, and
         // several of them when that does not help, from the distance.
-        if crate::slack::period() > 2 {
+        if crate::slack::period() > PERIOD {
             EASE = (EASE + EASE_STEP).min(EASE_MOST);
             if EASE > EASE_MOST / 2 {
                 LATE += 24;
@@ -1895,7 +1955,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
         }
         let mut at = 0;
         let mut d = 0;
-        while at < SLOTS {
+        while CAP != 0 && at < SLOTS {
             let (i, j) = *(&raw const NEAREST as *const (i8, i8)).add(at);
             at += 1;
             let (i, j) = (i as i32, j as i32);
@@ -1916,7 +1976,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             let zc = z0 + i * sy + j * cy;
             let xc = x0 + i * cy - j * sy;
             // Level, most of what is behind or aside goes without a look at it.
-            if cam.sp.abs() < 256 && (zc + HALF < 0 || xc.abs() - 2 * HALF > zc + 2 * HALF) {
+            if cam.sp.abs() < 256 && (zc + HALF < 0 || xc.abs() - 2 * HALF > wide(zc) + 2 * HALF) {
                 continue;
             }
             let (mut x, mut z) = (px_n + i, pz_n + j);
@@ -1930,7 +1990,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             } else if z >= n {
                 z -= n;
             }
-            let s = &*(&raw const RING as *const Slot).add((z * n + x) as usize);
+            let s = &*(&raw const (*STORE).ring as *const Slot).add(base + (z * n + x) as usize);
             if s.level == NONE || s.cx as i32 != px + i || s.cz as i32 != pz + j {
                 continue;
             }
@@ -1940,7 +2000,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             let far = (zc + HALF) * cam.cp + foot.max(head) >> 12;
             let near = (zc - HALF) * cam.cp + foot.min(head) >> 12;
             // Off to a side: a little wider than the view (PROJ_H to 160).
-            if far < SKIP || xc.abs() - HALF > far + HALF || !chunk_seen(cam, zc, xc) {
+            if far < SKIP || xc.abs() - HALF > wide(far) + HALF || !chunk_seen(cam, zc, xc) {
                 continue;
             }
             chunk(cam, rows, s, near < CLOSE, &mut pen);
@@ -1958,6 +2018,12 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
         tell(d, since);
         scene::load_translation(Vec3I32::new(0, 0, 0));
     }
+}
+
+/// Half the view's width so far ahead, or more: PROJ_H to 160.
+#[inline(always)]
+fn wide(z: i32) -> i32 {
+    if crate::duo::ON { z + (z >> 2) } else { z }
 }
 
 /// Every hundredth frame: the most faces a frame drew and the arena held, the
@@ -2014,7 +2080,7 @@ pub fn link(arena: usize, world: *const u32) -> *const u32 {
 /// Chunks drawn each way: fewer than `R` while the frames are full.
 static mut REACH: i32 = R;
 const REACH_MIN: i32 = if R < MIN { R } else { MIN };
-const MIN: i32 = num(option_env!("VOXIDE_LOD_MIN"), 2) as i32;
+const MIN: i32 = num(option_env!("VOXIDE_LOD_MIN"), if crate::duo::ON { 0 } else { 2 }) as i32;
 static mut ROOMY: u8 = 0;
 static mut LATE: u8 = 0;
 /// Clock ticks of a frame the building gives up after late frames.

@@ -1180,6 +1180,20 @@ fn abort_stream_mesh() {
     }
 }
 
+/// The mesh scratch for a moment's use by somebody else. What was being meshed
+/// begins again.
+#[inline(never)]
+#[optimize(size)]
+pub(crate) fn lend_mesh_scratch() -> &'static mut [u8] {
+    abort_stream_mesh();
+    unsafe {
+        MESH_SCRATCH_OWNER = usize::MAX;
+        EDIT_MESH_PHASE = 0;
+        EDIT_MESH_DECODE = 0;
+        &mut *core::ptr::addr_of_mut!(MESH_SCRATCH)
+    }
+}
+
 // A player edit is rebuilt atomically into the same mesh scratch, but one
 // direction per rendered frame. The committed pool remains visible until the
 // replacement is complete, avoiding a CPU hitch without exposing half a mesh.

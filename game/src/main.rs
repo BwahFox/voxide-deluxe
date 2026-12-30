@@ -2660,6 +2660,7 @@ fn seat_statics(cloning: bool) {
     bow::seat_statics();
     vehicle::seat_statics();
     sleep::seat_statics();
+    world::lod::seat_statics();
 }
 
 /// Levels spent per enchantment at the table.
@@ -5650,7 +5651,7 @@ pub fn main() {
                 advance_streaming(LIVE_STREAM || !demo_run::input_semantic());
             }
             if world::lod::ON {
-                world::lod::build_until(STREAM_END, FRAME_TICKS - STREAM_TAIL);
+                world::lod::build_until(far_share(FRAME_TICKS - STREAM_END, 15_000), far_share(STREAM_TAIL, 10_000));
             }
             telemetry::stage_end(ST_MESH);
             telemetry::stage_end(ST_RENDER);
@@ -16906,6 +16907,13 @@ fn ui_alloc(words: usize) -> *mut u32 {
     }
 }
 
+/// Clock ticks of the frame the far view may go on for, which leaves `after` of
+/// it; in splitscreen the first of the two halves leaves `half` of its own.
+fn far_share(after: u32, half: u32) -> u32 {
+    const FRAME: u32 = if duo::ON { FRAME_TICKS * 3 / 2 } else { FRAME_TICKS };
+    if duo::last_pass() { FRAME - after } else { FRAME / 2 - half }
+}
+
 /// The far view is part of the frame being built (`ui_finish_sky`).
 static mut FAR_UP: bool = false;
 
@@ -16925,7 +16933,7 @@ fn far_view(cam: &Camera, quads: usize) {
         room[1] = far_spare(PLANT_QUADS[arena].as_mut_ptr() as usize, PLANT_N * 44, MAX_PLANT_QUADS * 44);
         room[2] = far_spare(NEAR_TRIS[arena].as_mut_ptr() as usize, NEAR_TRI_N * 44, MAX_NEAR_TRIS * 44);
         room[3] = far_spare(AO_QUADS[arena].as_mut_ptr() as usize, AO_N * 56, MAX_AO_QUADS * 56);
-        world::lod::draw(cam, &CAM_ROWS, arena, haze, FRAME_TICKS - world::lod::AFTER, room);
+        world::lod::draw(cam, &CAM_ROWS, arena, haze, far_share(world::lod::AFTER, 30_000), room);
     }
 }
 static mut FAR_ROOM: [world::lod::Spare; 4] =

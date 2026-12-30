@@ -1411,19 +1411,19 @@ pub(crate) fn buf_at() -> *mut u8 {
 // spun) between them. The memory-card saving screen (the loading cube and
 // warning box) draws and animates its progress bar throughout.
 
-/// The v2 encoder's hash-chain tables, shared by the two things that pack: a
-/// world save and a demo take. They are never packed at the same time, and
-/// every packing call starts by resetting the tables (each chain is a leftover
-/// from the previous payload), so one 16 KiB set serves both instead of each
-/// path carrying a copy.
-static mut PACK_TABLES: crate::fastlz::Tables = crate::fastlz::Tables::new();
-
-/// The shared match-finder tables (see [`PACK_TABLES`]); the demo encoder takes
-/// them from here too.
-#[inline]
+/// The v2 encoder's hash-chain tables, for packing a demo take. They are wanted
+/// for one call, which starts by resetting them, so the mesher lends its scratch
+/// for it and nobody keeps 16 KB for them.
+#[inline(never)]
+#[optimize(size)]
 pub(crate) fn pack_tables() -> &'static mut crate::fastlz::Tables {
-    // SAFETY: the guest is single-threaded, and nothing packs while a pack runs.
-    unsafe { &mut *core::ptr::addr_of_mut!(PACK_TABLES) }
+    type Tables = crate::fastlz::Tables;
+    let room = crate::world::lend_mesh_scratch();
+    let skip = room.as_ptr().align_offset(core::mem::align_of::<Tables>());
+    assert!(room.len() >= skip + core::mem::size_of::<Tables>());
+    // SAFETY: big enough, aligned, any bytes are a table, and nothing meshes
+    // while a take is packed.
+    unsafe { &mut *(room.as_mut_ptr().add(skip) as *mut Tables) }
 }
 
 /// A format leaves no old entries to delete. On an already formatted
