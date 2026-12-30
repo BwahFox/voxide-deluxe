@@ -62,6 +62,8 @@ psx-vram = { package = "psx-vram-mini", path = "crates/psx-vram-mini" }
 [features]
 # The splitscreen program: `make pc` builds it as voxide-pc-split.
 split = ["voxide-native/duo"]
+# Print fingerprints of the game being played (tools/pc-net-audit.sh).
+net-audit = ["voxide-native/net-audit"]
 
 [profile.release]
 opt-level = 3

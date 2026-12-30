@@ -41,6 +41,8 @@ duo = []
 emulator-telemetry = []
 # Replay the demos and print the PS1 demo audit's fingerprints (demo_audit.rs).
 demo-audit = []
+# The same fingerprints of a live game, for docs/PC-ONLINE.md.
+net-audit = ["demo-audit"]
 lockstep = []
 ui-fixture = []
 block-lab = []

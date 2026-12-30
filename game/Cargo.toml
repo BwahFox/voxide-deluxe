@@ -114,6 +114,9 @@ music-lab = []
 # so tools/voxide-tools can diff a take against the tape it was blessed with.
 # Never ship (implies the emulator-only telemetry port; packed with --diag).
 demo-audit = ["emulator-telemetry"]
+# The fingerprints of a game two people play, one line a second for each of them,
+# instead of the demos (PC port, docs/PC-ONLINE.md). Never ship.
+net-audit = ["demo-audit"]
 # demo-audit that renders every recorded frame, however late it is: the same
 # frames of the same play on every build, for per-frame cycle counts
 # (tools/bench.sh). Never ship.

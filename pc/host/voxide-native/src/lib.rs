@@ -312,6 +312,7 @@ pub fn run_cli(args: &[String], prog: &str) {
                 }
             }
             "--from-title" => cfg.from_title = true,
+            "--fixed-ticks" => cfg.fixed_ticks = true,
             "--agent-listen" => {
                 i += 1;
                 if i < args.len() {

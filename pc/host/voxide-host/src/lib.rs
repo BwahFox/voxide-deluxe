@@ -164,6 +164,9 @@ pub struct Config {
     pub players: u8,
     /// Started by the other program.
     pub from_title: bool,
+    /// The clock counts frames instead of time: one tick a frame, however long
+    /// it took. Scripts go by it too, so a run is the same every time.
+    pub fixed_ticks: bool,
     /// Host startup shortcut: start a new world immediately
     /// (seed, flat, sky, V2 generator).
     pub new_world: Option<(i32, bool, bool, bool)>,
@@ -202,6 +205,7 @@ impl Default for Config {
             input_script2: None,
             players: 1,
             from_title: false,
+            fixed_ticks: false,
             new_world: None,
             load_slot: None,
             demo_cd: None,
@@ -1178,8 +1182,16 @@ fn host_clock_rate(h: &Host) -> f64 {
     60.0 * h.cfg.speed.max(0.01)
 }
 
+/// The frame a script is at.
+fn script_frame(h: &Host) -> u32 {
+    if h.cfg.fixed_ticks {
+        return h.agent_clock;
+    }
+    (h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed) as u32
+}
+
 fn vblank_count_host(h: &Host) -> u32 {
-    if h.agent.is_some() {
+    if h.agent.is_some() || h.cfg.fixed_ticks {
         return h.agent_clock;
     }
     let elapsed = h.start.elapsed().saturating_sub(h.pause_offset);
@@ -1215,15 +1227,15 @@ pub fn set_render_pacing(on: bool) {
     }
 }
 
-/// True when the clock moves only as an agent steps it.
+/// True when the clock moves a tick a frame.
 pub fn agent_stepped() -> bool {
-    host().agent.is_some()
+    host().agent.is_some() || host().cfg.fixed_ticks
 }
 
 /// True when the world loop may render frames between simulation ticks.
 pub fn frame_rate_unlocked() -> bool {
     let h = host();
-    h.render_pacing && (h.cfg.fps_limit == 0 || h.cfg.fps_limit > 60)
+    h.render_pacing && !h.cfg.fixed_ticks && (h.cfg.fps_limit == 0 || h.cfg.fps_limit > 60)
 }
 
 /// Q8 fraction (0..255) of the current 60 Hz simulation tick interval.
@@ -1238,6 +1250,13 @@ pub fn frame_alpha() -> i32 {
 pub fn wait_next_vblank() {
     if host().agent.is_some() {
         wait_next_vblank_agent();
+        return;
+    }
+    if host().cfg.fixed_ticks {
+        let h = host();
+        h.agent_clock = h.agent_clock.wrapping_add(1);
+        pump_events();
+        build_pad();
         return;
     }
     if host().pc_menu.open {
@@ -2026,8 +2045,7 @@ pub fn ui_poll(active: bool) -> (Option<(i16, i16)>, bool, bool, bool, i32) {
     }
     // Headless/scripted virtual cursor: replay `mouse`/`wheel` directives.
     if h.sdl.is_none() && !h.mouse_tape.is_empty() {
-        let secs = h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed;
-        let frame = secs.max(0.0) as u32;
+        let frame = script_frame(h);
         let mut cur_pos = None;
         let mut cur_buttons = 0u8;
         let mut wheel = 0i32;
@@ -2323,8 +2341,7 @@ fn build_pad() {
     };
     let mut pad2 = gamepad_input(&second).map_or(PadInput::default(), |(p, _)| p);
     // Scripted tapes override the devices for deterministic replay experiments.
-    let secs = h.start.elapsed().as_secs_f64() * 60.0 * h.cfg.speed;
-    let frame = secs.max(0.0) as u32;
+    let frame = script_frame(h);
     for (tape, pad) in [(&h.tape, &mut pad), (&h.tape2, &mut pad2)] {
         if let Some(p) = tape.iter().take_while(|p| p.frame <= frame).last() {
             let [lx, ly, rx, ry] = p.sticks.unwrap_or([128; 4]);

@@ -3403,7 +3403,7 @@ pub fn main() {
     // CD demos in slot order, print a per-second state fingerprint for each, and
     // stop after the last. tools/voxide-tools' demo-audit diffs the log against
     // the blessed tape.
-    #[cfg(feature = "demo-audit")]
+    #[cfg(all(feature = "demo-audit", not(feature = "net-audit")))]
     {
         skip_title = demo_audit::start();
     }
@@ -4609,6 +4609,8 @@ pub fn main() {
                     }
                 }
             }
+            #[cfg(feature = "net-audit")]
+            demo_audit::seat_line(&player, day, portal_dwell);
             #[cfg(feature = "demo-audit")]
             if demo_run::playing() {
                 // End of the frame's last simulation step: the point the whole

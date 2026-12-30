@@ -534,6 +534,26 @@ fn record_line(player: &Player, day: u32, dwell: u16, tick: u32) {
     emit(&buf, at);
 }
 
+/// One line a second for the seat whose pass ends here (`net-audit`).
+#[cfg(feature = "net-audit")]
+pub(crate) fn seat_line(player: &Player, day: u32, dwell: u16) {
+    let tick = unsafe { SIM_TICK };
+    if tick % STEP != 0 {
+        return;
+    }
+    let mut buf = [0u8; LINE];
+    let mut at = 0;
+    put_bytes(&mut buf, &mut at, b"NET ");
+    put_dec(&mut buf, &mut at, duo::seat() as u32);
+    put_bytes(&mut buf, &mut at, b" ");
+    put_dec(&mut buf, &mut at, tick);
+    for v in [player_hash(player), world_hash(player, day, dwell), entity_hash()] {
+        put_bytes(&mut buf, &mut at, b" ");
+        put_hex(&mut buf, &mut at, v);
+    }
+    emit(&buf, at);
+}
+
 /// VOXIDE_AUDIT_BLOCKS=1 adds three columns that no change of the edit store's
 /// layout can move: the blocks standing in the 3x3 chunks around the player,
 /// the edited cells there in any order, and how many of those there are. For

@@ -1,4 +1,4 @@
-# Online play for the PC port (plan, nothing built)
+# Online play for the PC port (plan; step 1 is built)
 
 Wanted: servers that anyone can host, as in Minecraft, beside splitscreen. PC only.
 
@@ -34,8 +34,12 @@ does not simulate, which this code has no part of yet.
 
 ## Steps
 
-1. **Fixed ticks for two players.** Splitscreen takes its step from the frame rate. Give it a demo's
-   clock, record a two-player take and replay it to the same fingerprints. Nothing else works without this.
+1. **Fixed ticks for two players: done** (2026-12-29). `--fixed-ticks` advances the game one tick a frame.
+   `make pc-net-audit` plays random input for both players in copies with another window shape and another
+   renderer, and compares a fingerprint of each player, the world and the creatures every second: all the
+   same. It runs the copies on one computer with one program; two different computers are not tested. A
+   frame has to be one tick on every copy: one that is behind runs more frames without drawing them, not
+   longer ones (longer ones are not tested).
 2. **More than two seats** (PC build only): `duo.rs`, `guests.rs`, `avatar.rs` and `profiles.rs` hold arrays
    of two and use `seat ^ 1`; the loaded chunks have to follow every player.
 3. **`voxide-server`**: the game without a window, a world file, a port, a password, a list of names,
