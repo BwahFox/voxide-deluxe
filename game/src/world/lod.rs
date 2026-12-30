@@ -166,7 +166,7 @@ pub fn covered(cave: u8) {
 #[inline(never)]
 fn colour(c: [u8; 3]) -> u8 {
     unsafe {
-        if NCOL == 0 {
+        if ON && NCOL == 0 {
             BASE[0] = tile_rgb(crate::face_material(crate::LUMISTONE, 2));
             BASE[1] = tile_rgb(crate::face_material(LAVA, 2));
             NCOL = GLOWS;
