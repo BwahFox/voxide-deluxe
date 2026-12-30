@@ -6769,16 +6769,66 @@ fn arena_alloc_inner(p: usize, n: usize) -> usize {
     }
 }
 
-/// Chunks whose mesh the arena had no room for all of. They are meshed again when
-/// a player gets somewhere else, which frees some.
-static mut MESH_CUT: [bool; NCHUNKS] = [false; NCHUNKS];
+/// Faces the arena had no room for, by chunk. Such a chunk is meshed again when
+/// a player gets somewhere else, which frees some, or once there is room
+/// (`cut_tick`).
+static mut MESH_CUT: [u16; NCHUNKS] = [0; NCHUNKS];
+/// Frames until `cut_tick` looks again.
+static mut CUT_WAIT: u8 = 0;
+
+/// Faces the arena could still take after compacting.
+fn arena_spare() -> usize {
+    unsafe {
+        let mut used = 0;
+        let mut q = 0;
+        while q < POOL {
+            let o = POOL_OWNER[q];
+            if o != usize::MAX {
+                // As compacting counts: a mesh on show keeps what it uses.
+                let cap = POOL_CAP[q] as usize;
+                used += if CHUNKS[o].face_slot as usize == q { cap.min((POOL_NFACE[q] as usize + 32) & !15) } else { cap };
+            }
+            q += 1;
+        }
+        ARENA_FACES.saturating_sub(used)
+    }
+}
+
+/// Make good what was left out for want of room while the players stand still, too:
+/// nothing else would do so before one of them walks off.
+#[inline(never)]
+#[optimize(size)]
+fn cut_tick() {
+    unsafe {
+        CUT_WAIT = CUT_WAIT.wrapping_add(1);
+        if CUT_WAIT % 64 != 0 || MESH_S != usize::MAX {
+            return;
+        }
+        let spare = arena_spare();
+        let mut s = 0;
+        while s < NCHUNKS {
+            if MESH_CUT[s] != 0 && spare >= MESH_CUT[s] as usize + 32 {
+                MESH_CUT[s] = 0;
+                if CHUNKS[s].loaded {
+                    CHUNKS[s].dirty = true;
+                    return;
+                }
+            }
+            s += 1;
+        }
+        // Splitscreen's extra chunks, one at a time and seldom.
+        if crate::duo::ON && CUT_WAIT == 0 && WANT_MAX < NCHUNKS && spare >= 1500 && rle::spare() >= 2 * rle::BLK_BUDGET {
+            WANT_MAX += 1;
+        }
+    }
+}
 
 fn mesh_cut_again() {
     unsafe {
         let mut s = 0;
         while s < NCHUNKS {
-            if MESH_CUT[s] {
-                MESH_CUT[s] = false;
+            if MESH_CUT[s] != 0 {
+                MESH_CUT[s] = 0;
                 CHUNKS[s].dirty |= CHUNKS[s].loaded;
             }
             s += 1;
@@ -6953,7 +7003,7 @@ fn commit_mesh_inner(s: usize, n: usize, scan_plants: bool) {
         }
         let p = slot as usize;
         let got = arena_alloc(p, n);
-        MESH_CUT[s] = got < n;
+        MESH_CUT[s] = (n - got) as u16;
         if got < n {
             clamp_plane_starts(got);
         }
@@ -7042,8 +7092,21 @@ fn begin_stream_commit(s: usize) -> bool {
         return false;
     }
     unsafe {
-        let got = arena_alloc(slot as usize, MESH_N);
-        MESH_CUT[s] = got < MESH_N;
+        // The old mesh is shown while the new one is copied in beside it. Without
+        // room for both the new one takes the old one's place, all in this frame:
+        // cut short, the chunk had holes for as long as nobody walked off.
+        let (p, old) = (slot as usize, CHUNKS[s].face_slot);
+        let mut swap = false;
+        if old != NO_SLOT && (POOL_CAP[p] as usize) < MESH_N {
+            POOL_CAP[p] = 0;
+            if arena_spare() < (MESH_N + 32) & !15 {
+                CHUNKS[s].face_slot = NO_SLOT;
+                POOL_OWNER[old as usize] = usize::MAX;
+                swap = true;
+            }
+        }
+        let got = arena_alloc(p, MESH_N);
+        MESH_CUT[s] = (MESH_N - got) as u16;
         if got < MESH_N {
             clamp_plane_starts(got);
             MESH_N = got;
@@ -7051,6 +7114,9 @@ fn begin_stream_commit(s: usize) -> bool {
         MESH_COMMIT_SLOT = slot;
         MESH_COMMIT_I = 0;
         MESH_PREP = 3;
+        while swap && MESH_COMMIT_SLOT != NO_SLOT {
+            stream_commit_tick(s, MESH_N);
+        }
     }
     true
 }
@@ -7655,6 +7721,9 @@ pub fn gen_tick() {
 pub fn stream_tick_claim(allow_claim: bool) {
     unsafe {
         ALLOW_CLAIM = allow_claim;
+        if allow_claim {
+            cut_tick();
+        }
         StreamStack::run(stream_tick);
     }
 }

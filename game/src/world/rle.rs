@@ -244,6 +244,17 @@ fn blk_room(s: usize, n: usize, keep: bool) -> bool {
     ok
 }
 
+/// Bytes no chunk holds.
+pub(super) fn spare() -> usize {
+    let mut used = 0;
+    let mut s = 0;
+    while s < NCHUNKS {
+        used += unsafe { RCAP[s] } as usize;
+        s += 1;
+    }
+    BLK_BYTES - used
+}
+
 /// Slot `s` holds no chunk any more.
 pub(super) fn free(s: usize) {
     unsafe { RCAP[s] = 0 };
