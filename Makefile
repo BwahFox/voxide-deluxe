@@ -291,9 +291,11 @@ gate-labs:
 # The splitscreen program for the disc. It has no function order of its own (the
 # layout is the one-player game's). Both builds share game/target, so it is
 # copied out, and `disc` builds the one-player game after it.
+# A fifth of the profile is the far view's, which this program does not have; that
+# the rest of it is current is checked by the one-player build.
 DUO_EXE ?= $(DIST)/voxide-duo.exe
 duo-exe:
-	@$(MAKE) --no-print-directory compile FEATURES=duo PGO_VARIANT=hot=500
+	@PSOXIDE_PGO_ALLOW_UNBOUND=1 PSOXIDE_PGO_ALLOW_STALE=1 $(MAKE) --no-print-directory compile FEATURES=duo PGO_VARIANT=hot=500
 	@mkdir -p "$(dir $(DUO_EXE))"
 	@cp "$(EXE)" "$(DUO_EXE)"
 

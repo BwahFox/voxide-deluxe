@@ -534,7 +534,7 @@ pub fn worlds() -> Worlds {
         used += list[i].blocks as usize;
         if let Some(slot) = world_slot_of(list[i].name()) {
             if out.count < WORLD_CAP {
-                let buf = unsafe { &mut BUF[..] };
+                let buf = &mut card_buf()[..];
                 let len = c.read(list[i].name(), buf).unwrap_or(0);
                 out.entries[out.count] = describe(slot, list[i].blocks, len);
                 #[cfg(not(target_arch = "mips"))]
@@ -619,7 +619,7 @@ pub fn demos() -> Demos {
                 // loader's reader takes it again: both reach the same static,
                 // so the two borrows must not overlap.
                 let read = {
-                    let buf = unsafe { &mut BUF[..] };
+                    let buf = &mut card_buf()[..];
                     c.read(list[i].name(), buf).map(|n| n.min(buf.len()))
                 };
                 // Sharing the loader's reader means a compressed demo is
@@ -686,7 +686,7 @@ pub fn rename_demo(slot: u8, name: &[u8; crate::demo::NAME_BYTES]) -> bool {
         _ => return false,
     }
     let file = demo_name(slot);
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let len = match c.read(demo_name_str(&file), buf) {
         Ok(len) if len <= MAX_DEMO_LEN => len,
         _ => return false,
@@ -752,7 +752,7 @@ pub fn copy_world(slot: u8) -> Option<&'static str> {
     if crate::demo_run::playing() || busy() {
         return Some("COPY FAILED");
     }
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let len = match read_world(slot, buf) {
         Ok(len) if len <= MAX_PAYLOAD => len,
         Err(McError::NoCard) => return Some("NO MEMORY CARD IN SLOT 1"),
@@ -783,7 +783,7 @@ pub fn rename_world(e: &WorldEntry, name: &[u8; NAME_BYTES]) -> Option<&'static 
     if folder::card_slot(e.slot).is_some() {
         return Some("COPY IT FIRST");
     }
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let len = match read_world(e.slot, buf) {
         Ok(len) if len <= MAX_PAYLOAD => len,
         Err(McError::NoCard) => return Some("NO MEMORY CARD IN SLOT 1"),
@@ -1045,21 +1045,23 @@ const BUF_LEN: usize = if MAX_PAYLOAD + REGION_HDR > MAX_DEMO_LEN {
 const _: () = assert!(MAX_PAYLOAD <= MAX_DEMO_LEN, "a full world has to fit the card");
 static mut BUF: [u8; BUF_LEN] = [0; BUF_LEN];
 
-/// Use one card type for worlds and settings so the guest links one filesystem reader.
-pub(super) fn card() -> Card<HardwareCard> {
-    Card::new(HardwareCard::new(Slot::One))
+/// Use one card type for everything read, with or without a bar, so the guest
+/// links one filesystem reader (5.7 KB each).
+pub(super) fn card() -> Card<PacedCard<'static>> {
+    Card::new(PacedCard { dev: HardwareCard::new(Slot::One), frames: 0, total: 0, last_draw: 0, tick: None })
 }
 
 /// A card whose frame reads report progress, so the loading screen keeps
 /// turning while a big world comes back. `Card::read` spins the drive frame by
 /// frame with nothing drawn between them, and a still screen for a
 /// fourteen-block read reads as a crash.
-struct PacedCard<'a> {
+pub(super) struct PacedCard<'a> {
     dev: HardwareCard,
     frames: u32,
     total: u32,
     last_draw: u32,
-    tick: &'a mut dyn FnMut(usize, usize),
+    /// None: nothing is drawn.
+    tick: Option<&'a mut dyn FnMut(usize, usize)>,
 }
 
 impl<'a> PacedCard<'a> {
@@ -1069,7 +1071,7 @@ impl<'a> PacedCard<'a> {
             frames: 0,
             total: 0,
             last_draw: psx_rt::interrupts::vblank_count().wrapping_sub(PACE_DRAW_VBLANKS),
-            tick,
+            tick: Some(tick),
         }
     }
 
@@ -1083,6 +1085,7 @@ impl<'a> PacedCard<'a> {
     /// Report how far the read has got, at most every few vblanks: each report
     /// costs a whole frame flip, and the read itself is slower than that.
     fn note(&mut self) {
+        let Some(tick) = self.tick.as_mut() else { return };
         self.frames += 1;
         let now = psx_rt::interrupts::vblank_count();
         if now.wrapping_sub(self.last_draw) < PACE_DRAW_VBLANKS {
@@ -1090,7 +1093,7 @@ impl<'a> PacedCard<'a> {
         }
         self.last_draw = now;
         let done = (self.frames * FRAME_SIZE as u32).min(self.total);
-        (self.tick)(done as usize, self.total as usize);
+        tick(done as usize, self.total as usize);
     }
 }
 
@@ -1366,7 +1369,17 @@ fn serialize_into_with(
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn serialize(p: &Player, day: u32, tick: &mut dyn FnMut(usize)) -> usize {
-    let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+    // The far view keeps its shapes at the end of BUF. Most worlds end before
+    // them; for one that does not, it gives them up.
+    #[cfg(not(feature = "duo"))]
+    if let Some(end) = crate::world::lod::held_from() {
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+        let n = serialize_into_with(&mut buf[..end], p, day, tick);
+        if n != 0 {
+            return n;
+        }
+    }
+    let buf = card_buf();
     #[cfg(feature = "duo")]
     return crate::guests::as_owner(p, |p| serialize_into_with(buf, p, day, tick));
     #[cfg(not(feature = "duo"))]
@@ -1414,7 +1427,29 @@ pub(crate) fn reset_demo_scratch() {
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn card_buf() -> &'static mut [u8] {
+    crate::world::lod::evicted();
+    kept_buf()
+}
+
+/// `card_buf` for the demo under way, which stays within its own part of it:
+/// the rest is `idle`.
+#[inline]
+pub(crate) fn kept_buf() -> &'static mut [u8] {
     unsafe { &mut *core::ptr::addr_of_mut!(BUF) }
+}
+
+/// The bytes of BUF nothing needs from one frame to the next. Whoever wants
+/// them later takes them back with `card_buf`.
+#[optimize(size)]
+pub(crate) fn idle() -> (usize, usize) {
+    if busy() {
+        return (0, 0);
+    }
+    crate::demo_run::idle(BUF_LEN)
+}
+#[inline]
+pub(crate) fn buf_at() -> *mut u8 {
+    core::ptr::addr_of_mut!(BUF) as *mut u8
 }
 
 // ---- Saving without stopping the frame ------------------------------------
@@ -1429,19 +1464,19 @@ pub(crate) fn card_buf() -> &'static mut [u8] {
 // spun) between them. The memory-card saving screen (the loading cube and
 // warning box) draws and animates its progress bar throughout.
 
-/// The v2 encoder's hash-chain tables, shared by the two things that pack: a
-/// world save and a demo take. They are never packed at the same time, and
-/// every packing call starts by resetting the tables (each chain is a leftover
-/// from the previous payload), so one 16 KiB set serves both instead of each
-/// path carrying a copy.
-static mut PACK_TABLES: crate::fastlz::Tables = crate::fastlz::Tables::new();
-
-/// The shared match-finder tables (see [`PACK_TABLES`]); the demo encoder takes
-/// them from here too.
-#[inline]
+/// The v2 encoder's hash-chain tables, for packing a demo take. They are wanted
+/// for one call, which starts by resetting them, so the mesher lends its scratch
+/// for it and nobody keeps 16 KB for them.
+#[inline(never)]
+#[optimize(size)]
 pub(crate) fn pack_tables() -> &'static mut crate::fastlz::Tables {
-    // SAFETY: the guest is single-threaded, and nothing packs while a pack runs.
-    unsafe { &mut *core::ptr::addr_of_mut!(PACK_TABLES) }
+    type Tables = crate::fastlz::Tables;
+    let room = crate::world::lend_mesh_scratch();
+    let skip = room.as_ptr().align_offset(core::mem::align_of::<Tables>());
+    assert!(room.len() >= skip + core::mem::size_of::<Tables>());
+    // SAFETY: big enough, aligned, any bytes are a table, and nothing meshes
+    // while a take is packed.
+    unsafe { &mut *(room.as_mut_ptr().add(skip) as *mut Tables) }
 }
 
 /// A format leaves no old entries to delete. On an already formatted
@@ -1680,7 +1715,7 @@ fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, us
         REGION_LEN = 0;
         if REGIONS > 1 && with_region {
             let r = file_of(crate::world::dimension());
-            let buf = &mut BUF[PAYLOAD..];
+            let buf = &mut card_buf()[PAYLOAD..];
             buf[..4].copy_from_slice(&REGION_MAGIC);
             buf[4..8].copy_from_slice(&[r as u8, 0, 0, 0]);
             put_i32(buf, 8, crate::world::seed_extra());
@@ -1735,7 +1770,7 @@ pub fn load_edits(dim: u8, region: u8) -> bool {
         crate::torch_forget();
         return true;
     }
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let Ok(len) = card().read(REGION_NAMES[file][slot as usize - 1], buf) else {
         return false;
     };
@@ -2094,7 +2129,7 @@ fn plan_demo(card: &mut Card<Staged<'_, 'static, JOB_FRAMES>>) -> psx_mc::Result
     if len > MAX_DEMO_LEN || crate::demo::blocks_for_len(len) > psx_mc::DATA_BLOCKS - used {
         return Err(McError::NoSpace);
     }
-    let buf = unsafe { &mut BUF[..len] };
+    let buf = &mut card_buf()[..len];
     if !crate::demo::patch_slot(buf, slot) {
         return Err(McError::Protocol);
     }
@@ -2319,7 +2354,7 @@ pub fn load(
     let in_folder = false;
     let name_bytes = world_name(slot);
     let name = world_name_str(&name_bytes);
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let mut card = Card::new(PacedCard::new(tick));
     let len = if in_folder {
         failure.observe(read_world(slot, buf))?
@@ -2337,7 +2372,7 @@ pub fn load(
     let mut file = 0;
     let mut part = 0;
     {
-        let buf = unsafe { &mut BUF[..] };
+        let buf = &mut card_buf()[..];
         let split = len >= OFF_REGION + REGION_BYTES && buf[..4] == MAGIC && get_u16(buf, 4) >= 16;
         if split && buf[OFF_REGION] as usize <= REGIONS_MAX && buf[OFF_REGION] != 0 {
             regions = buf[OFF_REGION];
@@ -2369,7 +2404,7 @@ pub fn load(
             }
         }
     }
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let old_name = unsafe { CUR_NAME };
     unsafe { CUR_NAME = default_world_name(slot) };
     let out = load_payload(p, &buf[..len]);

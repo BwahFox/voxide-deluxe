@@ -134,7 +134,7 @@ pub unsafe fn start_unguarded(ch: Channel, transfer: Transfer) {
 }
 
 /// Where the program or library this code is part of was loaded. Everything DMA
-/// reads is a static of the game's, so it lies in the 16 MB from here, and an
+/// reads is a static of the game's, so it lies a little after this, and an
 /// address of which only the low bits were kept can be made whole.
 fn image() -> usize {
     #[cfg(target_os = "linux")]
@@ -166,9 +166,66 @@ fn whole(address: u32) -> *const u32 {
     (base + address.wrapping_sub(base as u32) as usize) as *const u32
 }
 
+/// Where the game's statics begin: the writable segment this code's own are in.
+/// They alone are 12 MB with the PC's long views, and with the program's code
+/// before them (a debug build has 6 MB) more than 24 bits reach.
+fn statics() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        #[repr(C)]
+        struct Segment {
+            kind: u32,
+            flags: u32,
+            offset: u64,
+            at: u64,
+            physical: u64,
+            in_file: u64,
+            len: u64,
+            align: u64,
+        }
+        /// The first fields of `dl_phdr_info`.
+        #[repr(C)]
+        struct Object {
+            base: usize,
+            name: *const c_char,
+            segments: *const Segment,
+            count: u16,
+        }
+        extern "C" {
+            fn dl_iterate_phdr(
+                f: unsafe extern "C" fn(*const Object, usize, *mut c_void) -> c_int,
+                data: *mut c_void,
+            ) -> c_int;
+        }
+        static BASE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        unsafe extern "C" fn look(object: *const Object, _: usize, found: *mut c_void) -> c_int {
+            const LOAD: u32 = 1;
+            let own = &raw const BASE as usize;
+            let object = &*object;
+            for i in 0..object.count as usize {
+                let s = &*object.segments.add(i);
+                let from = object.base + s.at as usize;
+                if s.kind == LOAD && (from..from + s.len as usize).contains(&own) {
+                    *(found as *mut usize) = from;
+                    return 1;
+                }
+            }
+            0
+        }
+        *BASE.get_or_init(|| {
+            let mut found = 0usize;
+            unsafe { dl_iterate_phdr(look, &raw mut found as *mut c_void) };
+            if found == 0 { image() } else { found }
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    0
+}
+
 /// The whole of an ordering table's 24-bit one.
 fn linked(low: u32) -> *const u32 {
-    let base = image();
+    let base = statics();
     (base + (low.wrapping_sub(base as u32) & linked_list::ADDRESS_MASK) as usize) as *const u32
 }
 

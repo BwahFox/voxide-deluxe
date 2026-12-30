@@ -95,6 +95,8 @@ static mut DEMO: bool = false;
 const DEMO_UNITS: u32 = 32;
 /// Counter ticks this frame has used since `frame_begin`, summed over `mark`s.
 static mut USED: u32 = 0;
+/// Idle ticks of this frame's finished halves (splitscreen).
+static mut WAITS: u32 = 0;
 static mut MARK_T: u16 = 0;
 
 /// Start root counter 2 free-running on the system clock over 8 (once; the
@@ -128,6 +130,9 @@ pub fn idle_mark() {
         let now = timers::counter(Timer::Timer2);
         IDLE_ACC += now.wrapping_sub(IDLE_T) as u32;
         IDLE_T = now;
+        if crate::duo::ON {
+            mark();
+        }
     }
 }
 
@@ -138,6 +143,12 @@ pub fn idle_end() {
         let d = IDLE_ACC + timers::counter(Timer::Timer2).wrapping_sub(IDLE_T) as u32;
         IDLE[1] = IDLE[0];
         IDLE[0] = d;
+        if crate::duo::ON {
+            // A frame waits twice in splitscreen, longer than a lap altogether.
+            mark();
+            WAITS += d;
+            IDLE_ACC = 0;
+        }
     }
 }
 
@@ -198,6 +209,7 @@ pub fn frame_begin() {
         LAST_T = timers::counter(Timer::Timer2);
         SPENT = 0;
         USED = 0;
+        WAITS = 0;
         MARK_T = LAST_T;
     }
 }
@@ -257,6 +269,17 @@ pub fn mark() {
 pub fn used() -> u32 {
     mark();
     unsafe { USED }
+}
+
+/// `used` without the wait for the GPU before this frame's drawing.
+pub fn busy() -> u32 {
+    used().saturating_sub(unsafe { IDLE_ACC + WAITS })
+}
+
+/// How long the last frame was on the screen, vblanks.
+#[inline(always)]
+pub fn period() -> u32 {
+    unsafe { PERIOD }
 }
 
 /// Counter ticks spent since `frame_begin`.

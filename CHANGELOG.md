@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0-pre2 (not published)
+
+- **See much farther.** Past the detailed blocks the land goes on, up to 160
+  blocks away, as plain shapes in the average colour of their blocks: hills,
+  trees, water and what you built. Caves and the insides of large buildings have
+  it too, and lumistone and lava shine at night. The distance shrinks where a
+  frame has no time for it. In splitscreen it reaches up to 80 blocks, and in a
+  dense new world often not past the detailed blocks.
+- About 40 KB of memory is free for what comes next, in splitscreen too, where
+  1.5.0-pre1 had 6 KB.
+
 ## 1.5.0-pre1 | 2026-12-30
 
 - **Splitscreen for two players** (experimental). SPLITSCREEN on the title starts
@@ -112,8 +123,6 @@ Before 1.5.0 is released:
 
 - [ ] Play it on a real console: Castle Town, a long save, renaming, swapping
       cards between saves. Optional: only speed and the card can differ there.
-- [ ] Push `main` and `pc-port`; GitHub's demo audit must pass with DEMO8's new
-      tape.
 - [ ] PC: play online between two computers, and once over the internet; play
       splitscreen in a real window with two gamepads.
 

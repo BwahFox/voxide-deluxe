@@ -1,0 +1,4 @@
+# The edit store's tests build whole stores on the stack, as in tools/host-tests:
+# the default 2 MiB of a test thread is not enough.
+[env]
+RUST_MIN_STACK = "33554432"

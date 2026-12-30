@@ -9,6 +9,10 @@ use crate::demo::{
 };
 use crate::*;
 
+/// Demos are one player's. No menu of splitscreen leads to one, and with this
+/// the program does not carry the 30 KB for them.
+pub(crate) const CAN: bool = !crate::duo::ON;
+
 const IDLE: u8 = 0;
 const RECORDING: u8 = 1;
 const PLAYING: u8 = 2;
@@ -50,11 +54,11 @@ static mut PLAY_CD: bool = false;
 static mut PLAY_MODAL: bool = false;
 static mut CHEAT_FLAGS: u16 = 0;
 pub(crate) fn recording() -> bool {
-    unsafe { STATE == RECORDING }
+    CAN && unsafe { STATE == RECORDING }
 }
 
 pub(crate) fn playing() -> bool {
-    unsafe { STATE == PLAYING }
+    CAN && unsafe { STATE == PLAYING }
 }
 
 /// True while a recording or demo playback drives semantic stick input.
@@ -386,13 +390,27 @@ pub(crate) fn begin_recording(
     true
 }
 
+/// The part of BUF (`len` bytes) that a demo under way leaves alone.
+#[optimize(size)]
+pub(crate) fn idle(len: usize) -> (usize, usize) {
+    unsafe {
+        if recording() {
+            (HEADER_LEN + INPUT_CAP + AUDIO_CAP, len - SNAPSHOT_LEN)
+        } else if playing() {
+            (PLAY_AUDIO_OFF + PLAY_AUDIO_LEN, len)
+        } else {
+            (0, len)
+        }
+    }
+}
+
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn record_frame(state: FrameState) -> bool {
     if !recording() || unsafe { FULL } {
         return false;
     }
-    let buf = save::card_buf();
+    let buf = save::kept_buf();
     let base = HEADER_LEN;
     let cap = unsafe { INPUT_CAP };
     let event_len = unsafe { ENC.len };
@@ -470,7 +488,7 @@ pub(crate) fn record_audio(frame: u32, cmd: u8, a: u8, b: u8) -> bool {
         return false;
     }
     let off = HEADER_LEN + unsafe { INPUT_CAP } + unsafe { AUDIO_LEN };
-    let buf = save::card_buf();
+    let buf = save::kept_buf();
     if off + AUDIO_REC > HEADER_LEN + unsafe { INPUT_CAP } + AUDIO_CAP
         || off + AUDIO_REC > buf.len()
     {
@@ -658,8 +676,7 @@ fn pack_demo_body(total: usize) -> Option<usize> {
     }
     let buf = save::card_buf();
     let cap = buf.len().checked_sub(total)?;
-    // The demo encoder shares the guest's one match-finder table set with the
-    // world save: a take and a save are never packed at the same time.
+    // The mesher's scratch, lent for this one call.
     let tables = save::pack_tables();
     let (src_part, dst_part) = buf.split_at_mut(total);
     let n = fastlz_v2::compress_v2_stream(
@@ -729,7 +746,7 @@ pub(crate) fn next_playback_frame() -> Option<FrameState> {
     if !playing() {
         return None;
     }
-    let buf = save::card_buf();
+    let buf = save::kept_buf();
     let input_len = unsafe { PLAY_INPUT_LEN };
     let sim_off = unsafe { PLAY_SIM_OFF };
     let sim_len = unsafe { PLAY_SIM_LEN };
@@ -755,7 +772,7 @@ pub(crate) fn apply_audio_at(frame: u32) {
     if !playing() {
         return;
     }
-    let buf = save::card_buf();
+    let buf = save::kept_buf();
     let off = unsafe { PLAY_AUDIO_OFF };
     let len = unsafe { PLAY_AUDIO_LEN };
     let mut pos = unsafe { PLAY_AUDIO_POS };
@@ -933,7 +950,7 @@ pub(crate) fn start_recording_flow(
     fb: &mut screen::Screen,
     font: &FontAtlas,
 ) -> bool {
-    if save::busy() || recording() || playing() {
+    if !CAN || save::busy() || recording() || playing() {
         return false;
     }
     crate::layout::reset();
@@ -1404,6 +1421,7 @@ fn finish_demo_load(
     apply_cheats(player, h.flags);
     start_playback(h, source_cd);
     music::enter_world();
+    world::lod::prefill();
     Ok(())
 }
 

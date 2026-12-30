@@ -23,6 +23,18 @@ their tiles, the cell/kind split, the tutorial world (2,008 B of data then; a fi
 drawing large near faces in quarters. No single symbol dominates; the table
 below is still 1.3.0's.
 
+After 1.5.0-pre1 (2026-12-30) three things of that table are gone or smaller:
+`PACK_TABLES` (a take is packed in the mesher's scratch, lent by
+`world::lend_mesh_scratch`), `RAY_DIRS` (256 bytes by symmetry) and a second card
+reader in the code. The splitscreen program leaves out the code for demos
+(`demo_run::CAN`), 50 KB with what hangs on it. The far view (`FAR-VIEW.md`) took
+most of it again: **43,952 B** are free in the one-player program and **40,648 B**
+in the splitscreen one.
+
+**Keep at least 32 KiB free in both**, for the blocks, items and features to come.
+For the one-player program the boot code is the limit before the heap is: it must
+end below `BOOT_RUN_END`, and its figure above is up to there.
+
 ## The largest residents
 
 Sizes from `llvm-size -A` on the shipping ELF (`1.3.0` working tree,

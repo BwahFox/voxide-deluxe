@@ -975,16 +975,19 @@ impl Sim {
                 res: &res,
                 cube: &mut cube,
             };
-            for k in 0..blast::RAYS {
-                let d = &blast::RAY_DIRS[k as usize];
-                if blast::band_is_air(layers, fy, d.sy as i32, steps) {
+            let mut next = blast::next_ray(0);
+            while next < blast::GRID_POINTS {
+                let k = next;
+                next = blast::next_ray(k + 1);
+                let d = blast::ray_dir(k);
+                if blast::band_is_air(layers, fy, d.1, steps) {
                     continue;
                 }
                 blast::trace(
                     &mut scene,
                     (fx, fy, fz),
-                    (d.sx as i32, d.sy as i32, d.sz as i32),
-                    blast::ray_power(power, seed, d.k as u32),
+                    d,
+                    blast::ray_power(power, seed, k),
                 );
             }
         }
