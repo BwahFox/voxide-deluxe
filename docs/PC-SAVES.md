@@ -1,6 +1,6 @@
 # PC worlds as files, and "convert to PS1"
 
-Asked for by BwahFox, 2026-12-29. Step 1 is built for worlds (settings, profiles and demos are still on the card file), and step 2.
+Asked for by BwahFox, 2026-12-29. Step 1 is built for worlds (settings, profiles and demos are still on the card file), and steps 2 to 4.
 
 ## Worlds
 
@@ -32,19 +32,20 @@ A switch kept in each save. While it is on, the world has the console's limits, 
 - Bit 7 of the save's flags (`mode::FLAG_PC`) is set while it is off. The console ignores the bit, and its saves never have it.
 - PS1 MODE is on the CREATE NEW WORLD page and under OPTIONS, GAMEPLAY.
 - With `--card` it is always on.
-- It can be turned off at any time. It can be turned on when the world is within the limits; otherwise the game says the world is too big (the convert screen, when there is one).
+- It can be turned off at any time. It can be turned on when the world is within the limits; otherwise the game says so and names the convert screen.
 - It holds the limits only. View distance and resolution stay the player's own.
 
 ## Convert to PS1
 
-One screen, from the world's row in the list. It always works on a copy; the PC world is not touched.
+R1 on the world's row in the list (`worldlist/to_ps1.rs`, `save/to_ps1.rs`). It works on the bytes of the save, on a copy; the PC world is not touched.
 
 1. What is over: each limit with the world's figure beside the console's (save size in card blocks, chests, furnaces, edited chunks). Nothing over: go straight to 4.
 2. What to give up, each with what it frees, the total updating as rows are ticked:
    - chunks to reset, largest first, with a mark on protected ones and on those holding chests
    - chests and furnaces, with where they are and what is in them
-3. A map of the edited part of the world from above, the chunks coloured by the room they take. Chunks can be picked on it as well as in the list. (`voxide-terrain map` draws one already.)
-4. Write it to a card image, new or existing, after the same check of free blocks as COPY makes. Read it back and compare before saying it worked.
+3. A map of the edited part of the world from above, the chunks coloured by the room they take. Chunks can be picked on it as well as in the list. 
+   TICK TO FIT ticks from the top of the list until 95% of a card is used: farthest from the spawn first, or largest first. Protected chunks are never ticked by it.
+4. Write it to a new card image, `ps1 cards/NAME.mcd` beside the worlds folder, with the console's own card writer, and read it back before saying it worked. No existing file is written over; a card that failed is removed. Writing to a card that is already in use is not offered.
 
 ## Order
 

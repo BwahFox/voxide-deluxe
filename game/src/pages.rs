@@ -711,6 +711,27 @@ impl Store {
         )
     }
 
+    // ---- What takes the room ----
+
+    /// Every chunk with edits, about how many bytes of the save are its, and
+    /// whether RESET CHUNK leaves it alone. For a world just read, all packed.
+    #[cfg(not(target_arch = "mips"))]
+    #[allow(dead_code)]
+    pub fn chunk_sizes(&mut self, f: &mut dyn FnMut((u8, i32, i32), usize, bool)) {
+        for i in 0..self.np {
+            let (dim, cx, cz) = self.place(i);
+            let mut n = [0usize; 1 << PZ];
+            self.unpack(i, &mut |r| n[(r.z0 >> 4) as usize & ((1 << PZ) - 1)] += 1);
+            let all = n.iter().sum::<usize>().max(1);
+            let bytes = self.len[i] as usize + ENTRY;
+            for (k, n) in n.into_iter().enumerate() {
+                if n > 0 {
+                    f((dim, cx, cz + k as i32), (bytes * n).div_ceil(all), self.key[i] & PROT << k != 0);
+                }
+            }
+        }
+    }
+
     // ---- Packing and unpacking ----
 
     /// Every packed record of page `i`, in order. Damaged bytes give wrong
@@ -2087,6 +2108,17 @@ mod tests {
         t.big = true;
         assert_eq!(t.read(&out[..n]), Some(n));
         assert!(all(&mut t) == m, "cells lost or changed");
+        // Each chunk is told of once, and their sizes come to the whole.
+        let mut u = store();
+        u.big = true;
+        u.read(&out[..n]);
+        let (mut told, mut sum) = (BTreeSet::new(), 0);
+        u.chunk_sizes(&mut |c, bytes, _| {
+            assert!(told.insert(c));
+            sum += bytes;
+        });
+        assert!(m.keys().filter(|c| told.contains(&(c.0, c.1 >> 4, c.3 >> 4))).count() > m.len() / 2);
+        assert!(sum >= u.bytes() && sum < u.bytes() * 11 / 10, "{sum} of {}", u.bytes());
         // The same world under the console's limit is neither saved nor added to.
         t.big = false;
         assert_eq!(t.write(&mut out, &mut |_| {}), 0);

@@ -57,6 +57,17 @@ pub fn world_delete(slot: u8) -> bool {
     voxide_host::worlds_dir().is_some_and(|d| voxide_host::worlds::delete(&d, slot))
 }
 
+/// Put a new card image, named after a world, in the slot; worlds are on the
+/// card until `new_card_end`. Its file's name, or None if it cannot be made.
+pub fn new_card_begin(name: &str) -> Option<String> {
+    voxide_host::new_card_begin(name)
+}
+
+/// Put the player's own card back; the new one stays only if it is good.
+pub fn new_card_end(keep: bool) {
+    voxide_host::new_card_end(keep)
+}
+
 /// The PC's own menu is on screen.
 pub fn menu_open() -> bool {
     voxide_host::menu_open()

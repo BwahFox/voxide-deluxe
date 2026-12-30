@@ -115,6 +115,11 @@ the card stays as it is, and is not deleted or renamed from here. Settings,
 profiles and demos are still on the card file. With `--card FILE` everything is
 on that card, as on the console, and no folder is used.
 
+R1 on a world in the list opens MOVE TO PS1: it shows what is over a memory
+card's limits, lets you pick the chunks, chests and furnaces to leave out, from
+lists or on a map, and writes the rest to a new card in
+`~/.local/share/voxide-pc/ps1 cards`. Your world stays as it is.
+
 A new world has the PC's limits: about seven times the edits a card holds, 255
 chests and 255 furnaces. With PS1 MODE on, when making it or later in OPTIONS,
 GAMEPLAY, it keeps the console's limits, so it always fits a memory card. A

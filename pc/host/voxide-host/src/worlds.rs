@@ -50,12 +50,15 @@ fn put(dir: &Path, data: &[u8]) -> std::io::Result<()> {
     fs::rename(dir.join(TMP), dir.join(FILE))
 }
 
-pub fn write(root: &Path, slot: u8, name: &str, data: &[u8]) -> bool {
-    let name: String = name
-        .trim()
+pub fn safe_name(name: &str) -> String {
+    name.trim()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || " -_!".contains(c) { c } else { '_' })
-        .collect();
+        .collect()
+}
+
+pub fn write(root: &Path, slot: u8, name: &str, data: &[u8]) -> bool {
+    let name = safe_name(name);
     let want = root.join(format!("{:02} {}", slot as u32 + 1, name).trim_end());
     let dir = find(root, slot).unwrap_or_else(|| want.clone());
     if let Err(e) = put(&dir, data) {

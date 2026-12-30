@@ -6916,7 +6916,7 @@ fn setting_adjust(row: usize, dir: i32) {
                 if !psx_io::ui::worlds_folder() {
                     OPT_MSG = "WORLDS ON A CARD NEED PS1 MODE";
                 } else if mode::pc_limits() && !fits_ps1() {
-                    OPT_MSG = "THIS WORLD IS TOO BIG FOR A PS1";
+                    OPT_MSG = "TOO BIG: SEE R1 PS1 IN WORLDS";
                 } else {
                     mode::set_pc_limits(!mode::pc_limits());
                 }

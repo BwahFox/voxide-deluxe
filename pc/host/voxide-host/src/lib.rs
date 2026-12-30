@@ -858,6 +858,8 @@ struct Host {
     shot_written: bool,
     disc: Disc,
     card: CardState,
+    /// The player's card and worlds folder while a new card is written.
+    card_kept: Option<(CardState, Option<PathBuf>)>,
     mixer: Option<sdl::Mixer>,
     xa_cache: HashMap<String, PathBuf>,
     sfx_written: HashMap<String, PathBuf>,
@@ -1131,6 +1133,7 @@ pub fn init(mut cfg: Config) {
         shot_written: false,
         disc,
         card,
+        card_kept: None,
         mixer,
         xa_cache: HashMap::new(),
         sfx_written: HashMap::new(),
@@ -1286,6 +1289,39 @@ pub fn agent_stepped() -> bool {
 
 pub fn worlds_dir() -> Option<PathBuf> {
     host().cfg.worlds_dir.clone()
+}
+
+/// Beside the worlds folder: `ps1 cards/CASTLETN.mcd`, never one that is there.
+pub fn new_card_begin(name: &str) -> Option<String> {
+    let h = host();
+    if h.card_kept.is_some() {
+        return None;
+    }
+    let dir = h.cfg.worlds_dir.as_ref()?.parent()?.join("ps1 cards");
+    let _ = fs::create_dir_all(&dir);
+    let name = worlds::safe_name(name);
+    let (file, path) = (1..1000).find_map(|n| {
+        let file = if n == 1 { format!("{name}.mcd") } else { format!("{name} {n}.mcd") };
+        let path = dir.join(&file);
+        // Made here and now, so no other file can be written over.
+        fs::OpenOptions::new().write(true).create_new(true).open(&path).ok().map(|_| (file, path))
+    })?;
+    let own = std::mem::replace(&mut h.card, CardState::open(path));
+    h.card_kept = Some((own, h.cfg.worlds_dir.take()));
+    Some(format!("PS1 CARDS/{}", file.to_uppercase()))
+}
+
+pub fn new_card_end(keep: bool) {
+    let h = host();
+    let Some((own, dir)) = h.card_kept.take() else {
+        return;
+    };
+    h.cfg.worlds_dir = dir;
+    let mut new = std::mem::replace(&mut h.card, own);
+    new.save();
+    if !keep {
+        let _ = fs::remove_file(&new.path);
+    }
 }
 
 pub fn menu_open() -> bool {

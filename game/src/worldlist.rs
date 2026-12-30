@@ -8,6 +8,9 @@ use crate::save::NAME_BYTES;
 use crate::*;
 use crate::osk::{Action as OskAction, Direction, Keyboard};
 
+#[cfg(not(target_arch = "mips"))]
+mod to_ps1;
+
 /// What the worlds menu chose.
 pub enum Action {
     None,
@@ -875,6 +878,14 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     sfx::blip();
                 }
             }
+        } else if cfg!(not(target_arch = "mips")) && pad.pressed_since(prev, button::R1) && sel >= create_rows {
+            #[cfg(not(target_arch = "mips"))]
+            if save::folder::card_slot(list.entries[sel - create_rows].slot).is_none() && psx_io::ui::worlds_folder() {
+                sfx::confirm();
+                notice = to_ps1::run(font, fb, list.entries[sel - create_rows].slot).unwrap_or("");
+                prev = poll_pad().buttons;
+                continue;
+            }
         } else if pad.pressed_since(prev, button::START) && sel >= create_rows {
             notice = "";
             failed = false;
@@ -947,7 +958,13 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             } else {
                 hint(font, x, 26, "[]", crate::PS_SQUARE, "DELETE")
             };
-            let _ = hint(font, x, 26, "O", crate::PS_CIRCLE, "BACK");
+            let _x = hint(font, x, 26, "O", crate::PS_CIRCLE, "BACK");
+            #[cfg(not(target_arch = "mips"))]
+            if sel >= create_rows && psx_io::ui::worlds_folder()
+                && save::folder::card_slot(list.entries[sel - create_rows].slot).is_none()
+            {
+                let _ = hint(font, _x, 26, "R1", crate::PS_KEY, "PS1");
+            }
             let vis = LIST_PAGE;
             let top = list_top(sel);
             let mut r = top;

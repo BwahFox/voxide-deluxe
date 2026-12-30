@@ -12,6 +12,8 @@
 mod load_error;
 #[cfg(not(target_arch = "mips"))]
 pub mod folder;
+#[cfg(not(target_arch = "mips"))]
+pub mod to_ps1;
 pub use load_error::LoadError;
 
 use crate::bstate;
