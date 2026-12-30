@@ -27,6 +27,7 @@ use psx_gte::scene;
 use psx_math::int32::isqrt_i32;
 
 mod rle;
+pub mod lod;
 mod torchlight;
 use rle::{rget, rset};
 
@@ -1673,11 +1674,11 @@ static mut GEN_TILES: ShapeTiles = ShapeTiles {
 };
 
 fn shape_tiles(t: &mut ShapeTiles, ox: i32, oz: i32) {
-    let s = seedx();
+    shape_noise(t, ox, oz);
     t.ox = ox;
     t.oz = oz;
+    let mut bio = [0i32; 8];
     if crate::mode::alpha() {
-        let mut bio = [0i32; 8];
         let mut j = 0;
         while j < 2 {
             let mut i = 0;
@@ -1689,26 +1690,30 @@ fn shape_tiles(t: &mut ShapeTiles, ox: i32, oz: i32) {
             }
             j += 1;
         }
+    }
+    t.bio = bio;
+}
+
+/// The height noises alone, for columns from (ox, oz) on: a chunk and up to
+/// seven more, the 24-block lattice reaching no further.
+fn shape_noise(t: &mut ShapeTiles, ox: i32, oz: i32) {
+    let s = seedx();
+    if crate::mode::alpha() {
         t.cont = tile::<320>(ox, oz, s);
         t.ero = tile::<192>(ox, oz, s + 31);
         t.hill = tile::<128>(ox, oz, s + 11);
         t.aux1 = tile::<40>(ox, oz, s + 91);
         t.aux2 = tile::<24>(ox, oz, s + 97);
-        t.ridge = tile::<192>(ox, oz, s + 57);
-        t.crest = tile::<64>(ox, oz, s + 83);
-        t.rock = tile::<160>(ox, oz, s + 211);
-        t.bio = bio;
     } else {
         t.cont = tile::<192>(ox, oz, s);
         t.ero = tile::<112>(ox, oz, s + 31);
         t.hill = tile::<44>(ox, oz, s + 11);
         t.aux1 = tile::<170>(ox, oz, s + 23);
         t.aux2 = tile::<96>(ox, oz, s + 50);
-        t.ridge = tile::<192>(ox, oz, s + 57);
-        t.crest = tile::<64>(ox, oz, s + 83);
-        t.rock = tile::<160>(ox, oz, s + 211);
-        t.bio = [0; 8];
     }
+    t.ridge = tile::<192>(ox, oz, s + 57);
+    t.crest = tile::<64>(ox, oz, s + 83);
+    t.rock = tile::<160>(ox, oz, s + 211);
 }
 
 // --- caves ---
@@ -1937,6 +1942,7 @@ fn cave_step(blk: &mut [u8; CHUNK_VOL]) -> bool {
 
 /// Carve up to `budget` steps of the in-flight chunk's cave network. Returns
 /// true when every wanderer has finished.
+#[inline(never)]
 fn cave_tick(cx: i32, cz: i32, budget: i32) -> bool {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     let mut n = budget;
@@ -2081,6 +2087,7 @@ fn chamber_init(cx: i32, cz: i32) {
 
 /// Carve up to `budget` columns of the in-flight chunk's rooms. Returns true
 /// when every candidate cell has been visited.
+#[inline(never)]
 fn chamber_tick(cx: i32, cz: i32, budget: i32) -> bool {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     let (x0, z0) = (cx * CW, cz * CW);
@@ -3188,6 +3195,9 @@ fn gen_end_column(blk: &mut [u8; CHUNK_VOL], lx: usize, lz: usize, wx: i32, wz: 
 }
 
 fn gen_columns(ox: i32, oz: i32, from: usize, count: usize) -> usize {
+    if from == 0 {
+        lod::scratch_taken();
+    }
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     let end = (from + count).min(CHUNK_AREA);
     let (dim, ox) = true_x(ox);
@@ -3784,6 +3794,7 @@ pub fn set(wx: i32, wy: i32, wz: i32, b: u8) {
         let sky_changed =
             (new_blocks && wy > col_top) || (old_blocks && !new_blocks && wy == col_top);
         rset(s, i, b);
+        lod::touched(cx, cz);
         if MESH_SCRATCH_OWNER == s {
             MESH_SCRATCH[i] = b;
             col_masks_set(i, b);
@@ -5429,6 +5440,7 @@ fn try_ignite(x: i32, y: i32, z: i32) {
 /// remeshes, the fire generator and the rain flag, back to a cold boot's values.
 /// Quitting to the title (main.rs `reset_session`).
 pub fn reset_session() {
+    lod::forget();
     fluid_reset();
     unsafe {
         EDIT_Q_LEN = 0;
@@ -5667,6 +5679,7 @@ fn raw_set(wx: i32, wy: i32, wz: i32, b: u8) {
                 torchlight::block_changed(wx, wy, wz, rget(s, i), b);
             }
             rset(s, i, b);
+            lod::touched(cx, cz);
             if MESH_SCRATCH_OWNER == s {
                 MESH_SCRATCH[i] = b;
                 col_masks_set(i, b);

@@ -1382,6 +1382,9 @@ fn request_demo(choice: demo_run::AttractDemo, attract: bool) {
 #[inline(never)]
 #[optimize(size)]
 fn request_attract(seed: u32, attract: bool, missing_disc_msg: &'static str) -> bool {
+    if !demo_run::CAN {
+        return false;
+    }
     if let Some(choice) = demo_run::pick_title_attract(seed) {
         request_demo(choice, attract);
         return true;
@@ -1972,13 +1975,20 @@ const CAVE_FOG: (u8, u8, u8) = (10, 11, 16);
 const CAVE_SOLID: u8 = 128;
 
 /// Blocks of cover before the fog starts going dark, and how many more until
-/// it is fully cave. A house roof is one or two blocks of cover and has to
-/// stay daylight; a mine ten blocks down is a cave.
+/// it is fully cave. Indoors has to stay daylight, under a roof or ten floors;
+/// a mine ten blocks down is a cave.
 fn cave_amount(py: i32, bx: i32, bz: i32) -> u8 {
     if world::dimension() != world::DIM_OVERWORLD {
         return 0; // both off-world dims already draw their own flat fog wall
     }
-    let depth = world::surface_y(bx, bz) - world_to_block_y(py);
+    let y = world_to_block_y(py);
+    let mut depth = world::surface_y(bx, bz) - y;
+    unsafe { world::lod::ROOFED = depth > 3 };
+    if depth > 3 {
+        // Under a tall building's floors is not underground: what counts is how
+        // far down the land itself goes over the player.
+        depth = depth.min(world::height_at(bx, bz) + 1 - y);
+    }
     (((depth - 3).max(0) * 255) / 8).min(255) as u8
 }
 
@@ -2100,7 +2110,7 @@ fn ramp_row(tint: (u8, u8, u8), ramp_t: &[i32; RAMP], ramp_f: &[(i32, i32, i32);
 fn refresh_mat_ccmd() {
     let fog = unsafe { FOG_RGB }; // already faded toward CAVE_FOG by the caller
                                   // The weather too: it tints the ground haze the far bands meet.
-    let key = unsafe { (LIGHT, fog, CAVE, rain_amount() << 8 | thunder_amount()) };
+    let key = unsafe { (LIGHT, fog, CAVE, rain_amount() << 8 | thunder_amount() | (world::lod::showing() as i32) << 20 | (world::lod::under() as i32) << 21) };
     if unsafe { MAT_CCMD_KEY } == key {
         return;
     }
@@ -2181,6 +2191,9 @@ fn refresh_mat_ccmd() {
     let op_o = TextureMaterial::opaque(0, 0, (0, 0, 0)).flat_textured_polygon_header(true);
     let op_a = TextureMaterial::blended(0, 0, (0, 0, 0), BlendMode::Average)
         .flat_textured_polygon_header(true);
+    world::lod::relight();
+    // With the far view up the haze is out there, not in the chunks near by.
+    let clear = world::lod::showing();
     // SAFETY: the table is only touched from the one thread of the game.
     let table = unsafe { &mut *core::ptr::addr_of_mut!(MAT_CCMD) };
     // A row is the near bands, the ramp and the far bands, which are the fog for every row, a shade
@@ -2224,6 +2237,10 @@ fn refresh_mat_ccmd() {
                     ramp[i] = max_colour(ramp[i], torch_ramp[tier][i]);
                     i += 1;
                 }
+            }
+            if clear {
+                ramp = [near; RAMP];
+                far = [near; FOG_BANDS];
             }
             fill_row(&mut table[level][0][shade], op_o, near, &ramp, &far);
             fill_row(&mut table[level][1][shade], op_a, near, &ramp, &far);
@@ -2646,6 +2663,7 @@ fn seat_statics(cloning: bool) {
     bow::seat_statics();
     vehicle::seat_statics();
     sleep::seat_statics();
+    world::lod::seat_statics();
 }
 
 /// Levels spent per enchantment at the table.
@@ -3572,7 +3590,7 @@ pub fn main() {
 
         // A title-picked card demo or title-song-end CD demo: load the single
         // demo file and its snapshot, then enter playback with fresh clocks.
-        if unsafe { TITLE_DEMO } {
+        if demo_run::CAN && unsafe { TITLE_DEMO } {
             let cd = unsafe { TITLE_DEMO_CD };
             let slot = unsafe { TITLE_DEMO_SLOT };
             let index = unsafe { TITLE_DEMO_INDEX };
@@ -3662,6 +3680,7 @@ pub fn main() {
         };
         #[cfg(feature = "duo")]
         let mut frame_sim_n = 1u32;
+        world::lod::prefill();
         loop {
             #[cfg(feature = "duo")]
             {
@@ -5440,6 +5459,7 @@ pub fn main() {
                 FOG_RGB = sky;
                 CAVE = cave;
             }
+            world::lod::covered(cave);
             if music::pick_due() {
                 music::start(false);
             }
@@ -5589,6 +5609,7 @@ pub fn main() {
             // SAFETY: nothing else is live in the scratchpad between phases, and
             // the SDK's stack-guard proves each tree fits (see FullStack).
             unsafe { FullStack::run(|| draw_frame_sky(&cam, day, tod, light, sky, rain > 128)) };
+            unsafe { FAR_UP = world::lod::showing() };
             ui_finish_sky(false);
             telemetry::stage_end(ST_R_SKY);
             telemetry::stage_begin(ST_RENDER);
@@ -5596,7 +5617,7 @@ pub fn main() {
             telemetry::stage_begin(ST_R_WORLD);
             let held_torch = player.selected == TORCH
                 || unsafe { STOCK.offhand.item == TORCH && !STOCK.offhand.is_empty() };
-            let (_world_quads, _face_work) = render_world(&cam, held_torch);
+            let (world_quads, _face_work) = render_world(&cam, held_torch);
             // Cross-sprite plants, depth-sorted into the same OT; on a scratchpad
             // stack for the same reason as the face pass (see world::FaceStack).
             unsafe { FullStack::run(|| render_plants(&cam, SIM_TICK)) };
@@ -5613,6 +5634,10 @@ pub fn main() {
                 avatar::render(&cam);
             }
             telemetry::stage_end(ST_R_MOBS);
+            if world::lod::ON && unsafe { FAR_UP } {
+                // SAFETY: as the other passes; nothing it calls has a stack this deep.
+                unsafe { FullStack::run(|| far_view(&cam, world_quads - NEAR_TRI_N)) };
+            }
             // Spend streaming work only from the headroom left by the current world
             // pass. Heavy terrain gets no extra work this frame; moderate terrain
             // gets one slice; cheap views get two. This breaks the old feedback loop
@@ -5627,6 +5652,9 @@ pub fn main() {
             // pacing. Live gameplay keeps the clock-aware throttling.
             if !render_only && recording_frame {
                 advance_streaming(LIVE_STREAM || !demo_run::input_semantic());
+            }
+            if world::lod::ON {
+                world::lod::build_until(far_share(FRAME_TICKS - STREAM_END, 15_000), far_share(STREAM_TAIL, 10_000));
             }
             telemetry::stage_end(ST_MESH);
             telemetry::stage_end(ST_RENDER);
@@ -15074,7 +15102,7 @@ fn emit_face(
     // haze across the quad instead.
     let (b0, b1) = (fog_band(z0), fog_band(z1));
     let (b2, b3) = (fog_band(z2), fog_band(z3));
-    let spans_fog = b0 != b1 || b0 != b2 || b0 != b3;
+    let spans_fog = !world::lod::ON && (b0 != b1 || b0 != b2 || b0 != b3);
     // AO faces take the 13-word Gouraud packet; everything else keeps the
     // 9-data-word flat one.
     //
@@ -16882,6 +16910,47 @@ fn ui_alloc(words: usize) -> *mut u32 {
     }
 }
 
+/// Clock ticks of the frame the far view may go on for, which leaves `after` of
+/// it; in splitscreen the first of the two halves leaves `half` of its own.
+fn far_share(after: u32, half: u32) -> u32 {
+    const FRAME: u32 = if duo::ON { FRAME_TICKS * 3 / 2 } else { FRAME_TICKS };
+    if duo::last_pass() { FRAME - after } else { FRAME / 2 - half }
+}
+
+/// The far view is part of the frame being built (`ui_finish_sky`).
+static mut FAR_UP: bool = false;
+
+#[inline(never)]
+fn far_view(cam: &Camera, quads: usize) {
+    let h = ground_haze(unsafe { LIGHT });
+    let c = unsafe { CAVE } as i32;
+    let haze = (
+        lerp_u8(h.0 as i32, CAVE_FOG.0 as i32, c, 255),
+        lerp_u8(h.1 as i32, CAVE_FOG.1 as i32, c, 255),
+        lerp_u8(h.2 as i32, CAVE_FOG.2 as i32, c, 255),
+    );
+    unsafe {
+        let arena = RENDER_ARENA;
+        let room = &mut *core::ptr::addr_of_mut!(FAR_ROOM);
+        room[0] = far_spare(QUADS[arena].as_mut_ptr() as usize, quads * 44, MAX_QUADS * 44);
+        room[1] = far_spare(PLANT_QUADS[arena].as_mut_ptr() as usize, PLANT_N * 44, MAX_PLANT_QUADS * 44);
+        room[2] = far_spare(NEAR_TRIS[arena].as_mut_ptr() as usize, NEAR_TRI_N * 44, MAX_NEAR_TRIS * 44);
+        room[3] = far_spare(AO_QUADS[arena].as_mut_ptr() as usize, AO_N * 56, MAX_AO_QUADS * 56);
+        world::lod::draw(cam, &CAM_ROWS, arena, haze, far_share(world::lod::AFTER, 30_000), room);
+    }
+}
+static mut FAR_ROOM: [world::lod::Spare; 4] =
+    [world::lod::Spare { at: core::ptr::null_mut(), end: core::ptr::null_mut() }; 4];
+const _: () = assert!(core::mem::size_of::<QuadTexturedMaterial>() == 44);
+const _: () = assert!(core::mem::size_of::<TriTexturedGouraud>() == 44);
+const _: () = assert!(core::mem::size_of::<QuadTexturedGouraud>() == 56);
+
+/// What a packet pool has after the bytes used of it.
+#[inline(never)]
+fn far_spare(pool: usize, used: usize, of: usize) -> world::lod::Spare {
+    world::lod::Spare { at: (pool + used.min(of)) as *mut u32, end: (pool + of) as *mut u32 }
+}
+
 /// Copy SDK-generated GP0 words into the arena retained until its DMA fence.
 fn ui_packet(words: &[u32]) -> bool {
     let packet = ui_alloc(words.len());
@@ -16949,7 +17018,11 @@ fn ui_finish_sky(submit_now: bool) {
             // after all of them (insertion prepends within a slot).
             let link = core::ptr::addr_of_mut!(SKY_TO_OT[arena]) as *mut u32;
             (*core::ptr::addr_of_mut!(SKY_OT))[arena].insert(0, link, 0);
-            *link = OT[arena].submit_head() as u32 & 0x00FF_FFFF;
+            let mut world = OT[arena].submit_head();
+            if FAR_UP {
+                world = world::lod::link(arena, world);
+            }
+            *link = world as u32 & 0x00FF_FFFF;
         }
         ui_flush(&mut (*core::ptr::addr_of_mut!(SKY_OT))[arena], 0);
         if submit_now && !PROFILE_SKIP_SUBMIT {

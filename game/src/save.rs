@@ -483,7 +483,7 @@ pub fn worlds() -> Worlds {
                 let mut day = 0u32;
                 let mut edits = 0u16;
                 let mut dim = 0u8;
-                let buf = unsafe { &mut BUF[..] };
+                let buf = &mut card_buf()[..];
                 if let Ok(len) = c.read(list[i].name(), buf) {
                     let len = len.min(buf.len());
                     if readable_seq(len).is_some() {
@@ -594,7 +594,7 @@ pub fn demos() -> Demos {
                 // loader's reader takes it again: both reach the same static,
                 // so the two borrows must not overlap.
                 let read = {
-                    let buf = unsafe { &mut BUF[..] };
+                    let buf = &mut card_buf()[..];
                     c.read(list[i].name(), buf).map(|n| n.min(buf.len()))
                 };
                 // Sharing the loader's reader means a compressed demo is
@@ -661,7 +661,7 @@ pub fn rename_demo(slot: u8, name: &[u8; crate::demo::NAME_BYTES]) -> bool {
         _ => return false,
     }
     let file = demo_name(slot);
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let len = match c.read(demo_name_str(&file), buf) {
         Ok(len) if len <= MAX_DEMO_LEN => len,
         _ => return false,
@@ -723,7 +723,7 @@ pub fn copy_world(slot: u8) -> Option<&'static str> {
         return Some("COPY FAILED");
     }
     let src = world_name(slot);
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let len = match card().read(world_name_str(&src), buf) {
         Ok(len) if len <= MAX_PAYLOAD => len,
         Err(McError::NoCard) => return Some("NO MEMORY CARD IN SLOT 1"),
@@ -751,7 +751,7 @@ pub fn rename_world(e: &WorldEntry, name: &[u8; NAME_BYTES]) -> Option<&'static 
         return Some(FAILED);
     }
     let src = world_name(e.slot);
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let len = match card().read(world_name_str(&src), buf) {
         Ok(len) if len <= MAX_PAYLOAD => len,
         Err(McError::NoCard) => return Some("NO MEMORY CARD IN SLOT 1"),
@@ -1316,7 +1316,17 @@ fn serialize_into_with(
 #[inline(never)]
 #[optimize(size)] // card I/O dominates; keep the bytes
 fn serialize(p: &Player, day: u32, tick: &mut dyn FnMut(usize)) -> usize {
-    let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+    // The far view keeps its shapes at the end of BUF. Most worlds end before
+    // them; for one that does not, it gives them up.
+    #[cfg(not(feature = "duo"))]
+    if let Some(end) = crate::world::lod::held_from() {
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+        let n = serialize_into_with(&mut buf[..end], p, day, tick);
+        if n != 0 {
+            return n;
+        }
+    }
+    let buf = card_buf();
     #[cfg(feature = "duo")]
     return crate::guests::as_owner(p, |p| serialize_into_with(buf, p, day, tick));
     #[cfg(not(feature = "duo"))]
@@ -1364,7 +1374,29 @@ pub(crate) fn reset_demo_scratch() {
 #[inline(never)]
 #[optimize(size)]
 pub(crate) fn card_buf() -> &'static mut [u8] {
+    crate::world::lod::evicted();
+    kept_buf()
+}
+
+/// `card_buf` for the demo under way, which stays within its own part of it:
+/// the rest is `idle`.
+#[inline]
+pub(crate) fn kept_buf() -> &'static mut [u8] {
     unsafe { &mut *core::ptr::addr_of_mut!(BUF) }
+}
+
+/// The bytes of BUF nothing needs from one frame to the next. Whoever wants
+/// them later takes them back with `card_buf`.
+#[optimize(size)]
+pub(crate) fn idle() -> (usize, usize) {
+    if busy() {
+        return (0, 0);
+    }
+    crate::demo_run::idle(BUF_LEN)
+}
+#[inline]
+pub(crate) fn buf_at() -> *mut u8 {
+    core::ptr::addr_of_mut!(BUF) as *mut u8
 }
 
 // ---- Saving without stopping the frame ------------------------------------
@@ -1630,7 +1662,7 @@ fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, us
         REGION_LEN = 0;
         if REGIONS > 1 && with_region {
             let r = file_of(crate::world::dimension());
-            let buf = &mut BUF[PAYLOAD..];
+            let buf = &mut card_buf()[PAYLOAD..];
             buf[..4].copy_from_slice(&REGION_MAGIC);
             buf[4..8].copy_from_slice(&[r as u8, 0, 0, 0]);
             put_i32(buf, 8, crate::world::seed_extra());
@@ -1685,7 +1717,7 @@ pub fn load_edits(dim: u8, region: u8) -> bool {
         crate::torch_forget();
         return true;
     }
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let Ok(len) = card().read(REGION_NAMES[file][slot as usize - 1], buf) else {
         return false;
     };
@@ -2038,7 +2070,7 @@ fn plan_demo(card: &mut Card<Staged<'_, 'static, JOB_FRAMES>>) -> psx_mc::Result
     if len > MAX_DEMO_LEN || crate::demo::blocks_for_len(len) > psx_mc::DATA_BLOCKS - used {
         return Err(McError::NoSpace);
     }
-    let buf = unsafe { &mut BUF[..len] };
+    let buf = &mut card_buf()[..len];
     if !crate::demo::patch_slot(buf, slot) {
         return Err(McError::Protocol);
     }
@@ -2256,7 +2288,7 @@ pub fn load(
 ) -> Option<(u8, WorldMeta)> {
     let name_bytes = world_name(slot);
     let name = world_name_str(&name_bytes);
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let mut card = Card::new(PacedCard::new(tick));
     size_bar(&mut card, name);
     let len = failure.observe(card.read(name, buf))?.min(buf.len());
@@ -2270,7 +2302,7 @@ pub fn load(
     let mut file = 0;
     let mut part = 0;
     {
-        let buf = unsafe { &mut BUF[..] };
+        let buf = &mut card_buf()[..];
         let split = len >= OFF_REGION + REGION_BYTES && buf[..4] == MAGIC && get_u16(buf, 4) >= 16;
         if split && buf[OFF_REGION] as usize <= REGIONS_MAX && buf[OFF_REGION] != 0 {
             regions = buf[OFF_REGION];
@@ -2302,7 +2334,7 @@ pub fn load(
             }
         }
     }
-    let buf = unsafe { &mut BUF[..] };
+    let buf = &mut card_buf()[..];
     let old_name = unsafe { CUR_NAME };
     unsafe { CUR_NAME = default_world_name(slot) };
     let out = load_payload(p, &buf[..len]);
