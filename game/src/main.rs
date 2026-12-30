@@ -1848,7 +1848,12 @@ fn advance_streaming(budgeted: bool) {
         // spread over the next frames, nearest chunk first, it is in before the
         // player is within SEE_BLOCKS of it. The title's world pump is not held
         // back.
-        let end = if STREAM_60 && unsafe { !SET_FPS30 } && slack::used() < FRAME_TICKS / 2 {
+        // The console's two views have three vblanks between them, and the first
+        // leaves the second its half.
+        let split = duo::ON && cfg!(target_arch = "mips");
+        let end = if split {
+            far_share(FRAME_TICKS - STREAM_END, 15_000)
+        } else if STREAM_60 && unsafe { !SET_FPS30 } && slack::used() < FRAME_TICKS / 2 {
             STREAM_END_60
         } else {
             STREAM_END
@@ -1873,7 +1878,8 @@ fn advance_streaming(budgeted: bool) {
             // before the true frame limit (the tail still has to follow), and
             // goes anyway once STREAM_FORCE_HARD frames have starved.
             if starved < STREAM_FORCE_HARD
-                && unsafe { slack::used() + STREAM_EST > FRAME_TICKS - STREAM_TAIL }
+                && unsafe { slack::used() + STREAM_EST }
+                    > if split { far_share(STREAM_TAIL, 10_000) } else { FRAME_TICKS - STREAM_TAIL }
             {
                 break;
             }

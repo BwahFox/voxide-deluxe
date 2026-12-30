@@ -934,13 +934,11 @@ fn collect_torches_of(cx: i32, cz: i32, dx: i32, dz: i32) {
     }
     unsafe {
         let (dim, tcx) = true_cx(cx);
-        crate::EDITS.for_held_chunk(dim, tcx, cz, |lx, ly, lz, b| {
-            if crate::kind_of(b) == TORCH {
-                let x = lx as i32 + dx * CW;
-                let z = lz as i32 + dz * CW;
-                if light::reaches_chunk(x, z, &light::TORCH_REACH) {
-                    add_torch(x, ly as i32, z);
-                }
+        crate::EDITS.for_held_chunk(dim, tcx, cz, |b| crate::kind_of(b) == TORCH, |lx, ly, lz, _| {
+            let x = lx as i32 + dx * CW;
+            let z = lz as i32 + dz * CW;
+            if light::reaches_chunk(x, z, &light::TORCH_REACH) {
+                add_torch(x, ly as i32, z);
             }
         });
     }
@@ -1369,6 +1367,7 @@ pub fn stand(seat: usize, bx: i32, bz: i32) {
         CORNER[seat] = (corner_of(c.0, bx), corner_of(c.1, bz));
         if CORNER[seat] != c {
             WANT_MAX = NCHUNKS;
+            mesh_cut_again();
         }
         STAND[seat] = (bx, bz);
     }
@@ -3842,23 +3841,14 @@ pub fn set(wx: i32, wy: i32, wz: i32, b: u8) {
         let lz = (wz - cz * CW) as usize;
         let i = lidx(lx, wy as usize, lz);
         let old = rget(s, i);
-        // Does this edit move the column's skylight top? Scan for the current
-        // top BEFORE the write (first sky-blocking cell from above, the same
-        // test build_sky_column uses). The top rises if a blocking block lands
+        // Does this edit move the column's skylight top? Find the current top
+        // BEFORE the write (first sky-blocking cell from above, the same test
+        // build_sky_column uses). The top rises if a blocking block lands
         // above it, and falls if the top block itself stops blocking. Light in
         // the whole column below then changes, which reaches planes far outside
         // the edit's local rebuild -- the commit uses this to queue a full
         // remesh behind the fast partial one.
-        let mut col_top = 0i32;
-        let mut y = CHU - 1;
-        while y > 0 {
-            let cb = rget(s, lidx(lx, y, lz));
-            if BCLASS[cb as usize] & CLS_MESH != 0 {
-                col_top = y as i32;
-                break;
-            }
-            y -= 1;
-        }
+        let col_top = rle::col_mesh_top(s, i % (CWU * CWU)) as i32;
         let old_blocks = BCLASS[old as usize] & CLS_MESH != 0;
         let new_blocks = BCLASS[b as usize] & CLS_MESH != 0;
         let sky_changed =
@@ -6797,6 +6787,20 @@ fn arena_alloc_inner(p: usize, n: usize) -> usize {
         // Compact: slide every live region down, in address order, so the
         // copies never overwrite a region that has not moved yet.
         ARENA_COMPACTS += 1;
+        // A region keeps the size of the biggest mesh it ever held, and a slot goes
+        // from chunk to chunk with it: half the arena could be held for nothing,
+        // and the next mesh was cut short, a chunk without its ground. Give back
+        // what a mesh on show does not use. (One still being copied in has no
+        // count yet.)
+        let mut k = 0;
+        while k < nl {
+            let q = order[k];
+            let o = POOL_OWNER[q];
+            if o != usize::MAX && CHUNKS[o].face_slot as usize == q {
+                POOL_CAP[q] = POOL_CAP[q].min((POOL_NFACE[q] as Ix + 32) & !15);
+            }
+            k += 1;
+        }
         let mut cur = 0usize;
         let mut k = 0;
         while k < nl {
@@ -6830,6 +6834,23 @@ fn arena_alloc_inner(p: usize, n: usize) -> usize {
         POOL_CAP[p] = room as Ix;
         ARENA_SHORT += 1;
         room.min(n)
+    }
+}
+
+/// Chunks whose mesh the arena had no room for all of. They are meshed again when
+/// a player gets somewhere else, which frees some.
+static mut MESH_CUT: [bool; NCHUNKS] = [false; NCHUNKS];
+
+fn mesh_cut_again() {
+    unsafe {
+        let mut s = 0;
+        while s < chunks() {
+            if MESH_CUT[s] {
+                MESH_CUT[s] = false;
+                CHUNKS[s].dirty |= CHUNKS[s].loaded;
+            }
+            s += 1;
+        }
     }
 }
 
@@ -7000,6 +7021,7 @@ fn commit_mesh_inner(s: usize, n: usize, scan_plants: bool) {
         }
         let p = slot as usize;
         let got = arena_alloc(p, n);
+        MESH_CUT[s] = got < n;
         if got < n {
             clamp_plane_starts(got);
         }
@@ -7089,6 +7111,7 @@ fn begin_stream_commit(s: usize) -> bool {
     }
     unsafe {
         let got = arena_alloc(slot as usize, MESH_N);
+        MESH_CUT[s] = got < MESH_N;
         if got < MESH_N {
             clamp_plane_starts(got);
             MESH_N = got;
@@ -7485,6 +7508,11 @@ pub fn recenter(wx: i32, wz: i32) {
     let pcx = floor_div(wx, CW);
     let pcz = floor_div(wz, CW);
     unsafe {
+        // Two players take turns here, each in a chunk of their own: `stand` sees
+        // which of them moved.
+        if !crate::duo::ON && (PLAYER_CX, PLAYER_CZ) != (pcx, pcz) {
+            mesh_cut_again();
+        }
         PLAYER_CX = pcx;
         PLAYER_CZ = pcz;
         PLAYER_BX = wx;

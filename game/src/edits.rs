@@ -3341,11 +3341,20 @@ impl Edits {
     /// Call `f(local x, y, z, block)` for each cell a chunk's boxes cover.
     #[inline(never)]
     #[optimize(size)]
-    pub fn for_chunk<F: FnMut(usize, usize, usize, u8)>(
+    pub fn for_chunk<F: FnMut(usize, usize, usize, u8)>(&self, dim: u8, cx: i32, cz: i32, f: F) {
+        self.for_chunk_of(dim, cx, cz, |_| true, f);
+    }
+
+    /// `for_chunk` for the blocks `want` says yes to. It is asked once a box, so
+    /// looking for a few torches does not go over the cells of every wall.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn for_chunk_of<W: Fn(u8) -> bool, F: FnMut(usize, usize, usize, u8)>(
         &self,
         dim: u8,
         cx: i32,
         cz: i32,
+        want: W,
         mut f: F,
     ) {
         let end = self.dim_end(dim);
@@ -3358,10 +3367,17 @@ impl Edits {
             };
             let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
             while i < end {
-                let r = self.get_rec(i);
-                if (r.x0 >> 4) != hcx || (r.z0 >> 4) > hi_hcz {
+                let w = self.lo[i];
+                let x0 = (w & 0x7FFF) as i32 + WORLD_MIN;
+                let z0 = (w >> 15 & 0x7FFF) as i32 + WORLD_MIN;
+                if (x0 >> 4) != hcx || (z0 >> 4) > hi_hcz {
                     break;
                 }
+                if !want((self.hi[i] >> 24) as u8) {
+                    i += 1;
+                    continue;
+                }
+                let r = self.get_rec(i);
                 if let Some(c) = clipped_to_chunk(&r, cx, cz) {
                     if c.kind >= 2 {
                         let n = line_len(&c) as i32;
@@ -5765,6 +5781,15 @@ mod tests {
         assert_eq!(a, vec![(1, 10, 1, 3), (4, 10, 4, 1)]);
         let mut b = Vec::new();
         e.for_chunk(0, 1, 0, |x, y, z, blk| b.push((x, y, z, blk)));
+        // Asking for some blocks gives the cells of those and no others.
+        for cx in 0..2 {
+            let all = if cx == 0 { &a } else { &b };
+            for blk in all.iter().map(|c| c.3).chain([255]) {
+                let mut some = Vec::new();
+                e.for_chunk_of(0, cx, 0, |b| b == blk, |x, y, z, b| some.push((x, y, z, b)));
+                assert!(some.iter().eq(all.iter().filter(|c| c.3 == blk)));
+            }
+        }
         assert_eq!(b, vec![(4, 10, 4, 2)]);
         let mut buf = vec![0u8; CARD_MAX];
         let n = e.write_packed(&mut buf);
