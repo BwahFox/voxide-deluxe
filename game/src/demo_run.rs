@@ -42,9 +42,9 @@ static mut PLAY_AUDIO_LEN: usize = 0;
 static mut PLAY_AUDIO_POS: usize = 0;
 /// The loaded take's totals, for the demo audit's BEGIN line (audit builds
 /// only: shipping playback never asks).
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 static mut PLAY_FRAMES: u32 = 0;
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 static mut PLAY_TICKS: u32 = 0;
 static mut PLAY_CD: bool = false;
 static mut PLAY_MODAL: bool = false;
@@ -213,12 +213,12 @@ pub(crate) fn frames() -> u32 {
 }
 
 /// Recorded frames and sim ticks of the take now playing (0 otherwise).
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 pub(crate) fn play_frames() -> u32 {
     unsafe { PLAY_FRAMES }
 }
 
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 pub(crate) fn play_ticks() -> u32 {
     unsafe { PLAY_TICKS }
 }
@@ -813,12 +813,25 @@ pub(crate) fn restore_snapshot(
     payload: &[u8],
     kind: loading::Kind,
 ) -> Result<(u8, save::WorldMeta), save::LoadError> {
+    #[cfg(not(target_arch = "mips"))]
+    let _console = far::Take::begin();
+    restore_world(player, day, fb, font, payload, kind)
+}
+
+/// `restore_snapshot`, at the view distance in force.
+#[inline(always)]
+pub(crate) fn restore_world(
+    player: &mut Player,
+    day: &mut u32,
+    fb: &mut screen::Screen,
+    font: &FontAtlas,
+    payload: &[u8],
+    kind: loading::Kind,
+) -> Result<(u8, save::WorldMeta), save::LoadError> {
     settle_gpu();
     music::jukebox_stop();
     loading::set_kind(kind);
     present_loading(fb, font, 0, 1);
-    #[cfg(not(target_arch = "mips"))]
-    let _console = far::Take::begin();
     if !save::payload_valid(payload) {
         return Err(save::LoadError::Unreadable);
     }

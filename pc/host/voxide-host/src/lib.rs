@@ -9,6 +9,8 @@
 
 #[path = "../../../src/sdl.rs"]
 pub mod sdl;
+pub mod net;
+pub mod online;
 pub mod worlds;
 mod agent;
 mod gl_gpu;
@@ -173,6 +175,9 @@ pub struct Config {
     pub more_scripts: Vec<PathBuf>,
     /// Draw this seat only, -1 for none (`--view=N`; an online game).
     pub view: Option<i32>,
+    /// Be a server (`voxide-server`), or join one.
+    pub serve: Option<online::Serve>,
+    pub connect: Option<online::Connect>,
     /// Started by the other program.
     pub from_title: bool,
     /// The clock counts frames instead of time: one tick a frame, however long
@@ -220,6 +225,8 @@ impl Default for Config {
             seats: 2,
             more_scripts: Vec::new(),
             view: None,
+            serve: None,
+            connect: None,
             from_title: false,
             fixed_ticks: false,
             new_world: None,
@@ -843,6 +850,14 @@ struct Host {
     agent_clock: u32,
     /// `begin_pass`: the tick being played.
     pass_clock: Option<u32>,
+    /// The online game, and what it takes over (online.rs).
+    net: Option<net::Net>,
+    overlay: online::Overlay,
+    net_seat: Option<usize>,
+    net_distance: u8,
+    leaving: bool,
+    drawn: u32,
+    offline_clock: (bool, Option<i32>),
     agent_run_frames: u32,
     /// A step was asked for and its reply is still due.
     agent_owed: bool,
@@ -1126,6 +1141,13 @@ pub fn init(mut cfg: Config) {
         agent_ready: false,
         agent_clock: 0,
         pass_clock: None,
+        net: None,
+        overlay: online::Overlay::default(),
+        net_seat: None,
+        net_distance: 0,
+        leaving: false,
+        drawn: 0,
+        offline_clock: (false, None),
         agent_run_frames: 0,
         agent_owed: false,
         agent_pad: None,
@@ -1318,7 +1340,7 @@ pub fn begin_pass(first: bool) {
         h.pass_clock = h.pass_clock.unwrap_or(h.agent_clock).wrapping_add(1).into();
         if h.cfg.view == Some(-1) {
             pump_events();
-            if h.cfg.exit_after_frames && h.pass_clock >= Some(h.cfg.frames) {
+            if h.net.is_none() && h.cfg.exit_after_frames && h.pass_clock >= Some(h.cfg.frames) {
                 cleanup_and_exit(0);
             }
         }
@@ -1331,7 +1353,11 @@ pub fn begin_pass(first: bool) {
 
 /// A world opens: `begin_pass` counts on from the clock as it is.
 pub fn begin_world() {
-    host().pass_clock = None;
+    let h = host();
+    h.pass_clock = online::first_tick();
+    if let Some(t) = h.pass_clock {
+        h.agent_clock = t;
+    }
 }
 
 /// True when the clock moves a tick a frame.
@@ -1381,7 +1407,7 @@ pub fn menu_open() -> bool {
 }
 
 pub fn render_distance() -> i32 {
-    host().cfg.render_distance as i32
+    online::distance().unwrap_or(host().cfg.render_distance as i32)
 }
 
 /// True when the world loop may render frames between simulation ticks.
@@ -2136,15 +2162,24 @@ pub fn take_mouse_look() -> (i32, i32) {
 /// 27 escape) instead of mapping to the PS1 pad; gamepads still work.
 pub fn set_text_mode(on: bool) {
     let h = host();
-    if h.text_mode != on {
-        h.text_mode = on;
-        h.text_queue.clear();
-        h.keys = [false; 512];
-        if let Some(sdl) = h.sdl.as_mut() {
-            if on {
-                sdl.start_text_input();
-            } else {
-                sdl.stop_text_input();
+    // Online, another player's sign is not for this keyboard.
+    if h.net.is_none() || h.net_seat == Some(h.port2) {
+        h.text_mode_now(on);
+    }
+}
+
+impl Host {
+    fn text_mode_now(&mut self, on: bool) {
+        if self.text_mode != on {
+            self.text_mode = on;
+            self.text_queue.clear();
+            self.keys = [false; 512];
+            if let Some(sdl) = self.sdl.as_mut() {
+                if on {
+                    sdl.start_text_input();
+                } else {
+                    sdl.stop_text_input();
+                }
             }
         }
     }
@@ -2152,6 +2187,9 @@ pub fn set_text_mode(on: bool) {
 
 /// Pop one captured keyboard text/control byte, or 0 when the queue is empty.
 pub fn poll_text() -> u32 {
+    if let Some(c) = online::take_text() {
+        return c;
+    }
     let h = host();
     if h.text_queue.is_empty() {
         0
@@ -2524,17 +2562,25 @@ fn build_pad() {
 }
 
 pub fn pad_input() -> PadInput {
-    host().pad
+    online::input().map_or(host().pad, net_pad)
+}
+
+fn net_pad(i: net::Input) -> PadInput {
+    let [lx, ly, rx, ry] = i.sticks;
+    PadInput { buttons: i.buttons, lx, ly, rx, ry }
 }
 
 /// What is in port 2; None if this game has one player.
 pub fn pad2_input() -> Option<PadInput> {
+    if let Some(i) = online::input() {
+        return Some(net_pad(i));
+    }
     let h = host();
     (h.cfg.players == 2).then(|| if h.port2 < 2 { h.pad2 } else { h.more[h.port2 - 2] })
 }
 
 pub fn seats() -> usize {
-    host().cfg.seats.clamp(2, 8) as usize
+    host().cfg.seats.clamp(if online::on() { 1 } else { 2 }, 8) as usize
 }
 
 pub fn port2_is(seat: usize) {
@@ -2821,6 +2867,10 @@ pub fn fast_card() -> bool {
 
 pub fn save_and_exit(code: i32) -> ! {
     cleanup_and_exit(code);
+}
+
+pub fn quit() -> ! {
+    cleanup_and_exit(0)
 }
 
 fn cleanup_and_exit(code: i32) -> ! {

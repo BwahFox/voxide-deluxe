@@ -131,6 +131,10 @@ unsafe fn stream_bank() -> bool {
 /// Key a cooked sample on the next round-robin voice. `pct` scales pitch in
 /// percent of the sample's native rate (100 = as recorded).
 fn play(id: usize, vol: i16, pct: u32) {
+    #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+    if crate::online::deaf() && !unsafe { core::mem::take(&mut NEAR) } {
+        return;
+    }
     unsafe {
         if !READY {
             return;
@@ -151,6 +155,15 @@ fn play(id: usize, vol: i16, pct: u32) {
             .with_pitch(Pitch::for_frequency(s.rate as u32 * pct / 100, 44100));
         PLAYER.play(&shot, TICK);
     }
+}
+
+/// The next sound is the world's own and near enough to hear, though it comes in
+/// another player's pass (online.rs).
+#[cfg(all(feature = "duo", not(target_arch = "mips")))]
+static mut NEAR: bool = false;
+#[cfg(all(feature = "duo", not(target_arch = "mips")))]
+pub fn overhear(near: bool) {
+    unsafe { NEAR = near };
 }
 
 // ---- Game sound effects ----

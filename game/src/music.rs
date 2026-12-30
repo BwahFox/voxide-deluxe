@@ -281,7 +281,7 @@ static mut CD_DEMO_LBA: [u32; 8] = [0; 8];
 static mut CD_DEMO_SIZE: [u32; 8] = [0; 8];
 /// The root name slot each cached demo came from, so the demo audit can say
 /// which `DEMO<n>.VXD` it is without re-reading the directory.
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 static mut CD_DEMO_SLOT: [u8; 8] = [0; 8];
 static mut CD_DEMO_COUNT: usize = 0;
 
@@ -305,7 +305,7 @@ pub fn cd_demo_extent(i: usize) -> Option<(u32, u32)> {
 
 /// Root name of cached CD demo `i` (`DEMO<n>.VXD`), or the first name when the
 /// index is out of range.
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 #[inline]
 pub fn cd_demo_name(i: usize) -> &'static str {
     let slot = unsafe {

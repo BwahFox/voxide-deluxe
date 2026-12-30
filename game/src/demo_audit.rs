@@ -534,6 +534,12 @@ fn record_line(player: &Player, day: u32, dwell: u16, tick: u32) {
     emit(&buf, at);
 }
 
+/// One number for everything the audit looks at, added to `sum` (online.rs).
+#[cfg(feature = "prints")]
+pub(crate) fn sum(sum: u32, player: &Player, day: u32, dwell: u16) -> u32 {
+    H(sum).w(player_hash(player)).w(world_hash(player, day, dwell)).w(entity_hash()).0
+}
+
 /// One line a second for the seat whose pass ends here (`net-audit`).
 #[cfg(feature = "net-audit")]
 pub(crate) fn seat_line(player: &Player, day: u32, dwell: u16) {

@@ -50,6 +50,11 @@ path = "src/bin/map_editor.rs"
 name = "voxide-terrain"
 path = "src/bin/voxide-terrain.rs"
 
+[[bin]]
+name = "voxide-server"
+path = "src/bin/voxide-server.rs"
+required-features = ["split"]
+
 [dependencies]
 voxide-native = { path = "host/voxide-native" }
 psx-math = { path = "../.psoxide/sdk/crates/psx-math" }

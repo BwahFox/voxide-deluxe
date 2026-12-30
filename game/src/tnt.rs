@@ -346,6 +346,7 @@ fn detonate_at(x: i32, y: i32, z: i32, skip: usize) -> bool {
 /// TNT and dropped items. Every entity is judged against the world as it is
 /// now, before any block of this blast breaks.
 pub fn explosion_effects(x: i32, y: i32, z: i32, power: i32, skip: usize) {
+    let _ = crate::duo::ear(x, z, 0);
     sfx::explode();
     // A fireball's orange and white at the core, then the dust and smoke.
     spawn_particles(
@@ -605,7 +606,7 @@ pub fn farthest(bx: i32, bz: i32) -> i32 {
 }
 
 /// Fingerprint of primed and queued blocks and the fuse RNG, for the demo audit.
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 pub fn audit_hash() -> u32 {
     use crate::demo_audit::mix;
     let mut h = 0x811C_9DC5u32;

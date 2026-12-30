@@ -28,6 +28,14 @@ fn find(root: &Path, slot: u8) -> Option<PathBuf> {
     found.into_iter().next()
 }
 
+/// The slot of the world whose folder has this name.
+pub fn named(root: &Path, name: &str) -> Option<u8> {
+    (0..99).find(|&s| {
+        let dir = find(root, s);
+        dir.is_some_and(|d| d.file_name().is_some_and(|f| f.to_string_lossy()[2..].trim() == safe_name(name)))
+    })
+}
+
 pub fn exists(root: &Path, slot: u8) -> bool {
     find(root, slot).is_some()
 }

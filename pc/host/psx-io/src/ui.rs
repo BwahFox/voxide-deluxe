@@ -194,3 +194,8 @@ pub fn begin_pass(first: bool) {
 pub fn begin_world() {
     voxide_host::begin_world();
 }
+
+/// End the program.
+pub fn quit() -> ! {
+    voxide_host::quit()
+}

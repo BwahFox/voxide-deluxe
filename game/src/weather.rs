@@ -922,7 +922,7 @@ fn lab_goto(p: &mut Player) {
 /// Fingerprint of the weather cycle, lightning and the rain probe, for the
 /// demo audit. The audio probe's RNG is in here too: a recording and its
 /// replay must pick the same rain samples.
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 pub fn audit_hash() -> u32 {
     use crate::demo_audit::mix;
     let mut h = 0x811C_9DC5u32;

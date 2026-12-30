@@ -1100,7 +1100,7 @@ pub fn update(px: i32, py: i32, pz: i32, sky: i32, burn: bool) {
                 let (mx, mz, kind) = unsafe { (MOBS[i].x, MOBS[i].z, MOBS[i].kind) };
                 let d = ((mx - px).abs() + (mz - pz).abs()) / 64;
                 if d < VOICE_RANGE {
-                    let voiced = voice(kind, d);
+                    let voiced = voice(kind, crate::duo::ear(mx, mz, d));
                     if voiced {
                         unsafe {
                             VOICE_HOLD = VOICE_GAP;
@@ -1787,7 +1787,7 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
                     dead = true;
                     arrow_landed((a.x - a.vx / n) >> 8, (a.y - a.vy / n) >> 8, (a.z - a.vz / n) >> 8);
                     if a.from_player {
-                        crate::sfx::arrow_hit(((ax - px).abs() + (az - pz).abs()) / BLOCK);
+                        crate::sfx::arrow_hit(crate::duo::ear(ax, az, ((ax - px).abs() + (az - pz).abs()) / BLOCK));
                     }
                 } else if a.from_player {
                     // Player arrow: damage the first mob it overlaps. A full draw
@@ -1814,7 +1814,7 @@ fn update_arrows(px: i32, py: i32, pz: i32) {
                     };
                     if landed {
                         dead = true;
-                        crate::sfx::arrow_hit(((ax - px).abs() + (az - pz).abs()) / BLOCK);
+                        crate::sfx::arrow_hit(crate::duo::ear(ax, az, ((ax - px).abs() + (az - pz).abs()) / BLOCK));
                     }
                 } else if crate::duo::ON {
                     let mut s = 0;
@@ -2322,6 +2322,7 @@ fn step_mob(i: usize, px: i32, py: i32, pz: i32, night: bool) {
             if m.cool == 1 {
                 m.fuse += 1;
                 if m.fuse == 1 {
+                    let _ = crate::duo::ear(m.x, m.z, 0);
                     crate::sfx::sapper_hiss(); // the dreaded tsss
                 }
                 if m.fuse >= FUSE_MAX {
@@ -2832,6 +2833,7 @@ fn cry(m: &Mob) {
         return;
     }
     unsafe { LAST_CRY = now };
+    let d = crate::duo::ear(m.x, m.z, d);
     if m.kind == CHARRED_SK {
         crate::sfx::skeleton(d);
     } else if !voice(m.kind, d) {
@@ -3136,7 +3138,7 @@ mod tests {
 /// Fingerprint of every live entity and the spawn RNG, for the demo audit
 /// (`demo_audit.rs`). Entity pools are session state, not save state, so a
 /// replay that diverges here will diverge for the player a moment later.
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 pub fn audit_hash() -> u32 {
     use crate::demo_audit::mix;
     let mut h = 0x811C_9DC5u32;

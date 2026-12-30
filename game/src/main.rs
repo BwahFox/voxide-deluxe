@@ -37,7 +37,7 @@ mod compass;
 mod controls;
 mod craft;
 mod demo;
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 mod demo_audit;
 mod demo_run;
 #[cfg(feature = "edit-lab")]
@@ -114,6 +114,8 @@ mod avatar;
 mod guests;
 #[cfg(feature = "duo")]
 mod profiles;
+#[cfg(all(feature = "duo", not(target_arch = "mips")))]
+mod online;
 mod telemetry;
 mod tex;
 mod texdata;
@@ -3488,6 +3490,10 @@ pub fn main() {
             skip_title = true;
         }
     }
+    #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+    if psx_io::net::wanted() {
+        skip_title = true;
+    }
     loop {
         if !skip_title {
             main_menu(&mut fb, &font);
@@ -3611,6 +3617,34 @@ pub fn main() {
             }
         }
 
+        #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+        if online::on() || psx_io::net::wanted() {
+            let on = online::on() || online::open();
+            if on && psx_io::net::is_server() && !psx_io::net::has_world() {
+                online::first_save(&player, day);
+            }
+            if !on || !online::enter(&mut player, &mut day, &mut fb, &font) {
+                let server = !on || psx_io::net::is_server();
+                online::notice(psx_io::net::close());
+                if server && psx_io::ui::view() == Some(-1) {
+                    psx_io::ui::quit();
+                }
+                quit_to_title(&mut fb, &font, frame);
+                continue;
+            }
+            portal_dwell = PORTAL_IMMUNE;
+            previous = ButtonState::NONE;
+            real_prev = previous;
+            unsafe { SIM_TICK = 0 };
+            // The clock starts over with every world, on every copy.
+            psx_io::ui::begin_world();
+            prev_vbl = interrupts::vblank_count();
+            game_clock = psx_tick::FixedClock::new(
+                psx_tick::TickConfig::new(psx_tick::TickRate::HZ60).with_cap(MAX_CATCHUP as u16),
+                prev_vbl.wrapping_add(1),
+            );
+        }
+
         // A title-picked card demo or title-song-end CD demo: load the single
         // demo file and its snapshot, then enter playback with fresh clocks.
         if unsafe { TITLE_DEMO } {
@@ -3722,6 +3756,8 @@ pub fn main() {
         };
         #[cfg(feature = "duo")]
         let mut frame_sim_n = 1u32;
+        #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+        let mut online_again = false;
         loop {
             #[cfg(feature = "duo")]
             {
@@ -3751,6 +3787,16 @@ pub fn main() {
                 world::sit(world_to_block_x(player.x));
                 #[cfg(not(target_arch = "mips"))]
                 psx_io::ui::begin_pass(duo::first_pass());
+                #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+                if online::on() {
+                    if duo::first_pass() {
+                        if let Some(again) = online::tick(&player, day) {
+                            online_again = again;
+                            break;
+                        }
+                    }
+                    psx_io::ui::port2_is(duo::seat());
+                }
                 duo::half_view();
             }
             #[cfg(not(target_arch = "mips"))]
@@ -3996,7 +4042,9 @@ pub fn main() {
                 let direct = !demo_run::recording() && !demo_run::playing();
                 psx_io::ui::set_mouse_look_direct(direct);
                 // The mouse is player 1's.
-                if render_only || duo::seat() != 0 {
+                if let Some(i) = psx_io::net::input() {
+                    (i32::from(i.look.0), i32::from(i.look.1))
+                } else if render_only || duo::seat() != 0 {
                     (0, 0)
                 } else {
                     let d = psx_io::ui::take_mouse_look();
@@ -4079,6 +4127,13 @@ pub fn main() {
             {
                 menu_held = ButtonState::from_bits(menu_held.bits() & button::START);
             }
+            // The server saves for a new start after this tick: what is in hand
+            // goes back to the pack first, as START has it.
+            #[cfg(not(target_arch = "mips"))]
+            if psx_io::net::closing() && menu != 0 && menu != MENU_DEAD {
+                pad = ButtonState::from_bits(button::START);
+                previous = ButtonState::NONE;
+            }
             // Bedrock PS layout: SQUARE toggles crafting, TRIANGLE the inventory.
             // Each opener only acts from the world or its own menu -- SQUARE means
             // "withdraw" inside the chest/furnace panels. Only the pause menu
@@ -4109,6 +4164,7 @@ pub fn main() {
             if menu != MENU_DEAD
                 && !(duo::ON && menu == MENU_WRITE) // START ends the words there
                 && start_allowed
+                && !(menu == 0 && online_now())
                 && start_pad.pressed_since(previous, button::START)
             {
                 if menu != 0
@@ -4684,6 +4740,8 @@ pub fn main() {
             }
             #[cfg(feature = "net-audit")]
             demo_audit::seat_line(&player, day, portal_dwell);
+            #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+            online::print(&player, day, portal_dwell);
             #[cfg(feature = "demo-audit")]
             if demo_run::playing() {
                 // End of the frame's last simulation step: the point the whole
@@ -4922,6 +4980,10 @@ pub fn main() {
                             inv::container_open(fi);
                             sfx::chest_open();
                         }
+                    } else if tb == JUKEBOX && online_now() {
+                        // Its screen stops the world, which here is everyone's.
+                        used = true;
+                        sfx::blip();
                     } else if tb == JUKEBOX {
                         used = true;
                         // Playback suppresses the modal picker; recorded
@@ -5785,6 +5847,8 @@ pub fn main() {
             }
             draw_menu(&font, menu, menu_sel, chest_idx, player);
             demo_run::draw_overlay(&font);
+            #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+            online::draw(&font);
             ui_brightness();
             // Particles, the pick outline, the held item, rain, tints, the HUD and
             // any open menu all live in OT slot 0 -- the slot the DMA walker
@@ -5823,6 +5887,19 @@ pub fn main() {
             duo::end();
         }
         screen::Screen::resume();
+        #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+        if online::on() {
+            if online_again {
+                reset_session();
+                skip_title = true;
+                continue;
+            }
+            let server = psx_io::net::is_server();
+            online::notice(psx_io::net::close());
+            if server {
+                psx_io::ui::quit();
+            }
+        }
         if chain_next {
             reset_session();
             skip_title = true;
@@ -17277,6 +17354,37 @@ static mut UI_MOUSE: UiMouse = UiMouse {
 
 #[cfg(not(target_arch = "mips"))]
 pub(crate) fn ui_poll_mouse(active: bool) {
+    // Online the cursor comes with the player's other input; one's own goes to
+    // the server in the UI's coordinates, whatever this window's shape.
+    if let Some(i) = psx_io::net::input() {
+        if psx_io::net::seat() == Some(duo::seat()) {
+            let (pos, moved, left, right, wheel) = psx_io::ui::poll_mouse(active);
+            let raw = UiMouse { pos, moved, left, right, wheel };
+            let o = psx_io::net::overlay();
+            o.game_menu = active;
+            let was = o.cursor.take();
+            let had = |f: fn(&psx_io::net::Cursor) -> bool| was.as_ref().is_some_and(f);
+            o.cursor = Some(psx_io::net::Cursor {
+                at: raw.from_screen(),
+                moved: moved || had(|c| c.moved),
+                left: left || had(|c| c.left),
+                right: right || had(|c| c.right),
+                wheel: wheel + was.map_or(0, |c| c.wheel),
+            });
+        }
+        use psx_io::net::{CURSOR, LEFT, MOVED, RIGHT};
+        let has = |f: u8| i.flags & f != 0;
+        unsafe {
+            UI_MOUSE = UiMouse {
+                pos: has(CURSOR).then_some(i.at),
+                moved: has(MOVED),
+                left: has(LEFT),
+                right: has(RIGHT),
+                wheel: i32::from(i.wheel),
+            };
+        }
+        return;
+    }
     if duo::seat() != 0 {
         // The mouse is player 1's; the next pass is theirs again.
         unsafe { UI_MOUSE = UiMouse { pos: None, moved: false, left: false, right: false, wheel: 0 } };
@@ -17304,6 +17412,13 @@ impl UiMouse {
     /// Mouse position mapped back through the UI safe-area transform, i.e.
     /// into the same 320x240 logical coordinates the menu layout uses.
     pub(crate) fn logical(self) -> Option<(i16, i16)> {
+        if psx_io::net::on() {
+            return self.pos;
+        }
+        self.from_screen()
+    }
+
+    fn from_screen(self) -> Option<(i16, i16)> {
         let (mx, my) = self.pos?;
         let s = unsafe { UI_SCALE_Q8 } as i32;
         let inv = |v: i16, center: i16, logical_center: i16| -> i16 {
@@ -17327,6 +17442,15 @@ fn apply_ui_safe(level: u8) {
             UI_SCALE_SET = UI_SCALE_Q8;
         }
     }
+}
+
+/// In an online game (online.rs)?
+#[inline(always)]
+pub(crate) fn online_now() -> bool {
+    #[cfg(not(target_arch = "mips"))]
+    return psx_io::net::on();
+    #[cfg(target_arch = "mips")]
+    false
 }
 
 #[cfg(feature = "duo")]

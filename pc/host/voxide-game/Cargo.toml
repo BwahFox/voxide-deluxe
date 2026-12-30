@@ -37,7 +37,9 @@ psx-fx = { path = "../psx-fx" }
 [features]
 default = []
 receipts = []
-duo = []
+# Online play compares the audit's fingerprints.
+duo = ["prints"]
+prints = []
 emulator-telemetry = []
 # Replay the demos and print the PS1 demo audit's fingerprints (demo_audit.rs).
 demo-audit = []

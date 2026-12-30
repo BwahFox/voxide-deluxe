@@ -35,3 +35,7 @@ pub fn seats() -> usize {
 pub fn others() -> impl Iterator<Item = usize> {
     0..0
 }
+
+pub fn ear(_x: i32, _z: i32, d: i32) -> i32 {
+    d
+}

@@ -46,6 +46,17 @@ pub fn name_the_rest() {
     }
 }
 
+/// An online game: who sits where, and their settings, from the server.
+#[cfg(not(target_arch = "mips"))]
+static mut SENT: [[u8; SLOT]; duo::MAX] = [[0; SLOT]; duo::MAX];
+#[cfg(not(target_arch = "mips"))]
+pub fn online(names: &[Name; duo::MAX], settings: &[[u8; SLOT]; duo::MAX]) {
+    unsafe {
+        WHO = *names;
+        SENT = *settings;
+    }
+}
+
 /// `seat`'s profile name, without its padding.
 pub fn name(seat: usize) -> &'static str {
     let n: &'static Name = unsafe { &(*core::ptr::addr_of!(WHO))[seat % duo::MAX] };
@@ -64,6 +75,13 @@ fn read_card() {
 
 /// Put the profile's own settings (sticks, toggles) in force for the pass.
 pub fn apply(seat: usize) {
+    #[cfg(not(target_arch = "mips"))]
+    if online_now() {
+        // The same on every copy, whatever settings this computer has.
+        let sent = unsafe { SENT[seat % duo::MAX] };
+        apply_player_settings(&Profile::<5, 0>::decode(&sent).unwrap_or(Profile::new(VOXIDE_ACTIONS)));
+        return;
+    }
     let mine = unsafe { WHO[seat % duo::MAX] };
     if let Some(p) = index(&mine)
         .and_then(entry)

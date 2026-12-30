@@ -8750,7 +8750,7 @@ pub fn faces_peak() -> u32 {
 /// Fingerprint of the world's own hidden state for the demo audit: the fire
 /// RNG, the generator's extra seed, and which chunks the ring holds (a chunk
 /// that streamed in on a different frame changes what spawns next).
-#[cfg(feature = "demo-audit")]
+#[cfg(any(feature = "demo-audit", feature = "prints"))]
 pub fn audit_hash() -> u32 {
     use crate::demo_audit::mix;
     let mut h = 0x811C_9DC5u32;

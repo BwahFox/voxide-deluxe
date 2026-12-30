@@ -31,7 +31,7 @@ pub fn seats() -> usize {
 /// Before a world opens.
 #[cfg(not(target_arch = "mips"))]
 pub fn set_seats(n: usize) {
-    unsafe { SEATS = n.clamp(2, MAX) };
+    unsafe { SEATS = n.clamp(1, MAX) };
 }
 
 /// Every seat but the pass's own.
@@ -431,6 +431,19 @@ pub fn arrow_hits(from: usize, at: (i32, i32, i32), v: (i32, i32), damage: i32) 
 
 pub fn take_blow() -> (i32, i32, i32) {
     unsafe { core::mem::take(&mut BLOW[SEAT]) }
+}
+
+/// How far a sound at (x, z) is from who listens, given how far it is from the
+/// player it concerns: the same, but in an online game.
+#[inline(always)]
+pub fn ear(x: i32, z: i32, d: i32) -> i32 {
+    #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+    return crate::online::ear(x, z, d);
+    #[cfg(not(all(feature = "duo", not(target_arch = "mips"))))]
+    {
+        let _ = (x, z);
+        d
+    }
 }
 
 /// The seat nearest to (x, z) among those alive.

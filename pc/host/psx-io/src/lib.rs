@@ -18,6 +18,7 @@ pub mod irq;
 pub mod iso;
 pub mod periph;
 pub mod timers;
+pub mod net;
 pub mod ui;
 pub mod agent;
 

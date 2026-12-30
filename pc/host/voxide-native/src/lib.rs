@@ -58,6 +58,7 @@ fn parse_scale(s: &str) -> Option<u8> {
 
 /// Parse and run the game with command-line arguments (without argv[0]).
 pub fn run_cli(args: &[String], prog: &str) {
+    let mut connect = voxide_host::online::Connect { host: String::new(), password: String::new(), name: "PLAYER".into() };
     let mut cfg = Config::default();
     voxide_host::load_saved_settings(&mut cfg);
     let mut headless_flag = false;
@@ -326,6 +327,10 @@ pub fn run_cli(args: &[String], prog: &str) {
             a if a.starts_with("--script-more=") => cfg.more_scripts.push(PathBuf::from(&a[14..])),
             "--from-title" => cfg.from_title = true,
             "--fixed-ticks" => cfg.fixed_ticks = true,
+            // `--connect=HOST[:PORT]`, with `--name=` and `--password=`.
+            a if a.starts_with("--connect=") => connect.host = a[10..].into(),
+            a if a.starts_with("--name=") => connect.name = a[7..].into(),
+            a if a.starts_with("--password=") => connect.password = a[11..].into(),
             a if a.starts_with("--view=") => cfg.view = a[7..].parse().ok(),
             a if a.starts_with("--render-distance=") => {
                 if let Ok(n) = a[18..].parse::<u16>() {
@@ -394,7 +399,13 @@ pub fn run_cli(args: &[String], prog: &str) {
         cfg.frames = u32::MAX;
     }
     cfg.players = if cfg!(feature = "duo") { 2 } else { 1 };
+    if cfg!(feature = "duo") && !connect.host.is_empty() {
+        cfg.connect = Some(connect);
+    }
     cfg.skip_intro |= cfg.from_title;
     voxide_host::init(cfg);
     voxide_game::main();
 }
+
+#[cfg(feature = "duo")]
+pub mod server;
