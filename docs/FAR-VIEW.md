@@ -18,7 +18,8 @@ PS1 only: the PC port draws real chunks instead (`lod::ON`). It only draws: the 
 - **Light.** Lumistone and lava keep their brightness at night, torches do not.
 - **Splitscreen.** Each player has a ring of their own, 5 chunks at most, cells 4 or
   8 wide. The reach may go to nothing, and in a dense new world it often does.
-  Walks in the emulator: 19.7 to 19.9 fps, 1 to 5% of the frames late.
+  Walks in the emulator: 19.7 to 19.9 fps, 1 to 6% of the frames late (1 to 5%
+  without the far view); in the worst of ten, 19.5 fps and 7% (1% without).
 - **Memory.** The faces (up to 14,000, 9,000 in splitscreen) lie in the idle end of the card buffer
   `save::BUF`. A save is laid out in front of them; if it does not fit, or
   anything else takes the buffer (`card_buf`), they go and are built again. A
@@ -31,6 +32,7 @@ PS1 only: the PC port draws real chunks instead (`lod::ON`). It only draws: the 
 ## Levers
 
 `VOXIDE_LOD` (0 turns it off), `VOXIDE_LOD_R` (chunks), `VOXIDE_LOD_WORDS`,
-`VOXIDE_LOD_AFTER`, `VOXIDE_LOD_MIN`.
+`VOXIDE_LOD_AFTER`, `VOXIDE_LOD_MIN`,
+`VOXIDE_LOD_EASE` (clock ticks the building gives up after late frames).
 
 The profile build is larger than the game: `VOXIDE_EDIT_SLOTS=8000 make pgo-collect`.

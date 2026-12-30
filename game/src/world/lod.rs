@@ -489,7 +489,7 @@ pub fn build_until(end: u32, hard: u32) {
             STIRRED &= !me;
             SETTLED = false;
         }
-        let (end, hard) = (end - EASE, hard - EASE);
+        let (end, hard) = (end.saturating_sub(EASE), hard.saturating_sub(EASE));
         // The other player's chunk is built in the other's pass.
         if RINGS > 1 && JOB.phase != IDLE && JOB.seat != crate::duo::seat() {
             return;
@@ -1955,6 +1955,10 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
         }
         let mut at = 0;
         let mut d = 0;
+        // Nothing far off: the near world covers the eye's own chunk.
+        if REACH == 0 {
+            at = SLOTS;
+        }
         while CAP != 0 && at < SLOTS {
             let (i, j) = *(&raw const NEAREST as *const (i8, i8)).add(at);
             at += 1;
@@ -2086,7 +2090,7 @@ static mut LATE: u8 = 0;
 /// Clock ticks of a frame the building gives up after late frames.
 static mut EASE: u32 = 0;
 const EASE_STEP: u32 = 16_000;
-const EASE_MOST: u32 = 64_000;
+const EASE_MOST: u32 = num(option_env!("VOXIDE_LOD_EASE"), if crate::duo::ON { 96_000 } else { 64_000 }) as u32;
 /// Frames on time before it reaches farther again after late ones.
 static mut PAUSE: u8 = 0;
 const PAUSE_FRAMES: u8 = 90;
