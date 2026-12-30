@@ -42,7 +42,7 @@ pub const R: i32 = num(option_env!("VOXIDE_LOD_R"), 10) as i32;
 const WORDS: usize = num(option_env!("VOXIDE_LOD_WORDS"), 14000);
 /// Lever: VOXIDE_LOD_AFTER, clock ticks (8 cycles) of a frame kept for what
 /// comes after the far view; it reaches less far while they are not left.
-pub const AFTER: u32 = num(option_env!("VOXIDE_LOD_AFTER"), 55_000) as u32;
+pub const AFTER: u32 = num(option_env!("VOXIDE_LOD_AFTER"), 45_000) as u32;
 const SIDE: usize = if ON { 2 * R as usize + 1 } else { 1 };
 const SLOTS: usize = SIDE * SIDE;
 
@@ -322,7 +322,7 @@ const STEP: u32 = 5_000;
 const PATIENCE: u8 = 4;
 static mut WAITED: u8 = 0;
 
-/// Behind a loading screen: build the nearest rings, for a second at the most.
+/// Behind a loading screen: build the nearest rings, for two or three seconds at the most.
 #[inline(never)]
 #[optimize(size)]
 pub fn prefill() {
@@ -331,7 +331,7 @@ pub fn prefill() {
     }
     unsafe {
         let since = psx_rt::interrupts::vblank_count();
-        while psx_rt::interrupts::vblank_count().wrapping_sub(since) < 60 {
+        while psx_rt::interrupts::vblank_count().wrapping_sub(since) < 150 {
             let j = &mut *core::ptr::addr_of_mut!(JOB);
             if j.phase == IDLE {
                 let (px, pz) = (PLAYER_CX, PLAYER_CZ);
@@ -361,9 +361,10 @@ pub fn build_until(end: u32, hard: u32) {
             AT = (px, pz);
             SETTLED = false;
         }
+        let (end, hard) = (end - EASE, hard - EASE);
         let mut stepped = false;
         loop {
-            let t = crate::slack::used();
+            let t = crate::slack::busy();
             if t + STEP > end && (stepped || WAITED < PATIENCE || t + STEP > hard) {
                 WAITED = if stepped { 0 } else { WAITED.saturating_add(1) };
                 return;
@@ -386,7 +387,7 @@ pub fn build_until(end: u32, hard: u32) {
             WAITED = 0;
             #[cfg(feature = "perf-bench")]
             {
-                COST[phase] = COST[phase].max(crate::slack::used() - t);
+                COST[phase] = COST[phase].max(crate::slack::busy() - t);
             }
         }
     }
@@ -1539,6 +1540,29 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
         let (z0, x0) = ((mx * cam.sy + mz * cam.cy) >> 12, (mx * cam.cy - mz * cam.sy) >> 12);
         let (sy, cy) = (cam.sy * (CW * BLOCK) >> 12, cam.cy * (CW * BLOCK) >> 12);
         let (px_n, pz_n) = (px.rem_euclid(n), pz.rem_euclid(n));
+        // The clock above does not see everything: a frame waits for the last
+        // one's picture before it draws, so a busy GPU takes from it too. So a
+        // late frame, whatever made it so, takes time from the building, and
+        // several of them when that does not help, from the distance.
+        if crate::slack::period() > 2 {
+            EASE = (EASE + EASE_STEP).min(EASE_MOST);
+            if EASE > EASE_MOST / 2 {
+                LATE += 24;
+                if LATE > 60 {
+                    LATE = 0;
+                    if REACH > REACH_MIN {
+                        REACH -= 1;
+                        EASE -= EASE_STEP;
+                    }
+                    ROOMY = 0;
+                    PAUSE = PAUSE_FRAMES;
+                }
+            }
+        } else {
+            EASE = EASE.saturating_sub(EASE_STEP / 64);
+            LATE = LATE.saturating_sub(1);
+            PAUSE = PAUSE.saturating_sub(1);
+        }
         let mut at = 0;
         let mut d = 0;
         while at < SLOTS {
@@ -1553,7 +1577,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
                 if far > REACH {
                     break;
                 }
-                if far == REACH && far > REACH_MIN && crate::slack::used() > limit {
+                if far == REACH && far > REACH_MIN && crate::slack::busy() > limit {
                     REACH -= 1;
                     ROOMY = 0;
                     break;
@@ -1586,9 +1610,9 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             }
         }
         // Farther again after a while with time for it.
-        if REACH < R && crate::slack::used() + RING_TICKS < limit {
+        if REACH < R && PAUSE == 0 && crate::slack::busy() + RING_TICKS < limit {
             ROOMY += 1;
-            if ROOMY > 12 {
+            if ROOMY > 4 {
                 ROOMY = 0;
                 REACH += 1;
             }
@@ -1653,8 +1677,17 @@ pub fn link(arena: usize, world: *const u32) -> *const u32 {
 
 /// Chunks drawn each way: fewer than `R` while the frames are full.
 static mut REACH: i32 = R;
-const REACH_MIN: i32 = if R < 5 { R } else { 5 };
+const REACH_MIN: i32 = if R < MIN { R } else { MIN };
+const MIN: i32 = num(option_env!("VOXIDE_LOD_MIN"), 2) as i32;
 static mut ROOMY: u8 = 0;
+static mut LATE: u8 = 0;
+/// Clock ticks of a frame the building gives up after late frames.
+static mut EASE: u32 = 0;
+const EASE_STEP: u32 = 16_000;
+const EASE_MOST: u32 = 64_000;
+/// Frames on time before it reaches farther again after late ones.
+static mut PAUSE: u8 = 0;
+const PAUSE_FRAMES: u8 = 90;
 /// About what another ring takes to draw, clock ticks.
 const RING_TICKS: u32 = 5_000;
 

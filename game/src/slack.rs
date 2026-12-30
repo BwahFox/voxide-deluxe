@@ -259,6 +259,17 @@ pub fn used() -> u32 {
     unsafe { USED }
 }
 
+/// `used` without the wait for the GPU before this frame's drawing.
+pub fn busy() -> u32 {
+    used().saturating_sub(unsafe { IDLE_ACC })
+}
+
+/// How long the last frame was on the screen, vblanks.
+#[inline(always)]
+pub fn period() -> u32 {
+    unsafe { PERIOD }
+}
+
 /// Counter ticks spent since `frame_begin`.
 #[inline(always)]
 pub fn spent() -> u32 {

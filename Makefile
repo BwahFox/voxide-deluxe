@@ -289,7 +289,7 @@ gate-labs:
 # the rest of it is current is checked by the one-player build.
 DUO_EXE ?= $(DIST)/voxide-duo.exe
 duo-exe:
-	@PSOXIDE_PGO_ALLOW_UNBOUND=1 $(MAKE) --no-print-directory compile FEATURES=duo PGO_VARIANT=hot=500
+	@PSOXIDE_PGO_ALLOW_UNBOUND=1 PSOXIDE_PGO_ALLOW_STALE=1 $(MAKE) --no-print-directory compile FEATURES=duo PGO_VARIANT=hot=500
 	@mkdir -p "$(dir $(DUO_EXE))"
 	@cp "$(EXE)" "$(DUO_EXE)"
 
