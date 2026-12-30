@@ -28,6 +28,9 @@ PS1 only: the PC port draws real chunks instead (`lod::ON`). It only draws: the 
 - **Keeping 30 fps.** The reach shrinks a ring at a time when a frame is full.
   Late frames take time from the building first, then from the reach: the clock
   alone does not see what the GPU takes.
+  In splitscreen it goes in only after two or three full frames in a row, and a
+  ring that comes back and does not last ten seconds makes the next try wait twice as
+  long: in a new world there is just about time for one, and it flickered.
 
 ## Levers
 

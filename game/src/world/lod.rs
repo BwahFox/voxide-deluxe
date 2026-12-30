@@ -53,7 +53,7 @@ const PERIOD: u32 = if crate::duo::ON { 3 } else { 2 };
 #[cfg(feature = "duo")]
 pub fn seat_statics() {
     if ON {
-        crate::seat_swap!(SETTLED, AT, UNDER, ROOFED, WAITED, HUNGRY, LOOK, REACH, ROOMY, LATE, EASE, PAUSE);
+        crate::seat_swap!(SETTLED, AT, UNDER, ROOFED, WAITED, HUNGRY, LOOK, REACH, ROOMY, LATE, EASE, PAUSE, CALM, GREW, OVER, RING_COST);
     }
 }
 
@@ -1936,7 +1936,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
                 if LATE > 60 {
                     LATE = 0;
                     if REACH > least {
-                        REACH -= 1;
+                        shrink();
                         EASE -= EASE_STEP;
                     }
                     ROOMY = 0;
@@ -1955,6 +1955,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
         }
         let mut at = 0;
         let mut d = 0;
+        let mut last_ring = 0;
         // Nothing far off: the near world covers the eye's own chunk.
         if REACH == 0 {
             at = SLOTS;
@@ -1971,10 +1972,13 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
                 if far > REACH {
                     break;
                 }
-                if far == REACH && far > least && crate::slack::busy() > limit {
-                    REACH -= 1;
-                    ROOMY = 0;
-                    break;
+                if far == REACH {
+                    last_ring = crate::slack::busy();
+                    if far > least && last_ring > limit && too_long(last_ring - limit) {
+                        shrink();
+                        last_ring = 0;
+                        break;
+                    }
                 }
             }
             let zc = z0 + i * sy + j * cy;
@@ -2009,13 +2013,31 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             }
             chunk(cam, rows, s, near < CLOSE, &mut pen);
         }
+        let now = crate::slack::busy();
+        if STEADY {
+            if now <= limit {
+                OVER = 0;
+            }
+            if last_ring != 0 {
+                RING_COST = now - last_ring;
+            }
+            GREW = GREW.saturating_add(1);
+            if GREW == LASTED {
+                CALM = (CALM / 2).max(CALM_LEAST);
+            }
+        }
         // Farther again after a while with time for it.
-        if REACH < if hungry { HUNGRY_REACH.min(R) } else { R } && PAUSE == 0 && crate::slack::busy() + RING_TICKS < limit {
-            ROOMY += 1;
-            if ROOMY > 4 {
+        let ring = if STEADY { RING_TICKS.max(RING_COST + RING_COST / 2) } else { RING_TICKS };
+        if REACH < if hungry { HUNGRY_REACH.min(R) } else { R } && PAUSE == 0 && now + ring < limit {
+            // With plenty of time it need not wait so long.
+            ROOMY += if STEADY && now + 4 * ring < limit { 4 } else { 1 };
+            if ROOMY > if STEADY { CALM } else { 4 } {
                 ROOMY = 0;
                 REACH += 1;
+                GREW = 0;
             }
+        } else if STEADY {
+            ROOMY = ROOMY.saturating_sub(4);
         }
         DRAWN = pen.n;
         #[cfg(feature = "perf-bench")]
@@ -2085,7 +2107,53 @@ pub fn link(arena: usize, world: *const u32) -> *const u32 {
 static mut REACH: i32 = R;
 const REACH_MIN: i32 = if R < MIN { R } else { MIN };
 const MIN: i32 = num(option_env!("VOXIDE_LOD_MIN"), if crate::duo::ON { 0 } else { 2 }) as i32;
-static mut ROOMY: u8 = 0;
+/// In splitscreen a ring that comes back and has to go again was seen as a
+/// flicker (a new world has just about time for one, or not), so there it goes
+/// only after a few frames over the limit in a row and each time it does not
+/// last, the next try waits twice as long.
+const STEADY: bool = crate::duo::ON;
+static mut ROOMY: u16 = 0;
+/// Frames with room before the next ring, frames since the last one came.
+static mut CALM: u16 = CALM_LEAST;
+static mut GREW: u16 = u16::MAX;
+const CALM_LEAST: u16 = 12;
+const CALM_MOST: u16 = 200;
+/// Frames a ring has to stay to have been worth it: ten seconds.
+const LASTED: u16 = 200;
+/// Frames in a row over the limit, and what the last ring took to draw.
+static mut OVER: u8 = 0;
+static mut RING_COST: u32 = 0;
+/// Clock ticks over the limit that wait for a second look.
+const GRACE: u32 = 6_000;
+
+/// The distance comes in by a ring.
+#[inline(never)]
+#[optimize(size)]
+fn shrink() {
+    unsafe {
+        REACH -= 1;
+        ROOMY = 0;
+        if STEADY {
+            OVER = 0;
+            if GREW < LASTED {
+                CALM = (CALM * 2).min(CALM_MOST);
+            }
+            GREW = u16::MAX;
+        }
+    }
+}
+
+/// Whether a frame so far over its time loses its last ring now.
+#[inline(always)]
+fn too_long(by: u32) -> bool {
+    if !STEADY {
+        return true;
+    }
+    unsafe {
+        OVER += 1;
+        by > GRACE * 4 || OVER > if by > GRACE { 1 } else { 2 }
+    }
+}
 static mut LATE: u8 = 0;
 /// Clock ticks of a frame the building gives up after late frames.
 static mut EASE: u32 = 0;
