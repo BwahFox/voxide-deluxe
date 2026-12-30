@@ -823,6 +823,7 @@ fn plates() {
                 && crate::blocks::stood_on(x, y, z, k == PLATE_W)
                 && unsafe { NET.hold(i) }
             {
+                let _ = crate::duo::ear(x * crate::BLOCK, z * crate::BLOCK, 0);
                 crate::sfx::lever(true);
                 lever_thrown(x, y, z);
             }

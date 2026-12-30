@@ -135,6 +135,31 @@ fn play(id: usize, vol: i16, pct: u32) {
     if crate::online::deaf() && !unsafe { core::mem::take(&mut NEAR) } {
         return;
     }
+    key(id, vol, pct);
+}
+
+/// A sound the player of this pass makes with hands or feet. Online the others
+/// near by hear it too, fainter with distance; menus, pickups and the like go
+/// through `play` and stay the player's own.
+#[inline(always)]
+fn by_hand(id: usize, vol: i16, pct: u32) {
+    #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+    if crate::online::deaf() {
+        if unsafe { core::mem::take(&mut NEAR) } {
+            key(id, vol, pct); // the world's own doing, near the one who listens
+        } else if let Some(d) = crate::online::from_me().filter(|d| *d < HAND_REACH) {
+            key(id, (vol as i32 * (HAND_REACH - d) / HAND_REACH) as i16, pct);
+        }
+        return;
+    }
+    play(id, vol, pct);
+}
+/// Blocks at which another player's own noises are gone (Java: 16).
+#[cfg(all(feature = "duo", not(target_arch = "mips")))]
+const HAND_REACH: i32 = 16;
+
+#[cfg_attr(target_arch = "mips", inline(always))]
+fn key(id: usize, vol: i16, pct: u32) {
     unsafe {
         if !READY {
             return;
@@ -176,15 +201,15 @@ pub fn dig(mat: u32, n: u32) {
         3 => S_DIG_WOOD,
         _ => S_DIG_SOFT,
     };
-    play(id, 0x2400, 92 + (n % 3) * 8);
+    by_hand(id, 0x2400, 92 + (n % 3) * 8);
 }
 /// A block finished breaking.
 pub fn break_block() {
-    play(S_BREAK, 0x2C00, 100);
+    by_hand(S_BREAK, 0x2C00, 100);
 }
 /// A block was placed.
 pub fn place() {
-    play(S_PLACE, 0x2600, 100);
+    by_hand(S_PLACE, 0x2600, 100);
 }
 /// Footstep by surface (0 soft turf, 1 stone, 2 sand/snow, 3 wood), kept
 /// quiet with a two-step pitch alternation.
@@ -195,11 +220,11 @@ pub fn step_on(mat: u32, n: u32) {
         3 => S_STEP_WOOD,
         _ => S_STEP_GRASS,
     };
-    play(id, 0x1400, 95 + (n % 2) * 10);
+    by_hand(id, 0x1400, 95 + (n % 2) * 10);
 }
 /// Player took damage.
 pub fn hurt() {
-    play(S_HURT, 0x3000, 100);
+    by_hand(S_HURT, 0x3000, 100);
 }
 /// Menu cursor move / generic UI tick.
 pub fn blip() {
@@ -215,7 +240,7 @@ pub fn confirm() {
 }
 /// Eating food.
 pub fn eat() {
-    play(S_EAT, 0x2400, 100);
+    by_hand(S_EAT, 0x2400, 100);
 }
 /// Sapper / TNT explosion.
 pub fn explode() {
@@ -223,11 +248,11 @@ pub fn explode() {
 }
 /// Entering (or bucketing) water.
 pub fn splash() {
-    play(S_SPLASH, 0x2800, 100);
+    by_hand(S_SPLASH, 0x2800, 100);
 }
 /// Hit a mob: the punch, pitched up so it reads apart from taking damage.
 pub fn hit_mob() {
-    play(S_HURT, 0x2800, 112);
+    by_hand(S_HURT, 0x2800, 112);
 }
 
 // ---- Mob voices: distance-attenuated calls. ----
@@ -276,12 +301,12 @@ pub fn mob_hurt(d: i32) {
 
 /// A door swings open or shut (Java pitches the shut sound a little lower).
 pub fn door(open: bool) {
-    play(S_DOOR, 0x2800, if open { 100 } else { 84 });
+    by_hand(S_DOOR, 0x2800, if open { 100 } else { 84 });
 }
 /// The arrow leaves the bow: Java's pitch is 1 / (random x 0.4 + 1.2) + pull x
 /// 0.5, so a weak draw sounds lower and slower than a full one.
 pub fn bow_shoot(power_q12: i32) {
-    play(
+    by_hand(
         S_BOW,
         0x3000,
         85 + (power_q12.clamp(0, 4096) as u32) * 25 / 4096,
@@ -298,11 +323,11 @@ pub fn piston(out: bool) {
 }
 /// A lever is thrown: a click, higher switched on.
 pub fn lever(on: bool) {
-    play(S_CLICK, 0x2800, if on { 120 } else { 92 });
+    by_hand(S_CLICK, 0x2800, if on { 120 } else { 92 });
 }
 /// Chest or furnace opened.
 pub fn chest_open() {
-    play(S_CHEST, 0x2800, 100);
+    by_hand(S_CHEST, 0x2800, 100);
 }
 
 // ---- Weather: thunder ----

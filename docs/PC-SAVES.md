@@ -20,7 +20,7 @@ Asked for by BwahFox, 2026-12-29. Step 1 is built for worlds (settings, profiles
 | Chests | 24 | 255 |
 | Furnaces | 8 | 255 |
 
-The tables are always the PC's size, so any world loads; `big_world()` in `main.rs` says which limits hold. Signs, crops, saplings, drops, mobs, vehicles and guests keep the console's numbers for now. Marking a world that is over the limits in the list of worlds is still to do. A demo of a world over the limits is refused.
+The tables are always the PC's size, so any world loads; `big_world()` in `main.rs` says which limits hold. Signs, crops, saplings, drops, mobs, vehicles and guests keep the console's numbers for now. A world over the limits says PC ONLY in the list of worlds. A demo of a world over the limits is refused.
 
 Chest and furnace counts are one byte each in the save, so more than 255 needs a wider field, which the console's reader has to refuse cleanly.
 

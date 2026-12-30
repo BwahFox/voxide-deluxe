@@ -640,6 +640,11 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry, notice: bool) {
     put_dec(&mut l2, &mut n2, (e.day / DAY_LEN) as usize);
     put_bytes(&mut l2, &mut n2, b"  EDITS ");
     put_dec(&mut l2, &mut n2, e.edits as usize);
+    // The save's count stops there; the PC's worlds go on.
+    #[cfg(not(target_arch = "mips"))]
+    if e.edits == u16::MAX {
+        put_bytes(&mut l2, &mut n2, b"+");
+    }
     put_bytes(&mut l2, &mut n2, b"  ");
     put_bytes(
         &mut l2,
@@ -652,6 +657,16 @@ fn draw_details(font: &FontAtlas, e: &save::WorldEntry, notice: bool) {
     );
     let s2 = unsafe { core::str::from_utf8_unchecked(&l2[..n2]) };
     text(font, LIST_DETAIL_Y + 10, s2, crate::MC_INK);
+}
+
+/// Is it one of the card's worlds, listed behind the folder's (PC)? Those are
+/// played and copied from here, never changed.
+#[inline(always)]
+fn on_card(_e: &save::WorldEntry) -> bool {
+    #[cfg(not(target_arch = "mips"))]
+    return save::folder::card_slot(_e.slot).is_some();
+    #[cfg(target_arch = "mips")]
+    false
 }
 
 /// Reload the card's world list after a delete/copy and keep the selection valid.
@@ -916,6 +931,9 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
             }
             prev = poll_pad().buttons;
             continue;
+        } else if pad.pressed_since(prev, button::SQUARE) && sel >= create_rows && on_card(&list.entries[sel - create_rows]) {
+            notice = "THAT ONE IS ON THE MEMORY CARD";
+            sfx::blip();
         } else if pad.pressed_since(prev, button::SQUARE) && sel >= create_rows {
             confirm = true;
             failed = false;
@@ -953,7 +971,7 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                 crate::PS_CROSS,
                 if on_create { "CREATE" } else { "LOAD" },
             );
-            let x = if sel < create_rows {
+            let x = if sel < create_rows || on_card(&list.entries[sel - create_rows]) {
                 x
             } else {
                 hint(font, x, 26, "[]", crate::PS_SQUARE, "DELETE")
@@ -1001,6 +1019,9 @@ pub fn menu(font: &FontAtlas, fb: &mut screen::Screen, entropy: i32, allow_creat
                     if on_card.is_some() {
                         rn = 0;
                         put_bytes(&mut right, &mut rn, b"MEMORY CARD");
+                    } else if e.over {
+                        rn = 0;
+                        put_bytes(&mut right, &mut rn, b"PC ONLY");
                     }
                     let right = unsafe { core::str::from_utf8_unchecked(&right[..rn]) };
                     list_row(font, y, left, right, r == sel);

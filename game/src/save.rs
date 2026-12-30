@@ -394,6 +394,9 @@ pub struct WorldEntry {
     pub edits: u16,
     /// Saved dimension (0 before version 5).
     pub dim: u8,
+    /// Past the console's limits: it stays on the PC until it is cut down.
+    #[cfg(not(target_arch = "mips"))]
+    pub over: bool,
 }
 
 #[optimize(size)]
@@ -486,6 +489,8 @@ fn describe(slot: u8, blocks: u8, len: usize) -> WorldEntry {
         day,
         edits,
         dim,
+        #[cfg(not(target_arch = "mips"))]
+        over: false,
     }
 }
 
@@ -503,6 +508,8 @@ pub fn worlds() -> Worlds {
             day: 0,
             edits: 0,
             dim: 0,
+            #[cfg(not(target_arch = "mips"))]
+            over: false,
         }; WORLD_CAP],
         free: 0,
     };

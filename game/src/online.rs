@@ -18,6 +18,13 @@ pub fn deaf() -> bool {
     on() && net::seat() != Some(duo::seat())
 }
 
+/// Blocks between the player whose pass this is and the one who listens.
+pub fn from_me() -> Option<i32> {
+    let (me, them) = (duo::position(net::seat()?), duo::position(duo::seat()));
+    let d = (me.0 - them.0).abs().max((me.1 - them.1).abs()).max((me.2 - them.2).abs());
+    Some(d / BLOCK)
+}
+
 /// Does the next pass's sound happen near this player? `d` is how far off it is
 /// from whom it concerns; the answer is how far from the one who listens.
 pub fn ear(x: i32, z: i32, d: i32) -> i32 {

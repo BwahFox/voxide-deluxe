@@ -56,8 +56,7 @@ does not simulate, which this code has no part of yet.
    uneven line, `ROUGH=1` freezes another for three seconds and then kills it.
 6. **Chat, kicking, a guide for hosts: done.**
 
-Still to do: two different computers, and a line over the internet, have not been tried. Footsteps and
-digging of other players are not heard. The jukebox does nothing online. Settings cannot be changed while playing.
+Still to do: two different computers, and a line over the internet, have not been tried. The jukebox does nothing online. Settings cannot be changed while playing.
 
 ## Decided
 

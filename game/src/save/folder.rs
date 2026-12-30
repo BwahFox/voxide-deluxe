@@ -38,7 +38,12 @@ pub fn list(out: &mut Worlds) {
         if out.count < WORLD_CAP && ui::world_exists(slot) {
             let len = read(slot).unwrap_or(0);
             let blocks = crate::demo::blocks_for_len(len).min(255) as u8;
-            out.entries[out.count] = describe(slot, blocks, len);
+            let mut e = describe(slot, blocks, len);
+            // Worlds in PS1 mode cannot be over; the others are measured.
+            if len > OFF_FLAGS && unsafe { BUF[OFF_FLAGS] } & crate::mode::FLAG_PC != 0 {
+                e.over = to_ps1::open(slot).is_ok_and(|w| !w.fits(&to_ps1::Drop::default()));
+            }
+            out.entries[out.count] = e;
             out.count += 1;
         }
     }
