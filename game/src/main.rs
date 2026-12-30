@@ -46,6 +46,7 @@ mod equip;
 mod firelab;
 #[cfg(feature = "ui-fixture")]
 mod fixture;
+mod fishing;
 mod flame;
 mod grid;
 #[cfg(feature = "hwtest")]
@@ -2611,7 +2612,6 @@ struct Seat {
     menu_sel: usize,
     chest_idx: usize,
     portal_dwell: u16,
-    cast_t: u16,
     swing: u32,
     dig_t: u32,
     mine_active: bool,
@@ -3521,7 +3521,6 @@ pub fn main() {
         let mut play_clock_on = false;
         let mut play_start_vbl = 0u32;
         let mut play_ticks = 0u32;
-        let mut cast_t: u16 = 0; // fishing: frames until a bite while the rod is cast
         let mut swing: u32 = 0; // held-item swing countdown in sim ticks (mine/place/attack)
         let mut dig_t: u32 = 0; // sim ticks since the last dig sound
         let mut mine_active = false;
@@ -3648,7 +3647,6 @@ pub fn main() {
                 menu_sel: 0,
                 chest_idx: 0,
                 portal_dwell,
-                cast_t: 0,
                 swing: 0,
                 dig_t: 0,
                 mine_active: false,
@@ -3682,7 +3680,7 @@ pub fn main() {
                     }
                     exchange!(
                         player, previous, menu_held, menu, menu_sel, chest_idx, portal_dwell,
-                        cast_t, swing, dig_t, mine_active, mine_progress, mine_den, mine_cool
+                        swing, dig_t, mine_active, mine_progress, mine_den, mine_cool
                     );
                     core::mem::swap(&mut mine_x, &mut other.mine_at.0);
                     core::mem::swap(&mut mine_y, &mut other.mine_at.1);
@@ -4226,7 +4224,7 @@ pub fn main() {
                                 menu = 0;
                                 menu_sel = 0;
                                 portal_dwell = 0;
-                                cast_t = 0;
+                                fishing::reset();
                                 swing = 0;
                                 dig_t = 0;
                                 mine_active = false;
@@ -5219,14 +5217,7 @@ pub fn main() {
                             sfx::place();
                         }
                     } else if player.selected == FISHING_ROD {
-                        // Cast onto water; a bite arrives after cast_t frames (below).
-                        if cast_t == 0 && is_water(get_block_i32(pick.bx, pick.by, pick.bz)) {
-                            // A bite in 5 to 30 s, Java's 100 to 600 game ticks
-                            // (minecraft.wiki/w/Fishing).
-                            let r = (frame.wrapping_mul(2_654_435_761) >> 16) % 501;
-                            cast_t = units::java_ticks(100 + r as i32) as u16;
-                            sfx::splash();
-                        }
+                        // fishing.rs, below: it throws farther than a hand reaches.
                     } else if is_potion(player.selected) {
                         let kind = player.selected;
                         if inv_take(kind) {
@@ -5357,20 +5348,7 @@ pub fn main() {
                     player.selected = held_item();
                 }
 
-                // Fishing: a cast line counts down to a bite, then lands a fish.
-                // Switching off the rod reels in (cancels the cast).
-                if player.selected == FISHING_ROD {
-                    if cast_t > 0 {
-                        cast_t = cast_t.saturating_sub(sim_n as u16);
-                        if cast_t == 0 {
-                            inv_give(RAW_FISH, 1);
-                            wear_item(&mut player, FISHING_ROD);
-                            sfx::splash();
-                        }
-                    }
-                } else {
-                    cast_t = 0;
-                }
+                fishing::update(&mut player, use_pressed && !used && menu == 0, sim_n);
 
                 // Loot from mobs killed this frame, dropped where they died rather
                 // than teleported into the pack. Passives yield RAW MEAT (cookable
@@ -5634,7 +5612,9 @@ pub fn main() {
             picklab::look(&player);
             #[cfg(feature = "pick-lab")]
             picklab::record(frame, &pick, target.map_or(-1, |t| t as i32), mine_progress);
-            draw_pick_outline(&cam, pick);
+            if !fishing::draw_line(&cam) {
+                draw_pick_outline(&cam, pick);
+            }
             // Minecraft puts the destroy stage ON the block you are hitting. Ours
             // only had an 18px bar under the crosshair, which is nearly subliminal at
             // 320x240 and keeps your eye off the block.
@@ -7167,6 +7147,7 @@ fn reset_game_state() {
     weather::reset();
     sleep::cancel();
     bow::reset();
+    fishing::reset();
     unsafe {
         crate::vehicle::reset();
         starter_kit();
@@ -11691,6 +11672,7 @@ fn render_mobs(cam: &Camera) {
         }
     }
     render_arrows(cam, &mut count);
+    fishing::render(cam, &mut count);
     crate::vehicle::render(cam, &mut count);
     tnt::render(cam, &mut count);
 }
@@ -16411,7 +16393,7 @@ fn icon_tile(item: u8) -> u8 {
         RAW_MEAT => tex::T_I_RAW_MEAT,
         COOKED_MEAT => tex::T_I_STEAK,
         BREAD => tex::T_I_BREAD,
-        RAW_FISH => tex::T_I_RAW_MEAT,
+        RAW_FISH => tex::T_I_RAW_FISH,
         BOAT => tex::T_I_BOAT,
         MINECART => tex::T_I_MINECART,
         RAIL => tex::T_I_RAIL,

@@ -12,18 +12,18 @@ use psx_vram::{upload_bytes, Clut, Color555, TextureDepth, TexturePage, VramRect
 pub const TILE: usize = 16;
 const TILES_PER_ROW: usize = 16;
 // Eight full rows of 16 (seven until the armour icons, five before the second
-// icon set), plus row 8's fourteen extra tiles (boats, minecarts, rails, the placed
+// icon set), plus row 8's fifteen extra tiles (boats, minecarts, rails, the placed
 // furnace face, the fence gate, and the repeater's top and the repeater and
 // button icons, a sticky piston's face and
-// icon, the two pressure plates' icons, the lodestone
-// and the compass). The atlas sits at VRAM (384,0); a 4bpp page
+// icon, the two pressure plates' icons, the lodestone,
+// the compass and the raw fish). The atlas sits at VRAM (384,0); a 4bpp page
 // is 256x256 texels, so the page could hold SIXTEEN rows (256 tiles). The original
 // 128 tiles fill the main CLUT band at y=256..511 exactly; the extra tiles park
-// their opaque/alpha CLUTs in free columns x=400..623 at rows 256/257, clear of
+// their opaque/alpha CLUTs in free columns x=400..639 at rows 256/257, clear of
 // the portal bank strip (row 430) and colored wool (x=640..655, y=256..270).
 // Everything here stays clear of the framebuffers (x<320) and font page (x=320).
 pub const BASE_TILES: usize = 128;
-pub const TILE_COUNT: usize = 142;
+pub const TILE_COUNT: usize = 143;
 
 /// Colored wool uses the one wool tile with its own CLUT per color. White is
 /// the tile's own CLUT, so the other 15 colors are extra material rows past
@@ -264,6 +264,7 @@ pub const T_I_PLATE_S: u8 = 138; // stone pressure plate icon
 pub const T_I_PLATE_W: u8 = 139; // wooden pressure plate icon
 pub const T_LODESTONE: u8 = 140; // cut stone around an iron eye
 pub const T_I_COMPASS: u8 = 141; // compass item/hotbar icon
+pub const T_I_RAW_FISH: u8 = 142; // raw fish item/hotbar icon
 
 // VRAM placement: framebuffers own x<320, the font page sits at x=320, so the
 // next free 4-bit page column is x=384. CLUTs live in the band at y=256.
@@ -915,7 +916,7 @@ fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
             p[5] = (110, 80, 46);
             p[6] = (230, 230, 236);
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_COMPASS => {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_RAW_FISH => {
             if let Some(icon) = icon_of(tile) {
                 let mut i = 0;
                 while i < 8 {
@@ -1305,7 +1306,7 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
             }
             0
         }
-        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_COMPASS => match icon_of(tile) {
+        T_I_COAL..=T_I_BOW | T_I_BUCKET..=ICON2_LAST | T_I_BOAT..=T_I_RAIL | T_FURNACE..=T_I_RAW_FISH => match icon_of(tile) {
             Some(icon) => {
                 let b = icon.px[y * 8 + x / 2];
                 if x & 1 == 0 {
@@ -2172,6 +2173,7 @@ fn icon_of(tile: u8) -> Option<&'static Icon> {
         T_I_PLATE_W => Some(&I_PLATE_W),
         T_LODESTONE => Some(&I_LODESTONE),
         T_I_COMPASS => Some(&I_COMPASS),
+        T_I_RAW_FISH => Some(&I_RAW_FISH),
         T_FURNACE => Some(&I_FURNACE),
         _ => None,
     }
@@ -3439,6 +3441,37 @@ const I_LODESTONE: Icon = icon(
         b"1243332232333423",
         b"1244444444444423",
         b"2333333333333333",
+    ],
+);
+/// A raw fish.
+const I_RAW_FISH: Icon = icon(
+    [
+        (34, 60, 78),
+        (74, 122, 142),
+        (124, 172, 184),
+        (204, 222, 218),
+        (240, 214, 120),
+        (16, 18, 24),
+        (0, 0, 0),
+        (0, 0, 0),
+    ],
+    [
+        b"................",
+        b"................",
+        b"................",
+        b"......1111......",
+        b"...111555511..1.",
+        b"..1222222222112.",
+        b".12622233222221.",
+        b".12222333333221.",
+        b".14443333333221.",
+        b"..1444444443121.",
+        b"...11444441.112.",
+        b".....155511...1.",
+        b"......111.......",
+        b"................",
+        b"................",
+        b"................",
     ],
 );
 /// A compass.
