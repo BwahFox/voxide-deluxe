@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0-pre2 (not published)
+## 1.5.0-pre2 | 2026-12-30
 
 - **See much farther.** Past the detailed blocks the land goes on, up to 160
   blocks away, as plain shapes in the average colour of their blocks: hills,
