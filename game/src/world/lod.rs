@@ -116,6 +116,10 @@ static mut TILE_COL: [u8; if ON { 256 } else { 1 }] = [0; if ON { 256 } else { 1
 /// How far into the haze a slot of the table is, 0..=4096.
 static mut HAZE: [u16; OT_LEN] = [0; OT_LEN];
 
+/// The first colours are those of the blocks that shine, lumistone and lava:
+/// night and rock over them do not dim these, and no other block shares them.
+const GLOWS: usize = 2;
+
 /// The colours of crowns and trunks.
 static mut LEAF: u8 = 0;
 static mut BARK: u8 = 0;
@@ -162,7 +166,14 @@ pub fn covered(cave: u8) {
 #[inline(never)]
 fn colour(c: [u8; 3]) -> u8 {
     unsafe {
-        let (mut best, mut at, mut i) = (u32::MAX, 0, 0);
+        if NCOL == 0 {
+            BASE[0] = tile_rgb(crate::face_material(crate::LUMISTONE, 2));
+            BASE[1] = tile_rgb(crate::face_material(LAVA, 2));
+            NCOL = GLOWS;
+            relight_one(0);
+            relight_one(1);
+        }
+        let (mut best, mut at, mut i) = (u32::MAX, 0, GLOWS);
         while i < NCOL {
             let b = BASE[i];
             // Green alone settles most.
@@ -236,7 +247,9 @@ fn relight_one(i: usize) {
         let mut s = 0;
         while s < 3 {
             let mut t = crate::face_tint([2, 0, 4][s]);
-            if UNDER {
+            if i < GLOWS {
+                t = (128, 128, 128);
+            } else if UNDER {
                 // As dark as the near blocks no daylight gets to.
                 let k = crate::SKY_SCALE[0];
                 let dim = |c: u8| (c as u32 * k / 128) as u8;
@@ -560,7 +573,12 @@ static mut JOB: Job = Job {
     kept: 0,
 };
 static mut PEEK: crate::edits::pages::Peek = crate::edits::pages::Peek::new();
-const TREES: usize = if ON { 32 } else { 1 };
+const TREES: usize = if ON { 48 } else { 1 };
+/// Marks a block of lumistone among the trees.
+const LAMP: u32 = 1 << 16;
+/// Where the edits being put on the ground have lumistone, as a tree's word.
+static mut LAMPS: [u16; TREES] = [0; TREES];
+static mut LAMPS_N: usize = 0;
 static mut KEPT: [u32; TREES] = [0; TREES];
 
 /// The generator wants its scratch: what was being built there starts over.
@@ -597,10 +615,11 @@ impl Out {
     }
 }
 
-/// The slots in the order their faces lie in `FACES`; one built again since has
-/// a later entry too.
-const ORDERS: usize = 2 * SLOTS;
-static mut ORDER: [(u16, u16); ORDERS] = [(0, 0); ORDERS];
+/// The slots in the order their faces lie in `FACES`, each at most once; `GONE`
+/// is where one was that has been built again since.
+const ORDERS: usize = SLOTS + 64;
+const GONE: u16 = 0xFFFF;
+static mut ORDER: [u16; ORDERS] = [0; ORDERS];
 static mut ORDERED: usize = 0;
 
 /// Close the gaps chunks that went away left.
@@ -610,15 +629,15 @@ fn compact() {
     unsafe {
         let (mut to, mut kept, mut i) = (0usize, 0, 0);
         while i < ORDERED {
-            let (s, start) = ORDER[i];
+            let s = ORDER[i];
             i += 1;
-            let r = &mut RING[s as usize];
-            if r.level == NONE || r.start != start {
+            if s == GONE || RING[s as usize].level == NONE {
                 continue;
             }
-            let (from, n) = (start as usize, count(r));
+            let r = &mut RING[s as usize];
+            let (from, n) = (r.start as usize, count(r));
             r.start = to as u16;
-            ORDER[kept] = (s, to as u16);
+            ORDER[kept] = s;
             kept += 1;
             if from != to {
                 let mut k = 0;
@@ -653,7 +672,7 @@ fn highest(s: &Slot) -> u8 {
             f += 1;
             top = top.max(match k {
                 0 => w >> 12 & 0xFF,
-                5 if unsafe { !UNDER } => (w >> 8) + 6,
+                5 if unsafe { !UNDER } => (w >> 8 & 0xFF) + 6,
                 5 => w >> 12 & 0xFF,
                 _ => (w >> 10 & 127) + (w >> 17 & 127),
             });
@@ -672,7 +691,14 @@ fn finish(j: &mut Job) {
         let s = at(cx, cz);
         RING[s] = Slot { cx: cx as i16, cz: cz as i16, start: USED as u16, n: j.n, level: j.level, stale: false, top: 0 };
         RING[s].top = highest(&RING[s]);
-        ORDER[ORDERED] = (s as u16, USED as u16);
+        let mut i = 0;
+        while i < ORDERED {
+            if ORDER[i] == s as u16 {
+                ORDER[i] = GONE;
+            }
+            i += 1;
+        }
+        ORDER[ORDERED] = s as u16;
         ORDERED += 1;
         USED = j.out.at;
         j.phase = IDLE;
@@ -791,6 +817,7 @@ fn step(j: &mut Job) -> bool {
                 if !crate::mode::alpha() || crate::mode::sky() || crate::mode::flat() || chamber_tick(cx, cz, 16) {
                     (*core::ptr::addr_of_mut!(PEEK)).start(DIM_OVERWORLD, cx, cz);
                     j.any = false;
+                    LAMPS_N = 0;
                     j.phase = EDITED;
                 }
             }
@@ -814,6 +841,7 @@ fn step(j: &mut Job) -> bool {
                     }
                     (*core::ptr::addr_of_mut!(PEEK)).start(DIM_OVERWORLD, cx, cz);
                     j.any = false;
+                    LAMPS_N = 0;
                     j.phase = EDITED;
                 }
             }
@@ -903,6 +931,12 @@ fn block_colour(b: u8, side: usize) -> u8 {
     if b == AIR || matches!(crate::shape::solid(b), crate::shape::Solid::No) && !is_water(b) && !is_lava(b) {
         return 0;
     }
+    if b == crate::LUMISTONE {
+        return 1;
+    }
+    if is_lava(b) {
+        return 2;
+    }
     tile_colour(crate::face_material(b, [2, 0][side])) + 1
 }
 /// `block_colour` of every block, worked out once.
@@ -987,6 +1021,10 @@ fn edited(j: &mut Job) -> bool {
                 return;
             }
             hi = hi.max((top + 2).min(CHU));
+            if v == crate::LUMISTONE && LAMPS_N < TREES {
+                LAMPS[LAMPS_N] = ((a[0] & 15) | (a[2] & 15) << 4) as u16 | (y as u16) << 8;
+                LAMPS_N += 1;
+            }
             while y <= top {
                 let mut z = a[2];
                 while z <= b[2] {
@@ -1015,6 +1053,27 @@ fn edited(j: &mut Job) -> bool {
             }
             i += 1;
         }
+        let mut i = 0;
+        while !UNDER && i < LAMPS_N && kept < TREES {
+            let w = LAMPS[i] as u32;
+            let (x, z) = ((w & 15) as usize, (w >> 4 & 15) as usize);
+            let k = lidx(x, (w >> 8) as usize, z);
+            // Still there, and to be seen from some side.
+            if blk[k] == crate::LUMISTONE
+                && (x == 0
+                    || x == 15
+                    || z == 0
+                    || z == 15
+                    || blk[k - 1] == AIR
+                    || blk[k + 1] == AIR
+                    || blk[k - CWU] == AIR
+                    || blk[k + CWU] == AIR)
+            {
+                KEPT[kept] = w | LAMP;
+                kept += 1;
+            }
+            i += 1;
+        }
         j.kept = kept;
         true
     }
@@ -1032,13 +1091,23 @@ static mut MIXED: [(u32, u8); if ON { 32 } else { 1 }] = [(0, 0); if ON { 32 } e
 fn mix(c: &[u8; 16], n: usize) -> u8 {
     unsafe {
         let (mut same, mut key, mut i) = (true, n as u32, 0);
+        let mut lights = [0usize; GLOWS];
         while i < n {
+            if c[i] as usize <= GLOWS {
+                lights[c[i] as usize - 1] += 1;
+            }
             same &= c[i] == c[0];
             key = (key ^ c[i] as u32).wrapping_mul(0x0101_4B35);
             i += 1;
         }
         if same {
             return c[0];
+        }
+        // A light in a fourth of it is what one sees of a cell. A single one in
+        // the open is a shape of its own (`LAMP`).
+        let g = (lights[1] > lights[0]) as usize;
+        if lights[g] * 4 >= n && (UNDER || lights[g] > 1) {
+            return g as u8 + 1;
         }
         let m = &mut *core::ptr::addr_of_mut!(MIXED[(key >> 24) as usize % MIXED.len()]);
         if m.0 != key {
@@ -1105,7 +1174,7 @@ fn cells(level: u32, y: usize) {
                         if t != 0 {
                             a[k] = t;
                             b[k] = BLOCK_COL[1][q];
-                            trunk |= q == WOOD as usize;
+                            trunk |= q == WOOD as usize || UNDER && t as usize <= GLOWS;
                             k += 1;
                         }
                         x += s;
@@ -2067,7 +2136,17 @@ fn stand<const NEAR: bool>(f: *const u32, n: usize, level: u8, eye: (i32, i32, i
         i += 1;
         let x = ((w & 15) << 6) as i32 + BLOCK / 2;
         let z = ((w >> 4 & 15) << 6) as i32 + BLOCK / 2;
-        let y = (w >> 8) << 6;
+        let y = (w >> 8 & 0xFF) << 6;
+        if w & LAMP != 0 {
+            // A block's middle, turned to the eye, and a little over its size so
+            // that the post or the wall it is in does not hide it.
+            let (h, k) = (pen.turn.0 * 5 / 16, pen.turn.1 * 5 / 16);
+            let (y0, y1) = (y << 16, (y + 68) << 16);
+            let shine = unsafe { LIT[0][0] };
+            let (l, r, m, q) = (sx(x - h), sx(x + h), sx(z - k), sx(z + k));
+            emit::<NEAR>([y1 | l, y1 | r, y0 | l, y0 | r], [m, q, m, q], shine, pen);
+            continue;
+        }
         let (y0, y1) = ((y + 3 * 64) << 16, (y + 5 * 64 + 40) << 16);
         let (x0, x1, z0, z1) = (sx(x - HALF), sx(x + HALF), (z - HALF) as u32, (z + HALF) as u32);
         let (leaf, bark) = (pen.leaf, pen.bark);

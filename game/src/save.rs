@@ -996,21 +996,23 @@ const BUF_LEN: usize = if MAX_PAYLOAD + REGION_HDR > MAX_DEMO_LEN {
 const _: () = assert!(MAX_PAYLOAD <= MAX_DEMO_LEN, "a full world has to fit the card");
 static mut BUF: [u8; BUF_LEN] = [0; BUF_LEN];
 
-/// Use one card type for worlds and settings so the guest links one filesystem reader.
-pub(super) fn card() -> Card<HardwareCard> {
-    Card::new(HardwareCard::new(Slot::One))
+/// Use one card type for everything read, with or without a bar, so the guest
+/// links one filesystem reader (5.7 KB each).
+pub(super) fn card() -> Card<PacedCard<'static>> {
+    Card::new(PacedCard { dev: HardwareCard::new(Slot::One), frames: 0, total: 0, last_draw: 0, tick: None })
 }
 
 /// A card whose frame reads report progress, so the loading screen keeps
 /// turning while a big world comes back. `Card::read` spins the drive frame by
 /// frame with nothing drawn between them, and a still screen for a
 /// fourteen-block read reads as a crash.
-struct PacedCard<'a> {
+pub(super) struct PacedCard<'a> {
     dev: HardwareCard,
     frames: u32,
     total: u32,
     last_draw: u32,
-    tick: &'a mut dyn FnMut(usize, usize),
+    /// None: nothing is drawn.
+    tick: Option<&'a mut dyn FnMut(usize, usize)>,
 }
 
 impl<'a> PacedCard<'a> {
@@ -1020,7 +1022,7 @@ impl<'a> PacedCard<'a> {
             frames: 0,
             total: 0,
             last_draw: psx_rt::interrupts::vblank_count().wrapping_sub(PACE_DRAW_VBLANKS),
-            tick,
+            tick: Some(tick),
         }
     }
 
@@ -1034,6 +1036,7 @@ impl<'a> PacedCard<'a> {
     /// Report how far the read has got, at most every few vblanks: each report
     /// costs a whole frame flip, and the read itself is slower than that.
     fn note(&mut self) {
+        let Some(tick) = self.tick.as_mut() else { return };
         self.frames += 1;
         let now = psx_rt::interrupts::vblank_count();
         if now.wrapping_sub(self.last_draw) < PACE_DRAW_VBLANKS {
@@ -1041,7 +1044,7 @@ impl<'a> PacedCard<'a> {
         }
         self.last_draw = now;
         let done = (self.frames * FRAME_SIZE as u32).min(self.total);
-        (self.tick)(done as usize, self.total as usize);
+        tick(done as usize, self.total as usize);
     }
 }
 
