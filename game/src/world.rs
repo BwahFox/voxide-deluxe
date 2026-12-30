@@ -8125,6 +8125,18 @@ fn fc_flush() {
     }
 }
 
+/// viewrect::chunk_seen for this camera and screen.
+#[inline(always)]
+fn chunk_seen(cam: &Camera, zc: i32, xc: i32) -> bool {
+    crate::viewrect::chunk_seen(
+        (zc, xc),
+        (cam.y, CH * BLOCK - cam.y),
+        (cam.sp, cam.cp),
+        (crate::proj_cx() as i32, PROJ_H),
+        BLOCK,
+    )
+}
+
 /// Emit every cached face of every loaded chunk that passes a cheap distance
 /// + frustum cull, in mesh order, through `crate::emit_faces` (see
 /// chunk_faces). Returns the number of faces iterated.
@@ -8153,9 +8165,7 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
             let dzb = ccz - cam.z;
             let zc = ((dxb * cam.sy) + (dzb * cam.cy)) >> 12; // forward
             let xc = ((dxb * cam.cy) - (dzb * cam.sy)) >> 12; // right
-            let visible = zc >= -chunk_r
-                && zc - chunk_r <= FAR_Z
-                && (zc <= 0 || (xc.abs() - chunk_r) <= zc * crate::proj_cx() as i32 / PROJ_H);
+            let visible = zc - chunk_r <= FAR_Z && chunk_seen(cam, zc, xc);
             // A far-LOD chunk holds only its top plates and the skirts between
             // height steps: few faces, and the skirts ARE its silhouette, so
             // they draw to the far plane. A near chunk's terrain sides stop at
@@ -8626,10 +8636,7 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, shapes: bool, mut e
                 let zc = ((dxb * cam.sy) + (dzb * cam.cy)) >> 12; // forward depth
                 let xc = ((dxb * cam.cy) - (dzb * cam.sy)) >> 12; // right
                                                                   // Near, ahead, and within the horizontal FOV cone (+ chunk half-extent).
-                if zc >= -chunk_r
-                    && zc - chunk_r <= PLANT_FAR
-                    && (zc <= 0 || (xc.abs() - chunk_r) <= zc * crate::proj_cx() as i32 / PROJ_H)
-                {
+                if zc - chunk_r <= PLANT_FAR && chunk_seen(cam, zc, xc) {
                     let ox = cx * CW * BLOCK;
                     let oz = cz * CW * BLOCK;
                     let mut k = 0;
