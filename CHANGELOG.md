@@ -31,6 +31,11 @@
   turned up in the pack by itself. Raw fish has a picture of its own.
 - **Ladders let you off at the top.** Climbing stopped a hair below the block the
   ladder leads to, so you hung there instead of stepping onto it.
+- **Footsteps** sound when you set off and on every block you walk onto, not at
+  a distance of their own; crossing a corner is one step.
+- **Demos follow your own settings** for view bobbing and the 30 FPS limit. They
+  kept the recorder's bobbing and ignored the limit. A demo recorded with bobbing
+  on could also come out differently where frames were skipped.
 - **A new player starts at the world's spawn**, not where the save's player stood.
 - **View bobbing works.** One sway took 192 blocks of walking, so all it did was
   tilt the view. It now has Minecraft's timing and movement, and the hand moves
@@ -79,11 +84,6 @@ Before 1.5.0 is released:
       say CARD REMOVED, keep the world, and save when tried again).
 - [ ] Push `main` and `pc-port`; GitHub's demo audit must pass with DEMO8's new
       tape.
-- **Footsteps** sound when you set off and on every block you walk onto, not at
-  a distance of their own; crossing a corner is one step.
-- **Demos follow your own settings** for view bobbing and the 30 FPS limit. They
-  kept the recorder's bobbing and ignored the limit. A demo recorded with bobbing
-  on could also come out differently where frames were skipped.
 
 ## 1.4.0 | 2026-12-28
 
