@@ -126,10 +126,36 @@ pub static mut BUILT: u32 = 0;
 /// Faces looked at, for `tell`.
 static mut SEEN: u32 = 0;
 
-/// Is the far view up? Not underground, not off the overworld.
+/// Is the far view up? Not off the overworld.
 #[inline]
 pub fn showing() -> bool {
-    ON && dimension() == DIM_OVERWORLD && unsafe { crate::CAVE } < crate::CAVE_SOLID
+    ON && dimension() == DIM_OVERWORLD
+}
+
+/// Underground the far shapes are the caves', from inside: floors, walls and
+/// roofs. There is one ring for the two, so going under or coming up builds it
+/// anew.
+static mut UNDER: bool = false;
+/// Chunks of caves each way.
+const DEEP: i32 = num(option_env!("VOXIDE_LOD_DEEP"), 4) as i32;
+#[inline]
+pub fn under() -> bool {
+    ON && unsafe { UNDER }
+}
+
+/// How enclosed the camera is (`CAVE`), each frame. Coming up takes longer than
+/// going down, so that a cave's mouth does not flip it.
+pub fn covered(cave: u8) {
+    if !ON {
+        return;
+    }
+    unsafe {
+        let now = dimension() == DIM_OVERWORLD && if UNDER { cave >= 32 } else { cave >= crate::CAVE_SOLID };
+        if now != UNDER {
+            UNDER = now;
+            empty();
+        }
+    }
 }
 
 /// The nearest colour there is, or a new one.
@@ -209,7 +235,13 @@ fn relight_one(i: usize) {
         let c = BASE[i];
         let mut s = 0;
         while s < 3 {
-            let t = crate::face_tint([2, 0, 4][s]);
+            let mut t = crate::face_tint([2, 0, 4][s]);
+            if UNDER {
+                // As dark as the near blocks no daylight gets to.
+                let k = crate::SKY_SCALE[0];
+                let dim = |c: u8| (c as u32 * k / 128) as u8;
+                t = (dim(t.0), dim(t.1), dim(t.2));
+            }
             let m = |c: u8, t: u8| (c as u32 * t as u32 / 128).min(255);
             LIT[s][i] = 0x2800_0000 | m(c[0], t.0) | m(c[1], t.1) << 8 | m(c[2], t.2) << 16;
             s += 1;
@@ -232,8 +264,11 @@ pub fn relight() {
             i += 1;
         }
         // Clear to a third of the way, then evenly into the haze.
-        let from = OT_LEN as i32 * 10 / 32;
-        let to = FAR * ZSF4 / 1024;
+        let (from, to) = if UNDER {
+            (CW * BLOCK * ZSF4 / 1024, (DEEP * CW + 8) * BLOCK * ZSF4 / 1024)
+        } else {
+            (OT_LEN as i32 * 10 / 32, FAR * ZSF4 / 1024)
+        };
         let mut i = 0;
         while i < OT_LEN {
             HAZE[i] = ((i as i32 - from).max(0) * 4096 / (to - from)).min(4096) as u16;
@@ -279,6 +314,16 @@ pub fn forget() {
     if ON {
         unsafe {
             CAP = 0;
+        }
+        empty();
+    }
+}
+
+/// Nothing is built.
+#[optimize(size)]
+fn empty() {
+    if ON {
+        unsafe {
             JOB.phase = IDLE;
             ORDERED = 0;
             let mut i = 0;
@@ -316,7 +361,7 @@ fn at(cx: i32, cz: i32) -> usize {
 /// log2 of the cell width for a chunk `d` chunks away.
 #[inline]
 fn level_for(d: i32) -> u8 {
-    if d <= 2 {
+    if d <= 2 || under() {
         1
     } else if d <= 5 {
         2
@@ -406,6 +451,9 @@ pub fn build_until(end: u32, hard: u32) {
 #[cfg(feature = "perf-bench")]
 static mut COST: [u32; PHASES] = [0; PHASES];
 
+/// Which way the camera looked last (q12).
+static mut LOOK: (i32, i32) = (0, 4096);
+
 /// The chunk to build next.
 #[inline(never)]
 #[optimize(size)]
@@ -414,17 +462,19 @@ fn next(px: i32, pz: i32) -> Option<(i32, i32, u8)> {
         let calm = psx_rt::interrupts::vblank_count().wrapping_sub(TOUCHED) > SETTLE;
         let mut waiting = false;
         let (mut best, mut bx, mut bz) = (i32::MAX, 0, 0);
-        let mut j = -R;
-        while j <= R {
-            let mut i = -R;
-            while i <= R {
+        let r = if UNDER { DEEP } else { R };
+        let mut j = -r;
+        while j <= r {
+            let mut i = -r;
+            while i <= r {
                 let d = i.abs().max(j.abs());
                 let s = &RING[at(px + i, pz + j)];
                 let mine = s.level != NONE && s.cx as i32 == px + i && s.cz as i32 == pz + j;
                 let l = level_for(d);
                 // A finer one than needed can stay; a missing one goes first.
                 let want = if !mine {
-                    d
+                    // Caves take long to build: those in front go first.
+                    if UNDER && d > 0 && i * LOOK.0 + j * LOOK.1 < 0 { d + 8 } else { d }
                 } else if s.level > l || s.stale && calm {
                     d + 64
                 } else {
@@ -475,8 +525,12 @@ const EDITED: u8 = 9;
 const CELLS: u8 = 10;
 const CELL_TOPS: u8 = 11;
 const CELL_SIDES: u8 = 12;
+/// Underground only: the generator's tunnels, its rooms, and the roofs.
+const CAVES: u8 = 13;
+const ROOMS: u8 = 14;
+const ROOFS: u8 = 15;
 #[cfg(feature = "perf-bench")]
-const PHASES: usize = 13;
+const PHASES: usize = 16;
 
 struct Job {
     phase: u8,
@@ -599,7 +653,8 @@ fn highest(s: &Slot) -> u8 {
             f += 1;
             top = top.max(match k {
                 0 => w >> 12 & 0xFF,
-                5 => (w >> 8) + 6,
+                5 if unsafe { !UNDER } => (w >> 8) + 6,
+                5 => w >> 12 & 0xFF,
                 _ => (w >> 10 & 127) + (w >> 17 & 127),
             });
         }
@@ -648,6 +703,7 @@ fn step(j: &mut Job) -> bool {
                     compact();
                 }
                 j.out = Out { at: USED, n: 0 };
+                j.n = [0; KINDS];
                 j.row = 0;
                 noise(cx * CW, cz * CW, level);
                 j.phase = GROUND;
@@ -658,7 +714,14 @@ fn step(j: &mut Job) -> bool {
                 if j.row == n + 2 {
                     j.row = 0;
                     let built = (*core::ptr::addr_of!(crate::EDITS)).near_chunk(DIM_OVERWORLD, cx, cz);
-                    j.phase = if built { CLEAR } else { TOPS };
+                    j.phase = if UNDER {
+                        if built || !crate::mode::flat() { CLEAR } else { ROOFS }
+                    } else if built {
+                        CLEAR
+                    } else {
+                        TOPS
+                    };
+                    (j.lo, j.hi) = (0, 1);
                 }
             }
             TOPS => {
@@ -701,6 +764,34 @@ fn step(j: &mut Job) -> bool {
                 if j.row == CWU {
                     j.row = 0;
                     j.phase = PLANT;
+                    if UNDER {
+                        let mut i = 0;
+                        while i < CWU * CWU {
+                            GEN_H[i] = TOP[((i / CWU >> level) + 1) * GRID_N + (i % CWU >> level) + 1] as i16;
+                            i += 1;
+                        }
+                        CAVE_I = 0;
+                        CAVE_T = -1;
+                        j.phase = CAVES;
+                    }
+                }
+            }
+            CAVES => {
+                if crate::mode::flat() || cave_tick(cx, cz, 24) {
+                    chamber_init(cx, cz);
+                    let mut k = 0;
+                    while k < 64 {
+                        HIGH[k] = TOP[((k >> 3) + 1) * GRID_N + (k & 7) + 1];
+                        k += 1;
+                    }
+                    j.phase = ROOMS;
+                }
+            }
+            ROOMS => {
+                if !crate::mode::alpha() || crate::mode::sky() || crate::mode::flat() || chamber_tick(cx, cz, 16) {
+                    (*core::ptr::addr_of_mut!(PEEK)).start(DIM_OVERWORLD, cx, cz);
+                    j.any = false;
+                    j.phase = EDITED;
                 }
             }
             PLANT => {
@@ -729,20 +820,25 @@ fn step(j: &mut Job) -> bool {
             EDITED => {
                 if edited(j) {
                     j.row = j.lo;
-                    j.phase = if j.any { CELLS } else { TOPS };
-                    if !j.any {
+                    j.phase = if j.any || UNDER { CELLS } else { TOPS };
+                    if !j.any && !UNDER {
                         j.row = 0;
                     }
                 }
             }
             CELLS => {
-                let to = (j.row + 1).min(j.hi);
+                let to = (j.row + if UNDER { 3 } else { 1 }).min(j.hi);
                 while j.row < to {
                     cells(level, j.row);
+                    if UNDER {
+                        sift(j.row);
+                    }
                     j.row += 1;
                 }
                 if j.row == j.hi {
-                    highs(j.lo, j.hi);
+                    if !UNDER {
+                        highs(j.lo, j.hi);
+                    }
                     j.row = j.lo;
                     j.phase = CELL_TOPS;
                 }
@@ -750,13 +846,28 @@ fn step(j: &mut Job) -> bool {
             CELL_TOPS => {
                 let to = (j.row + 4).min(j.hi - 1);
                 while j.row < to {
-                    tops(&mut j.out, level, j.row);
+                    if !UNDER || meet(&ROCK[j.row], &VOID[j.row + 1]) {
+                        tops(&mut j.out, level, j.row, false);
+                    }
                     j.row += 1;
                 }
                 if j.row == j.hi - 1 {
                     j.n[0] = j.out.end();
                     j.row = 0;
                     j.phase = CELL_SIDES;
+                }
+            }
+            ROOFS => {
+                let to = (j.row + 4).min(j.hi - 1);
+                while j.row < to {
+                    if meet(&ROCK[j.row + 1], &VOID[j.row]) {
+                        tops(&mut j.out, level, j.row, true);
+                    }
+                    j.row += 1;
+                }
+                if j.row == j.hi - 1 {
+                    j.n[5] = j.out.end();
+                    finish(j);
                 }
             }
             _ => {
@@ -766,7 +877,10 @@ fn step(j: &mut Job) -> bool {
                 if j.row % n == 0 {
                     j.n[1 + dir] = j.out.end();
                 }
-                if j.row == 4 * n {
+                if j.row == 4 * n && UNDER {
+                    j.row = j.lo;
+                    j.phase = ROOFS;
+                } else if j.row == 4 * n {
                     let mut i = 0;
                     while i < j.kept {
                         j.out.put(KEPT[i]);
@@ -813,7 +927,7 @@ fn clear(j: &mut Job, n: usize) {
             z += 1;
         }
         // A pit is looked into this far.
-        j.lo = lo.saturating_sub(12);
+        j.lo = if UNDER { 0 } else { lo.saturating_sub(12) };
         j.hi = (hi + 2).min(CHU);
         let blk = &mut *core::ptr::addr_of_mut!(GEN_SCRATCH);
         blk[j.lo * CWU * CWU..].fill(AIR);
@@ -1032,12 +1146,74 @@ fn highs(lo: usize, hi: usize) {
 /// One past the highest filled cell of each column.
 static mut HIGH: [u8; 64] = [0; 64];
 
+/// Underground: which cells of each row are solid, and which are empty inside
+/// the land. Most of it is rock through and through, with nothing to show.
+static mut ROCK: [[u32; 2]; if ON { CHU } else { 1 }] = [[0; 2]; if ON { CHU } else { 1 }];
+static mut VOID: [[u32; 2]; if ON { CHU } else { 1 }] = [[0; 2]; if ON { CHU } else { 1 }];
+
+/// Has the first of the two rows a cell where the second has one?
+#[inline]
+fn meet(a: &[u32; 2], b: &[u32; 2]) -> bool {
+    (a[0] & b[0]) | (a[1] & b[1]) != 0
+}
+
+#[inline(never)]
+fn sift(y: usize) {
+    unsafe {
+        let blk = &*core::ptr::addr_of!(GEN_SCRATCH);
+        let (mut rock, mut void) = ([0u32; 2], [0u32; 2]);
+        let mut k = 0;
+        while k < 64 {
+            let bit = 1u32 << (k & 31);
+            if blk[y * 256 + k] != 0 {
+                rock[k >> 5] |= bit;
+            } else if (y as u8) < HIGH[k] {
+                void[k >> 5] |= bit;
+            }
+            k += 1;
+        }
+        ROCK[y] = rock;
+        VOID[y] = void;
+    }
+}
+
+/// The cells of row `y` in plane `p` with a side to show that way, a bit each.
+#[inline]
+fn bare(y: usize, dir: usize, p: usize) -> u32 {
+    unsafe {
+        let v = &VOID[y];
+        if v[0] | v[1] == 0 {
+            return 0;
+        }
+        let r = &ROCK[y];
+        if dir < 2 {
+            let q = if dir == 0 { p + 1 } else { p.wrapping_sub(1) };
+            if q > 7 {
+                return 0;
+            }
+            // A bit from each byte.
+            let four = |i: usize| ((r[i] >> p & v[i] >> q & 0x0101_0101).wrapping_mul(0x0102_0408)) >> 24 & 15;
+            four(0) | four(1) << 4
+        } else {
+            let q = if dir == 2 { p + 1 } else { p.wrapping_sub(1) };
+            if q > 7 {
+                return 0;
+            }
+            r[p >> 2] >> ((p & 3) * 8) & v[q >> 2] >> ((q & 3) * 8) & 0xFF
+        }
+    }
+}
+
 /// Is an empty cell in the open: nothing over it, or over one beside it?
 #[inline]
 fn open(i: usize, j: usize, n: usize, y: usize) -> bool {
     unsafe {
         let k = j * 8 + i;
         let y = y as u8;
+        if UNDER {
+            // What is empty inside the land.
+            return y < HIGH[k];
+        }
         HIGH[k] <= y
             || i == 0
             || j == 0
@@ -1051,7 +1227,7 @@ fn open(i: usize, j: usize, n: usize, y: usize) -> bool {
 }
 
 #[inline(never)]
-fn tops(out: &mut Out, level: u32, y: usize) {
+fn tops(out: &mut Out, level: u32, y: usize, roof: bool) {
     unsafe {
         let blk = &*core::ptr::addr_of!(GEN_SCRATCH);
         let n = CWU >> level;
@@ -1063,8 +1239,10 @@ fn tops(out: &mut Out, level: u32, y: usize) {
             let mut i = 0;
             while i < n {
                 let k = j * 8 + i;
-                let c = blk[y * 256 + k];
-                if c != 0 && blk[(y + 1) * 256 + k] == 0 && open(i, j, n, y + 1) {
+                // The block with the face and the empty one: under it for a roof.
+                let (at, by) = if roof { (y + 1, y) } else { (y, y + 1) };
+                let c = blk[at * 256 + k];
+                if c != 0 && blk[by * 256 + k] == 0 && open(i, j, n, by) {
                     show[k] = c;
                     any = true;
                 }
@@ -1139,6 +1317,10 @@ fn sides(out: &mut Out, level: u32, lo: usize, hi: usize, dir: usize, p: usize) 
             if c == 0 {
                 return 0;
             }
+            if UNDER {
+                // `bare` has looked.
+                return if bare(y, dir, p) >> a & 1 != 0 { c } else { 0 };
+            }
             let shut = if p == edge {
                 // The next chunk's ground, as the noise has it.
                 let g = if dir < 2 {
@@ -1156,10 +1338,17 @@ fn sides(out: &mut Out, level: u32, lo: usize, hi: usize, dir: usize, p: usize) 
         // Rects still growing upward: where along, how long, colour, from
         // which row. One can start at each cell.
         let mut grow = [(0u8, 0u8, 0u8); 8];
+        let mut growing = false;
         let mut y = lo;
         while y <= hi {
             let mut row = [0u8; 8];
-            if y < hi {
+            let nothing = UNDER && (y == hi || bare(y, dir, p) == 0);
+            if nothing && !growing {
+                y += 1;
+                continue;
+            }
+            growing = !nothing;
+            if y < hi && !nothing {
                 let mut a = 0;
                 while a < n {
                     row[a] = show(y, a);
@@ -1569,8 +1758,14 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
         // The middle of the eye's own chunk, in view space, and a chunk's step.
         let (mx, mz) = ((px * CW + CW / 2) * BLOCK - cam.x, (pz * CW + CW / 2) * BLOCK - cam.z);
         let (z0, x0) = ((mx * cam.sy + mz * cam.cy) >> 12, (mx * cam.cy - mz * cam.sy) >> 12);
+        LOOK = (cam.sy, cam.cy);
         let (sy, cy) = (cam.sy * (CW * BLOCK) >> 12, cam.cy * (CW * BLOCK) >> 12);
         let (px_n, pz_n) = (px.rem_euclid(n), pz.rem_euclid(n));
+        // There is little to draw underground.
+        let least = if UNDER { REACH_MIN + 1 } else { REACH_MIN };
+        if UNDER {
+            REACH = REACH.clamp(least, DEEP);
+        }
         // The clock above does not see everything: a frame waits for the last
         // one's picture before it draws, so a busy GPU takes from it too. So a
         // late frame, whatever made it so, takes time from the building, and
@@ -1581,7 +1776,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
                 LATE += 24;
                 if LATE > 60 {
                     LATE = 0;
-                    if REACH > REACH_MIN {
+                    if REACH > least {
                         REACH -= 1;
                         EASE -= EASE_STEP;
                     }
@@ -1608,7 +1803,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
                 if far > REACH {
                     break;
                 }
-                if far == REACH && far > REACH_MIN && crate::slack::busy() > limit {
+                if far == REACH && far > least && crate::slack::busy() > limit {
                     REACH -= 1;
                     ROOMY = 0;
                     break;
@@ -1786,21 +1981,8 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
         {
             SEEN += count(s) as u32;
         }
-        let mut end = f.add(s.n[0] as usize);
-        while f < end {
-            let w = *f;
-            f = f.add(1);
-            let y = (w >> 6 & 0x3FC0) as i32;
-            if y >= ey {
-                continue;
-            }
-            let (x0, z0) = ((w & 7) << 7, (w & 56) << 4);
-            let x1 = x0 + ((w & 0x1C0) << 1) + 128 + LAP;
-            let z1 = z0 + ((w & 0xE00) >> 2) + 128 + LAP;
-            let y = (y as u32) << 16;
-            let c = *lit.add((w >> 20) as usize);
-            emit::<NEAR>([y | x0, y | x1, y | x0, y | x1], [z0, z0, z1, z1], c, pen);
-        }
+        flats::<NEAR>(f, s.n[0] as usize, lit, false, ey, pen);
+        f = f.add(s.n[0] as usize);
         while kind < 4 {
             let n = s.n[1 + kind] as usize;
             let (e, plus) = (if kind < 2 { eye.0 } else { eye.2 }, kind & 1 == 0);
@@ -1811,7 +1993,7 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
                 continue;
             }
             let lit = core::ptr::addr_of!(LIT[1 + (kind >> 1)]) as *const u32;
-            end = f.add(n);
+            let end = f.add(n);
             while f < end {
                 let w = *f;
                 f = f.add(1);
@@ -1839,8 +2021,33 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
             kind += 1;
         }
         let n = s.n[5] as usize;
-        if n != 0 {
+        if n != 0 && UNDER {
+            let lit = core::ptr::addr_of!(LIT[1]) as *const u32;
+            flats::<NEAR>(f, n, lit, true, ey, pen);
+        } else if n != 0 {
             stand::<NEAR>(f, n, s.level, eye, pen);
+        }
+    }
+}
+
+/// Floors, or roofs: `n` of a chunk's level faces.
+#[inline(never)]
+unsafe fn flats<const NEAR: bool>(f: *const u32, n: usize, lit: *const u32, roof: bool, ey: i32, pen: &mut Pen) {
+    unsafe {
+        let (mut f, end) = (f, f.add(n));
+        while f < end {
+            let w = *f;
+            f = f.add(1);
+            let y = (w >> 6 & 0x3FC0) as i32;
+            if (y >= ey) != roof {
+                continue;
+            }
+            let (x0, z0) = ((w & 7) << 7, (w & 56) << 4);
+            let x1 = x0 + ((w & 0x1C0) << 1) + 128 + LAP;
+            let z1 = z0 + ((w & 0xE00) >> 2) + 128 + LAP;
+            let y = (y as u32) << 16;
+            let c = *lit.add((w >> 20) as usize);
+            emit::<NEAR>([y | x0, y | x1, y | x0, y | x1], [z0, z0, z1, z1], c, pen);
         }
     }
 }

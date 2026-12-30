@@ -1928,6 +1928,7 @@ fn cave_step(blk: &mut [u8; CHUNK_VOL]) -> bool {
 
 /// Carve up to `budget` steps of the in-flight chunk's cave network. Returns
 /// true when every wanderer has finished.
+#[inline(never)]
 fn cave_tick(cx: i32, cz: i32, budget: i32) -> bool {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     let mut n = budget;
@@ -2072,6 +2073,7 @@ fn chamber_init(cx: i32, cz: i32) {
 
 /// Carve up to `budget` columns of the in-flight chunk's rooms. Returns true
 /// when every candidate cell has been visited.
+#[inline(never)]
 fn chamber_tick(cx: i32, cz: i32, budget: i32) -> bool {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     let (x0, z0) = (cx * CW, cz * CW);

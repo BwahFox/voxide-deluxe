@@ -2106,7 +2106,7 @@ fn ramp_row(tint: (u8, u8, u8), ramp_t: &[i32; RAMP], ramp_f: &[(i32, i32, i32);
 fn refresh_mat_ccmd() {
     let fog = unsafe { FOG_RGB }; // already faded toward CAVE_FOG by the caller
                                   // The weather too: it tints the ground haze the far bands meet.
-    let key = unsafe { (LIGHT, fog, CAVE, rain_amount() << 8 | thunder_amount() | (world::lod::showing() as i32) << 20) };
+    let key = unsafe { (LIGHT, fog, CAVE, rain_amount() << 8 | thunder_amount() | (world::lod::showing() as i32) << 20 | (world::lod::under() as i32) << 21) };
     if unsafe { MAT_CCMD_KEY } == key {
         return;
     }
@@ -5454,6 +5454,7 @@ pub fn main() {
                 FOG_RGB = sky;
                 CAVE = cave;
             }
+            world::lod::covered(cave);
             if music::pick_due() {
                 music::start(false);
             }
