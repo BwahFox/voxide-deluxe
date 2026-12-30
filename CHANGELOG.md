@@ -123,8 +123,10 @@ Before 1.5.0 is released:
 
 - [ ] Play it on a real console: Castle Town, a long save, renaming, swapping
       cards between saves. Optional: only speed and the card can differ there.
-- [ ] PC: play online between two computers, and once over the internet; play
-      splitscreen in a real window with two gamepads.
+- [ ] PC: play splitscreen in a real window with two gamepads.
+
+Online play on the PC stays experimental and does not hold 1.5.0 back: it has
+only been tried with every program on one computer.
 
 ## 1.4.0 | 2026-12-28
 

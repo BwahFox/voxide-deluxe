@@ -127,7 +127,8 @@ world within the console's limits.
 
 ### Splitscreen
 
-SERVERS on the title is online play; `voxide-server`, which `make pc` builds too, hosts a world
+SERVERS on the title is online play, which is experimental: it has not been
+tried between two computers yet. `voxide-server`, which `make pc` builds too, hosts a world
 (`docs/PC-SERVER.md`).
 
 SPLITSCREEN on the title changes to the splitscreen game in the same window, and ONE
