@@ -648,15 +648,33 @@ struct CardState {
     /// 128 KiB image, so changing one frame is a seek + 128-byte write rather
     /// than rewriting/renaming the whole image on every card frame.
     file: Option<fs::File>,
+    /// The file at `path` is not a card: the slot is empty to the game.
+    foreign: bool,
+}
+
+/// Something is at `path` that is not a card image and not an empty file: it is
+/// somebody's, and never written to.
+fn not_a_card(path: &std::path::Path) -> bool {
+    match fs::metadata(path) {
+        Ok(m) => !m.is_file() || (m.len() != 131072 && m.len() != 0),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 impl CardState {
     fn open(path: PathBuf) -> Self {
+        let mut foreign = not_a_card(&path);
         let mut data = Box::new([0u8; 131072]);
-        if let Ok(bytes) = fs::read(&path) {
-            if bytes.len() == data.len() {
-                data.copy_from_slice(&bytes);
-            }
+        match fs::read(&path) {
+            Ok(bytes) if bytes.len() == data.len() => data.copy_from_slice(&bytes),
+            Ok(_) => {}
+            Err(e) => foreign |= e.kind() != std::io::ErrorKind::NotFound,
+        }
+        if foreign {
+            eprintln!(
+                "voxide: {} is not a 128 KB memory card image: playing without a card",
+                path.display()
+            );
         }
         let file = fs::metadata(&path)
             .ok()
@@ -667,12 +685,17 @@ impl CardState {
             data,
             dirty: false,
             file,
+            foreign,
         }
     }
 
     fn ensure_file(&mut self) -> bool {
         if self.file.is_some() {
             return true;
+        }
+        if self.foreign || not_a_card(&self.path) {
+            self.foreign = true;
+            return false;
         }
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -704,7 +727,7 @@ impl CardState {
     }
 
     fn write_frame(&mut self, frame: u16, bytes: &[u8; 128]) -> bool {
-        if frame >= 1024 {
+        if frame >= 1024 || self.foreign {
             return false;
         }
         let at = frame as usize * 128;
@@ -717,13 +740,16 @@ impl CardState {
                 }
             }
         }
+        if self.foreign {
+            return false;
+        }
         self.dirty = true;
         true
     }
 
     /// Fallback whole-image save (used only if incremental writes failed).
     fn save(&mut self) {
-        if !self.dirty {
+        if !self.dirty || self.foreign || not_a_card(&self.path) {
             return;
         }
         if let Some(parent) = self.path.parent() {
@@ -2646,7 +2672,7 @@ pub fn disc_read_sector(lba: u32, out: &mut [u8; 2048]) -> bool {
 
 pub fn card_read_frame(frame: u16, out: &mut [u8; 128]) -> bool {
     let h = host();
-    if frame >= 1024 {
+    if frame >= 1024 || h.card.foreign {
         return false;
     }
     let at = frame as usize * 128;
@@ -2808,6 +2834,32 @@ mod tests {
         let reopened = CardState::open(path);
         assert_eq!(reopened.data[3 * 128], 0xa5);
         assert_eq!(reopened.data[9 * 128], 0x3c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_card_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("voxide-not-a-card-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (n, len) in [1000usize, 131071, 131072 + 64, 8 << 20].into_iter().enumerate() {
+            let path = dir.join(format!("{n}.bin"));
+            let was = vec![7u8; len];
+            std::fs::write(&path, &was).unwrap();
+            let mut card = CardState::open(path.clone());
+            assert!(card.foreign);
+            assert!(!card.write_frame(3, &[1; 128]));
+            card.dirty = true;
+            card.save();
+            assert!(std::fs::read(&path).unwrap() == was);
+        }
+        // An empty file is a card not made yet, and a new path too.
+        let path = dir.join("empty.mcd");
+        std::fs::write(&path, b"").unwrap();
+        for path in [path, dir.join("new.mcd")] {
+            let mut card = CardState::open(path.clone());
+            assert!(!card.foreign && card.write_frame(3, &[1; 128]));
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 131072);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
