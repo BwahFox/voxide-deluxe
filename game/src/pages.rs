@@ -1315,10 +1315,18 @@ impl Store {
         self.hot.for_chunk(dim, cx, cz, f);
     }
 
-    /// `for_chunk` for code on the scratchpad stack, which has no room to unpack
-    /// a page: `hold` has to have been called for the area.
-    pub fn for_held_chunk<F: FnMut(usize, usize, usize, u8)>(&self, dim: u8, cx: i32, cz: i32, f: F) {
-        self.hot.for_chunk(dim, cx, cz, f);
+    /// `for_chunk` of the blocks `want` says yes to, for code on the scratchpad
+    /// stack, which has no room to unpack a page: `hold` has to have been called
+    /// for the area.
+    pub fn for_held_chunk<W: Fn(u8) -> bool, F: FnMut(usize, usize, usize, u8)>(
+        &self,
+        dim: u8,
+        cx: i32,
+        cz: i32,
+        want: W,
+        f: F,
+    ) {
+        self.hot.for_chunk_of(dim, cx, cz, want, f);
     }
 
     /// Unpack what reaches the square `r` blocks around a column.
