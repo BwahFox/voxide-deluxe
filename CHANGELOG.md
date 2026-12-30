@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0-pre1 (not published)
+## 1.5.0-pre1 | 2026-12-30
 
 - **Splitscreen for two players** (experimental). SPLITSCREEN on the title starts
   it, ONE PLAYER goes back. Each player uses their own pad and a player profile
