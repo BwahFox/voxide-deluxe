@@ -652,8 +652,7 @@ fn pack_demo_body(total: usize) -> Option<usize> {
     }
     let buf = save::card_buf();
     let cap = buf.len().checked_sub(total)?;
-    // The demo encoder shares the guest's one match-finder table set with the
-    // world save: a take and a save are never packed at the same time.
+    // The mesher's scratch, lent for this one call.
     let tables = save::pack_tables();
     let (src_part, dst_part) = buf.split_at_mut(total);
     let n = fastlz_v2::compress_v2_stream(

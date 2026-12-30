@@ -23,6 +23,14 @@ their tiles, the cell/kind split, the tutorial world (2,008 B of data then; a fi
 drawing large near faces in quarters. No single symbol dominates; the table
 below is still 1.3.0's.
 
+After 1.5.0-pre1 (2026-12-30) three things of that table are gone or smaller:
+`PACK_TABLES` (a take is packed in the mesher's scratch, lent by
+`world::lend_mesh_scratch`), `RAY_DIRS` (256 bytes by symmetry) and a second card
+reader in the code. With the profile retaken: **107,864 B** free in the one-player
+program (66,056 before) and **49,080 B** in the splitscreen one (6,104 before).
+
+**Keep at least 32 KiB free in both**, for the blocks, items and features to come.
+
 ## The largest residents
 
 Sizes from `llvm-size -A` on the shipping ELF (`1.3.0` working tree,
