@@ -82,10 +82,6 @@ pub(crate) fn sneak_toggle() -> bool {
     unsafe { PROFILE_FLAGS & demo::PROFILE_SNEAK_TOGGLE != 0 }
 }
 
-pub(crate) fn bobbing() -> bool {
-    unsafe { PROFILE_FLAGS & demo::PROFILE_BOBBING != 0 }
-}
-
 /// True while a demo's stick bytes are exact signed deadzone-scaled axes
 /// (`PROFILE_RAW_AXES`, converted legacy demos) instead of semantic pairs.
 pub(crate) fn raw_axes() -> bool {

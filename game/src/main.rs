@@ -2633,7 +2633,7 @@ fn seat_statics(cloning: bool) {
         CRAFT_TAB, CRAFT_HIDE, AT_BENCH, NAV_UP_T, NAV_DOWN_T, USE_HELD_T, SELECT_HOLD_T,
         SELECT_DROPPED, JUMP_DELAY, EQUIP_MSG, EQUIP_T, LAST_DEATH, LAST_DEATH_DIM, HAS_DEATH,
         DEATH_TOAST_T, PROMPT_SLEEP, LIVE_STICK_CENTER, LIVE_STICK_CENTER_VALID, STICK_CAL, BLAST_KICK_X,
-        BLAST_KICK_Z, STEP_ACC, STEP_N, STEP_PX, STEP_PZ, WAS_WET, HUD_NAME_T, HUD_NAME_LAST,
+        BLAST_KICK_Z, STEP_ACC, STEP_N, STEP_STILL, STEP_PX, STEP_PZ, WAS_WET, HUD_NAME_T, HUD_NAME_LAST,
         BOW_KICK, XP_PENDING, PLANT_SCALE, PLANT_RELAX, LIGHT, FOG_RGB, CAVE,
     );
     inv::seat_statics();
@@ -3521,6 +3521,7 @@ pub fn main() {
         let mut play_clock_on = false;
         let mut play_start_vbl = 0u32;
         let mut play_ticks = 0u32;
+        let mut play_shown = 0u32; // play_ticks at the last frame drawn
         let mut swing: u32 = 0; // held-item swing countdown in sim ticks (mine/place/attack)
         let mut dig_t: u32 = 0; // sim ticks since the last dig sound
         let mut mine_active = false;
@@ -3723,6 +3724,7 @@ pub fn main() {
                     play_clock_on = true;
                     play_start_vbl = interrupts::vblank_count();
                     play_ticks = 0;
+                    play_shown = 0;
                 }
                 let elapsed = interrupts::vblank_count().wrapping_sub(play_start_vbl);
                 if elapsed < play_ticks && !cfg!(feature = "perf-bench") {
@@ -3733,6 +3735,17 @@ pub fn main() {
                     if let Some(st) = f {
                         if elapsed > play_ticks && !cfg!(feature = "perf-bench") {
                             play_skip_render = true;
+                        }
+                        // The 30 fps limit: a take recorded faster is drawn at
+                        // every second VBlank, and played in full.
+                        if unsafe { SET_FPS30 }
+                            && play_ticks.wrapping_sub(play_shown) == 1
+                            && !cfg!(feature = "perf-bench")
+                        {
+                            play_skip_render = true;
+                        }
+                        if !play_skip_render {
+                            play_shown = play_ticks;
                         }
                         play_ticks = play_ticks.wrapping_add(st.sim_n as u32);
                     }
@@ -5562,6 +5575,7 @@ pub fn main() {
             if duo::ON {
                 ui_packet(&duo::env(screen::draw_row()));
             }
+            let steady = (cam.x, cam.z);
             let cam = bob_view(&cam, &player);
             queue_dither();
             // SAFETY: nothing else is live in the scratchpad between phases, and
@@ -5596,7 +5610,9 @@ pub fn main() {
             // gets one slice; cheap views get two. This breaks the old feedback loop
             // where a slow frame performed more streaming and became slower still.
             telemetry::stage_begin(ST_MESH);
-            world::set_view(cam.x, cam.z, cam.sy, cam.cy);
+            // From the steady eye, as a skipped frame has it: what streams in must
+            // not depend on the bobbing.
+            world::set_view(steady.0, steady.1, cam.sy, cam.cy);
             // Demo recording and playback use a deterministic streaming budget
             // (and recording-pause frames do not stream at all), so chunk
             // residency advances identically on both passes regardless of frame
@@ -5833,6 +5849,7 @@ pub(crate) fn reset_runtime_state() {
         PROMPT_SLEEP = false;
         STEP_ACC = 0;
         STEP_N = 0;
+        STEP_STILL = 0;
         STEP_PX = 0;
         STEP_PZ = 0;
         WAS_WET = false;
@@ -9145,12 +9162,8 @@ static mut HAND_BOB: (i16, i16) = (0, 0);
 #[optimize(size)]
 fn bob_view(cam: &Camera, p: &Player) -> Camera {
     let mut c = *cam;
-    let on = if demo_run::input_semantic() {
-        demo_run::bobbing()
-    } else {
-        unsafe { SET_BOBBING }
-    };
-    let amp = if on { p.bob_amp.min(256) as i32 } else { 0 };
+    // In a demo too it is the viewer's setting: nothing in the game reads it.
+    let amp = if unsafe { SET_BOBBING } { p.bob_amp.min(256) as i32 } else { 0 };
     if amp == 0 {
         unsafe { HAND_BOB = (0, 0) };
         return c;
@@ -9895,12 +9908,22 @@ fn update_player(
         }
         WAS_WET = wet;
         let moved = (player.x - STEP_PX).abs() + (player.z - STEP_PZ).abs();
+        let crossed = world_to_block_x(player.x) != world_to_block_x(STEP_PX)
+            || world_to_block_z(player.z) != world_to_block_z(STEP_PZ);
         STEP_PX = player.x;
         STEP_PZ = player.z;
-        if player.on_ground && !wet && moved > 0 {
+        if moved > BLOCK {
+            STEP_STILL = STEP_REST; // put somewhere else, not walked there
+        } else if moved == 0 {
+            STEP_STILL = STEP_STILL.saturating_add(1);
+        } else if player.on_ground && !wet {
+            // A step on setting off and on every block walked onto, voiced by the
+            // block underfoot. Two edges close together (crossing a corner, a start
+            // beside an edge) are one step.
             STEP_ACC += moved;
-            if STEP_ACC > 52 {
-                // ~0.8 blocks per step, voiced by the block underfoot.
+            let starts = STEP_STILL >= STEP_REST;
+            STEP_STILL = 0;
+            if starts || (crossed && STEP_ACC >= STEP_GAP) {
                 STEP_ACC = 0;
                 STEP_N = STEP_N.wrapping_add(1);
                 let under = get_block_i32(
@@ -9922,6 +9945,11 @@ fn update_player(
 // detector for the entry splash.
 static mut STEP_ACC: i32 = 0;
 static mut STEP_N: u32 = 0;
+/// Ticks without moving, and how many make the next move a start.
+static mut STEP_STILL: u8 = 0;
+const STEP_REST: u8 = ms(200) as u8;
+/// The least walked between two steps, along x plus along z.
+const STEP_GAP: i32 = BLOCK * 7 / 8;
 static mut STEP_PX: i32 = 0;
 static mut STEP_PZ: i32 = 0;
 static mut WAS_WET: bool = false;
