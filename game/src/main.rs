@@ -1972,13 +1972,19 @@ const CAVE_FOG: (u8, u8, u8) = (10, 11, 16);
 const CAVE_SOLID: u8 = 128;
 
 /// Blocks of cover before the fog starts going dark, and how many more until
-/// it is fully cave. A house roof is one or two blocks of cover and has to
-/// stay daylight; a mine ten blocks down is a cave.
+/// it is fully cave. Indoors has to stay daylight, under a roof or ten floors;
+/// a mine ten blocks down is a cave.
 fn cave_amount(py: i32, bx: i32, bz: i32) -> u8 {
     if world::dimension() != world::DIM_OVERWORLD {
         return 0; // both off-world dims already draw their own flat fog wall
     }
-    let depth = world::surface_y(bx, bz) - world_to_block_y(py);
+    let y = world_to_block_y(py);
+    let mut depth = world::surface_y(bx, bz) - y;
+    if depth > 3 {
+        // Under a tall building's floors is not underground: what counts is how
+        // far down the land itself goes over the player.
+        depth = depth.min(world::height_at(bx, bz) + 1 - y);
+    }
     (((depth - 3).max(0) * 255) / 8).min(255) as u8
 }
 
