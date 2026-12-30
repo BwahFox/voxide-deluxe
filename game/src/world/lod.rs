@@ -689,6 +689,8 @@ fn step(j: &mut Job) -> bool {
                     return false;
                 }
                 clear(j, n);
+                // It may have come back here half made (`scratch_taken`).
+                j.out = Out { at: USED, n: 0 };
                 j.row = 0;
                 j.kept = 0;
                 j.phase = FILL;
