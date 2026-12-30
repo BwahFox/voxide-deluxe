@@ -1284,6 +1284,9 @@ const SPRINT_TOGGLE_ON: u8 = 1 << 5;
 const SNEAK_TOGGLE_ON: u8 = 1 << 6;
 /// Game flag: the frame rate is held to 30.
 const FPS30_ON: u8 = 1 << 7;
+/// VBlanks a frame lasts at least under the frame limit: 30 fps, and 20 for the
+/// console's two views (menu_tree.rs names the row to match).
+const FPS_LIMIT_VBLANKS: u32 = if duo::ON && cfg!(target_arch = "mips") { 3 } else { 2 };
 static mut SETTINGS_SAVE_STATUS: &str = "";
 /// The player has been told the card is blank and pressed SAVE SETTINGS again.
 static mut SETTINGS_FORMAT_OK: bool = false;
@@ -3821,9 +3824,14 @@ pub fn main() {
             } else {
                 // Wait for a tick rather than invent one: a frame shorter than a
                 // VBlank must not advance game time.
-                // The 30 fps limit waits for a second one: an even rate instead of
-                // one that swings between 60 and 30 with the view.
-                let least = if unsafe { SET_FPS30 } { 2 } else { 1 };
+                // The limit waits for a second one, or on the console in splitscreen
+                // a third: an even 30 or 20 fps instead of a rate that swings with
+                // the view.
+                let least = if unsafe { SET_FPS30 } { FPS_LIMIT_VBLANKS } else { 1 };
+                // Two views often take most of their three VBlanks, so a frame can
+                // come one late; the next must not come one early to make up for it.
+                #[cfg(all(feature = "duo", target_arch = "mips"))]
+                psx_rt::present::set_cap(psx_rt::present::PresentCap::every_vblanks(least as _));
                 let mut n = 0u32;
                 loop {
                     let now = interrupts::vblank_count();
