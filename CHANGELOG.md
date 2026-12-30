@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.1 | 2026-12-30
+
+Fixes for 1.5.0. Saves are unchanged.
+
+- Land near the player is less likely to be left with some of its faces missing
+  until the world was loaded again. The chunks share one room for faces, and each
+  kept as much of it as it had ever needed. What is not used is now given back,
+  and a chunk that still had to do with less is built again when a player moves on.
+- Placing or breaking blocks near a lot of building, such as the television in the
+  tutorial world, holds 30 fps better. Every change looked through each cell built
+  round about for torches.
+- PS1 splitscreen: land loads further ahead of the players. Chunks were built to
+  the clock of a 30 fps frame, and splitscreen has a 20 fps one.
+
 ## 1.5.0 | 2026-12-30
 
 The splitscreen and far view release. The game is the same as 1.5.0-pre3, which
