@@ -1,0 +1,34 @@
+# PC worlds as files, and "convert to PS1"
+
+Asked for by BwahFox, 2026-12-29. Nothing here is built yet.
+
+## Worlds
+
+- The PC keeps worlds as VOXS files in a folder, one folder a world, instead of inside a 128 KB `.mcd`.
+- The contents stay VOXS: the same writer and reader as the console's, with larger limits. A world within the console's limits is byte for byte what a card would hold.
+- A save is written beside the old file and then renamed over it, so a crash leaves one whole save.
+- Settings, profiles and demos move to files too. Demos keep the console's limits: they have to play there.
+- A memory card image can still be opened: its worlds are listed, and are copied into the folder when played. The card is not changed.
+- A file that is not a card image is never written to (done, 8aa7734).
+
+## Limits
+
+Raised on the PC first: edits, the size of a save, chests (24) and furnaces (8). A build that has more than the console can hold is marked in the list of worlds.
+
+## Convert to PS1
+
+One screen, from the world's row in the list. It always works on a copy; the PC world is not touched.
+
+1. What is over: each limit with the world's figure beside the console's (save size in card blocks, chests, furnaces, edited chunks). Nothing over: go straight to 4.
+2. What to give up, each with what it frees, the total updating as rows are ticked:
+   - chunks to reset, largest first, with a mark on protected ones and on those holding chests
+   - chests and furnaces, with where they are and what is in them
+3. A map of the edited part of the world from above, the chunks coloured by the room they take. Chunks can be picked on it as well as in the list. (`voxide-terrain map` draws one already.)
+4. Write it to a card image, new or existing, after the same check of free blocks as COPY makes. Read it back and compare before saying it worked.
+
+## Order
+
+1. Folder storage at the console's limits, and opening worlds from a card.
+2. Larger limits, with tests at the new sizes.
+3. The convert screen with lists.
+4. The map.

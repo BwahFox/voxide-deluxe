@@ -52,7 +52,7 @@ does not simulate, which this code has no part of yet.
 ## Decided
 
 - The host sets how many players a server takes. 8 unless changed.
-- The PC may outgrow the console's limits, with a "move to PS1" that brings a save back inside them.
+- The PC may outgrow the console's limits; bringing a world back inside them is in `PC-SAVES.md`.
 - Each player's view distance is their own picture only. Which chunks are loaded decides what grows and spawns, so an online game has to load the same ones on every copy (`far.rs`).
 
 ## To decide
