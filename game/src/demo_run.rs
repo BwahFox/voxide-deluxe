@@ -1391,6 +1391,7 @@ fn finish_demo_load(
     apply_cheats(player, h.flags);
     start_playback(h, source_cd);
     music::enter_world();
+    world::lod::prefill();
     Ok(())
 }
 

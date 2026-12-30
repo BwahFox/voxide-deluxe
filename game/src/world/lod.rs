@@ -37,9 +37,12 @@ const fn num(v: Option<&str>, or: usize) -> usize {
     }
 }
 /// Lever: VOXIDE_LOD_R, chunks the far view reaches each way from the player's.
-pub const R: i32 = num(option_env!("VOXIDE_LOD_R"), 5) as i32;
+pub const R: i32 = num(option_env!("VOXIDE_LOD_R"), 10) as i32;
 /// Lever: VOXIDE_LOD_WORDS, faces kept for the whole ring (4 bytes each).
-const WORDS: usize = num(option_env!("VOXIDE_LOD_WORDS"), 10000);
+const WORDS: usize = num(option_env!("VOXIDE_LOD_WORDS"), 14000);
+/// Lever: VOXIDE_LOD_AFTER, clock ticks (8 cycles) of a frame kept for what
+/// comes after the far view; it reaches less far while they are not left.
+pub const AFTER: u32 = num(option_env!("VOXIDE_LOD_AFTER"), 55_000) as u32;
 const SIDE: usize = if ON { 2 * R as usize + 1 } else { 1 };
 const SLOTS: usize = SIDE * SIDE;
 
@@ -318,6 +321,32 @@ const STEP: u32 = 5_000;
 /// has any time at all.
 const PATIENCE: u8 = 4;
 static mut WAITED: u8 = 0;
+
+/// Behind a loading screen: build the nearest rings, for a second at the most.
+#[inline(never)]
+#[optimize(size)]
+pub fn prefill() {
+    if !ON || !showing() || !hold() {
+        return;
+    }
+    unsafe {
+        let since = psx_rt::interrupts::vblank_count();
+        while psx_rt::interrupts::vblank_count().wrapping_sub(since) < 60 {
+            let j = &mut *core::ptr::addr_of_mut!(JOB);
+            if j.phase == IDLE {
+                let (px, pz) = (PLAYER_CX, PLAYER_CZ);
+                let Some((cx, cz, level)) = next(px, pz) else { return };
+                if (cx - px).abs().max((cz - pz).abs()) > 5 {
+                    return;
+                }
+                (j.at, j.level, j.phase) = ((cx, cz), level, START);
+            }
+            if !step(j) {
+                return;
+            }
+        }
+    }
+}
 
 /// Build what is missing or out of date, nearest first, in small steps for as
 /// long as another still ends before `end`; now and then one before `hard`.
@@ -920,6 +949,7 @@ fn cells(level: u32, y: usize) {
                 }
                 let (mut a, mut b) = ([0u8; 16], [0u8; 16]);
                 let mut k = 0;
+                let mut trunk = false;
                 let mut z = 0;
                 while z < c {
                     let mut x = 0;
@@ -929,14 +959,16 @@ fn cells(level: u32, y: usize) {
                         if t != 0 {
                             a[k] = t;
                             b[k] = BLOCK_COL[1][q];
+                            trunk |= q == WOOD as usize;
                             k += 1;
                         }
                         x += s;
                     }
                     z += s;
                 }
-                // A wall one block thick fills half of a cell two wide.
-                if k >= c / s {
+                // A wall one block thick fills half of a cell two wide. A tree's
+                // trunk does not, but its crown must not float.
+                if k >= c / s || trunk && c == 2 {
                     made[0][j * 8 + i] = mix(&a, k);
                     made[1][j * 8 + i] = mix(&b, k);
                 }
@@ -1516,8 +1548,14 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             let far = i.abs().max(j.abs());
             if far > d {
                 d = far;
-                // Nearest first: a frame with no time left loses the farthest.
-                if crate::slack::used() > limit {
+                // Nearest first. Out of time, the view loses its last ring, and
+                // one more next frame: a single slow frame hardly shows.
+                if far > REACH {
+                    break;
+                }
+                if far == REACH && far > REACH_MIN && crate::slack::used() > limit {
+                    REACH -= 1;
+                    ROOMY = 0;
                     break;
                 }
             }
@@ -1545,6 +1583,14 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             let s = &*(&raw const RING as *const Slot).add((z * n + x) as usize);
             if s.level != NONE && s.cx as i32 == px + i && s.cz as i32 == pz + j && chunk_seen(cam, zc, xc) {
                 chunk(cam, rows, s, zc, &mut pen);
+            }
+        }
+        // Farther again after a while with time for it.
+        if REACH < R && crate::slack::used() + RING_TICKS < limit {
+            ROOMY += 1;
+            if ROOMY > 12 {
+                ROOMY = 0;
+                REACH += 1;
             }
         }
         DRAWN = pen.n;
@@ -1604,6 +1650,13 @@ pub fn link(arena: usize, world: *const u32) -> *const u32 {
         OT[arena].submit_head()
     }
 }
+
+/// Chunks drawn each way: fewer than `R` while the frames are full.
+static mut REACH: i32 = R;
+const REACH_MIN: i32 = if R < 5 { R } else { 5 };
+static mut ROOMY: u8 = 0;
+/// About what another ring takes to draw, clock ticks.
+const RING_TICKS: u32 = 5_000;
 
 /// The ring's chunks, nearest first.
 static NEAREST: [(i8, i8); SLOTS] = {
@@ -1703,6 +1756,7 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
                 let a1 = a0 + (w & 0x380) + 128 + LAP;
                 let y0 = (w >> 10 & 127) << 22;
                 let y1 = y0 + ((w >> 17 & 127) << 22);
+                let y0 = y0.wrapping_sub(LAP << 16);
                 let c = *lit.add((w >> 24) as usize);
                 if kind < 2 {
                     emit::<NEAR>([y1 | p, y1 | p, y0 | p, y0 | p], [a0, a1, a0, a1], c, pen);

@@ -3669,6 +3669,7 @@ pub fn main() {
         };
         #[cfg(feature = "duo")]
         let mut frame_sim_n = 1u32;
+        world::lod::prefill();
         loop {
             #[cfg(feature = "duo")]
             {
@@ -16916,7 +16917,7 @@ fn far_view(cam: &Camera, quads: usize) {
         room[1] = far_spare(PLANT_QUADS[arena].as_mut_ptr() as usize, PLANT_N * 44, MAX_PLANT_QUADS * 44);
         room[2] = far_spare(NEAR_TRIS[arena].as_mut_ptr() as usize, NEAR_TRI_N * 44, MAX_NEAR_TRIS * 44);
         room[3] = far_spare(AO_QUADS[arena].as_mut_ptr() as usize, AO_N * 56, MAX_AO_QUADS * 56);
-        world::lod::draw(cam, &CAM_ROWS, arena, haze, FRAME_TICKS - 40_000, room);
+        world::lod::draw(cam, &CAM_ROWS, arena, haze, FRAME_TICKS - world::lod::AFTER, room);
     }
 }
 static mut FAR_ROOM: [world::lod::Spare; 4] =
