@@ -50,17 +50,22 @@ for s in $SEEDS; do
 	run "$s-b" "$s" "$s" --renderer ps1 --window 1280x720 &
 	run "$s-c" "$s" "$s" --renderer pc &
 	run "$s-x" other "$s" --renderer ps1 & # another player 2: has to differ
+	# One view on the whole screen, as a player online has; none, as a server.
+	run "$s-v0" "$s" "$s" --renderer ps1 --view=0 &
+	run "$s-v1" "$s" "$s" --renderer pc --window 1280x720 --view=1 &
+	run "$s-vn" "$s" "$s" --renderer ps1 --view=-1 &
 	wait
 done
 bad=0
 for s in $SEEDS; do
 	n=$(wc -l <"$OUT/$s-a.txt")
-	for c in b c; do
-		if [ "$n" -gt 20 ] && cmp -s "$OUT/$s-a.txt" "$OUT/$s-$c.txt"; then
-			echo "ok   $s: copy $c the same for $n lines"
+	for pair in "a b" "a c" "vn v0" "vn v1"; do
+		read -r a c <<<"$pair"
+		if [ "$n" -gt 20 ] && [ "$(wc -l <"$OUT/$s-$a.txt")" -gt 20 ] && cmp -s "$OUT/$s-$a.txt" "$OUT/$s-$c.txt"; then
+			echo "ok   $s: copy $c the same as $a for $n lines"
 		else
-			echo "FAIL $s: copy $c, $n lines, first difference:"
-			diff "$OUT/$s-a.txt" "$OUT/$s-$c.txt" | head -4
+			echo "FAIL $s: copy $c, $n lines, first difference from $a:"
+			diff "$OUT/$s-$a.txt" "$OUT/$s-$c.txt" | head -4
 			bad=1
 		fi
 	done

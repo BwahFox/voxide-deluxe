@@ -179,3 +179,18 @@ pub fn from_title() -> bool {
 pub fn change_program() {
     voxide_host::change_program();
 }
+
+/// The one seat drawn here, -1 for none; None: all of them.
+pub fn view() -> Option<i32> {
+    voxide_host::view()
+}
+
+/// A player's pass of a frame begins, or the frame itself does.
+pub fn begin_pass(first: bool) {
+    voxide_host::begin_pass(first);
+}
+
+/// A world is about to be played.
+pub fn begin_world() {
+    voxide_host::begin_world();
+}

@@ -326,6 +326,7 @@ pub fn run_cli(args: &[String], prog: &str) {
             a if a.starts_with("--script-more=") => cfg.more_scripts.push(PathBuf::from(&a[14..])),
             "--from-title" => cfg.from_title = true,
             "--fixed-ticks" => cfg.fixed_ticks = true,
+            a if a.starts_with("--view=") => cfg.view = a[7..].parse().ok(),
             a if a.starts_with("--render-distance=") => {
                 if let Ok(n) = a[18..].parse::<u16>() {
                     cfg.render_distance = n.clamp(16, 128);

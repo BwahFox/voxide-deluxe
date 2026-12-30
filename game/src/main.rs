@@ -3749,6 +3749,8 @@ pub fn main() {
                     core::mem::swap(&mut mine_z, &mut other.mine_at.2);
                 }
                 world::sit(world_to_block_x(player.x));
+                #[cfg(not(target_arch = "mips"))]
+                psx_io::ui::begin_pass(duo::first_pass());
                 duo::half_view();
             }
             #[cfg(not(target_arch = "mips"))]
@@ -5628,6 +5630,24 @@ pub fn main() {
                 }
                 continue;
             }
+            #[cfg(all(feature = "duo", not(target_arch = "mips")))]
+            if !duo::drawn(duo::seat()) {
+                // Another player's pass of an online game: all of it but the
+                // picture, so that the world goes on as it does for whom it is
+                // drawn.
+                avatar::publish(&player, swing);
+                world::set_view(cam.x, cam.z, cam.sy, cam.cy);
+                advance_streaming(LIVE_STREAM || !demo_run::input_semantic());
+                swing = swing.saturating_sub(sim_n);
+                tut_tick(&player);
+                telemetry::stage_end(50);
+                previous = pad;
+                frame = frame.wrapping_add(1);
+                if !mode::time_locked() && !paused && duo::last_pass() {
+                    day = day.wrapping_add(sim_n);
+                }
+                continue;
+            }
             // No fb.clear: draw_sky's two gouraud triangles cover every pixel of
             // the frame, so the clear was 76.8K pixels of pure GPU overdraw --
             // roughly 0.15 vblank of fill, the difference between 30 and 60fps at
@@ -5650,7 +5670,7 @@ pub fn main() {
             ui_frame_begin();
             // SAFETY: slot 0 is empty right after the clear; the chain ends on the draw-done
             // node the presenter needs (it shows the frame once its GP0(1Fh) has run).
-            if duo::last_pass() {
+            if duo::last_drawn() {
                 unsafe { OT[RENDER_ARENA].end_with_draw_done() };
             }
             if duo::ON {
@@ -17111,7 +17131,7 @@ fn frame_present(fb: &mut screen::Screen) {
     // SAFETY: this arena's sky chain, world OT and packets stay untouched while it is walked:
     // CPU building switches to the other arena below, and the build waits (`wait_arena_free`)
     // before it comes back to this one. The chain ends on the draw-done node.
-    unsafe { fb.submit_chain(SKY_OT[RENDER_ARENA].submit_head(), duo::last_pass()) };
+    unsafe { fb.submit_chain(SKY_OT[RENDER_ARENA].submit_head(), duo::last_drawn()) };
     unsafe { RENDER_ARENA ^= 1 };
     telemetry::stage_end(48);
     slack::idle_end();

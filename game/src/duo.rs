@@ -68,6 +68,28 @@ pub fn last_pass() -> bool {
     !ON || unsafe { PASS == seats() - 1 }
 }
 
+/// Is `seat`'s view on this screen? All are, but in an online game, where only
+/// one's own is and it has the whole frame, and on a server, where none is.
+#[cfg(not(target_arch = "mips"))]
+pub fn drawn(seat: usize) -> bool {
+    !ON || psx_io::ui::view().is_none_or(|v| v == seat as i32)
+}
+
+/// One view, or none, of several players.
+#[inline(always)]
+pub fn solo() -> bool {
+    #[cfg(not(target_arch = "mips"))]
+    return ON && psx_io::ui::view().is_some();
+    #[cfg(target_arch = "mips")]
+    false
+}
+
+/// The picture is whole once this pass is drawn.
+#[inline(always)]
+pub fn last_drawn() -> bool {
+    last_pass() || solo()
+}
+
 #[inline(always)]
 pub fn first_pass() -> bool {
     !ON || unsafe { PASS == 0 }
@@ -75,6 +97,8 @@ pub fn first_pass() -> bool {
 
 /// The world is about to open: the next pass is seat 0's, a frame's first.
 pub fn begin() {
+    #[cfg(not(target_arch = "mips"))]
+    psx_io::ui::begin_world();
     unsafe {
         SEAT = seats() - 1;
         PASS = seats() - 1;
@@ -184,6 +208,9 @@ fn half_scale(narrow: bool) {
 
 /// Draw into this seat's half of the frame.
 pub fn half_view() {
+    if solo() {
+        return full_view();
+    }
     unsafe {
         let s = SEAT as i16;
         let w = crate::frame_w();

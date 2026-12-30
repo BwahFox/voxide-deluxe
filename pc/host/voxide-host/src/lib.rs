@@ -171,6 +171,8 @@ pub struct Config {
     /// of those from the third.
     pub seats: u8,
     pub more_scripts: Vec<PathBuf>,
+    /// Draw this seat only, -1 for none (`--view=N`; an online game).
+    pub view: Option<i32>,
     /// Started by the other program.
     pub from_title: bool,
     /// The clock counts frames instead of time: one tick a frame, however long
@@ -217,6 +219,7 @@ impl Default for Config {
             players: 1,
             seats: 2,
             more_scripts: Vec::new(),
+            view: None,
             from_title: false,
             fixed_ticks: false,
             new_world: None,
@@ -838,6 +841,8 @@ struct Host {
     agent: Option<agent::AgentServer>,
     agent_ready: bool,
     agent_clock: u32,
+    /// `begin_pass`: the tick being played.
+    pass_clock: Option<u32>,
     agent_run_frames: u32,
     /// A step was asked for and its reply is still due.
     agent_owed: bool,
@@ -1120,6 +1125,7 @@ pub fn init(mut cfg: Config) {
         agent,
         agent_ready: false,
         agent_clock: 0,
+        pass_clock: None,
         agent_run_frames: 0,
         agent_owed: false,
         agent_pad: None,
@@ -1294,6 +1300,38 @@ pub fn set_render_pacing(on: bool) {
         h.render_pacing = on;
         h.last_frame_at = None;
     }
+}
+
+pub fn view() -> Option<i32> {
+    host().cfg.view
+}
+
+/// With one view drawn, or none, frames do not end with a picture: the clock
+/// moves here, by one a frame, and is the same in every player's pass. What a
+/// loading screen in the middle of one waited for is forgotten.
+pub fn begin_pass(first: bool) {
+    let h = host();
+    if h.cfg.view.is_none() || !h.cfg.fixed_ticks {
+        return;
+    }
+    if first {
+        h.pass_clock = h.pass_clock.unwrap_or(h.agent_clock).wrapping_add(1).into();
+        if h.cfg.view == Some(-1) {
+            pump_events();
+            if h.cfg.exit_after_frames && h.pass_clock >= Some(h.cfg.frames) {
+                cleanup_and_exit(0);
+            }
+        }
+    }
+    if let Some(t) = h.pass_clock {
+        h.agent_clock = t;
+    }
+    build_pad();
+}
+
+/// A world opens: `begin_pass` counts on from the clock as it is.
+pub fn begin_world() {
+    host().pass_clock = None;
 }
 
 /// True when the clock moves a tick a frame.
