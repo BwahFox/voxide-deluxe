@@ -52,9 +52,6 @@ does not simulate, which this code has no part of yet.
 ## Decided
 
 - The host sets how many players a server takes. 8 unless changed.
+- A server asks for a password unless its host turns that off. It never starts open by accident: with no password set and none refused, it makes one and shows it to the host.
 - The PC may outgrow the console's limits; bringing a world back inside them is in `PC-SAVES.md`.
 - Each player's view distance is their own picture only. Which chunks are loaded decides what grows and spawns, so an online game has to load the same ones on every copy (`far.rs`).
-
-## To decide
-
-- Whether a server needs a password from the first version. A public port without one is open to anybody.
