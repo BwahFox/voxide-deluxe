@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.0 | 2026-12-30
+
+The splitscreen and far view release. The game is the same as 1.5.0-pre3, which
+was played on a real console. In short, with the details under the three
+prereleases below:
+
+- Splitscreen for two players on one console.
+- Land, buildings and caves are seen up to 160 blocks away.
+- A new tutorial world, compasses and lodestones, and a rod with a float.
+- About 50,000 edits a world instead of 20,000, and a faster game with a 30 FPS
+  limit.
+- Worlds from 1.4 load. A world saved by 1.5 does not load in 1.4.
+
 ## 1.5.0-pre3 | 2026-12-30
 
 - **The far view is whole on a real console.** In 1.5.0-pre2 every far shape
@@ -98,11 +111,6 @@
 - **Wheat inside a fence no longer disappears**: plants and fences do not share
   one limit any more.
 - Blasts, and shapes joined by an edit, no longer change blocks they should not.
-
-Before 1.5.0 is released:
-
-- [ ] Play it on a real console: Castle Town, a long save, renaming, swapping
-      cards between saves. Optional: only speed and the card can differ there.
 
 ## 1.4.0 | 2026-12-28
 
