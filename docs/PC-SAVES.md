@@ -15,6 +15,17 @@ Asked for by BwahFox, 2026-12-29. Nothing here is built yet.
 
 Raised on the PC first: edits, the size of a save, chests (24) and furnaces (8). A build that has more than the console can hold is marked in the list of worlds.
 
+Chest and furnace counts are one byte each in the save, so more than 255 needs a wider field, which the console's reader has to refuse cleanly.
+
+## PS1 mode
+
+A switch kept in each save. While it is on, the world has the console's limits, with the console's own messages when one is reached, so it always fits a card and never needs cutting.
+
+- Chosen when a world is made. A world opened from a card starts with it on.
+- It can be turned off at any time. It can be turned on when the world is within the limits; otherwise the convert screen opens.
+- It holds the limits only. View distance and resolution stay the player's own.
+- The limits become values read while playing, not constants, in the PC build; the console's stay constants.
+
 ## Convert to PS1
 
 One screen, from the world's row in the list. It always works on a copy; the PC world is not touched.
@@ -29,6 +40,6 @@ One screen, from the world's row in the list. It always works on a copy; the PC 
 ## Order
 
 1. Folder storage at the console's limits, and opening worlds from a card.
-2. Larger limits, with tests at the new sizes.
+2. Larger limits with PS1 mode beside them, and tests at the new sizes.
 3. The convert screen with lists.
 4. The map.
