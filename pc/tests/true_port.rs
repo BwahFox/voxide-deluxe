@@ -71,8 +71,9 @@ fn headless_new_world_renders_with_the_ps1_gpu_path() {
             card.to_str().unwrap(),
             "--shot",
             shot.to_str().unwrap(),
+            // Past the fade-in, which goes by the clock and not by frames.
             "--frames",
-            "30",
+            "150",
             "--speed",
             "4",
             "--native-res",
@@ -296,8 +297,9 @@ fn widescreen_renders_a_true_wide_framebuffer() {
             "1",
             "--shot",
             shot.to_str().unwrap(),
+            // Past the fade-in, which goes by the clock and not by frames.
             "--frames",
-            "40",
+            "150",
             "--speed",
             "4",
         ])
