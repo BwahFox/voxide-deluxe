@@ -157,8 +157,13 @@ fn tile_rgb(material: u8) -> [u8; 3] {
     let pal = tex::tile_palette(material);
     let tile = tex::material_tile(material);
     let (mut s, mut n) = ([0u32; 3], 0);
+    // Every other texel of every other row will do.
     let mut i = 0;
     while i < 256 {
+        if i >> 4 & 1 != 0 {
+            i += 16;
+            continue;
+        }
         let c = pal[tex::tile_texel(tile, i & 15, i >> 4) as usize];
         // Black is what a cut-out tile has where it is not there.
         if (c.0 | c.1 | c.2) != 0 {
@@ -167,7 +172,7 @@ fn tile_rgb(material: u8) -> [u8; 3] {
             s[2] += c.2 as u32;
             n += 1;
         }
-        i += 1;
+        i += 2;
     }
     let n = n.max(1);
     [(s[0] / n) as u8, (s[1] / n) as u8, (s[2] / n) as u8]
@@ -798,7 +803,7 @@ fn edited(j: &mut Job) -> bool {
         let blk = &mut *core::ptr::addr_of_mut!(GEN_SCRATCH);
         let (lo, mut hi, mut any) = (j.lo, j.hi, j.any);
         let peek = &mut *core::ptr::addr_of_mut!(PEEK);
-        let done = (*core::ptr::addr_of_mut!(crate::EDITS)).peek(peek, 12, &mut |a, b, blk_id| {
+        let done = (*core::ptr::addr_of_mut!(crate::EDITS)).peek(peek, 5, &mut |a, b, blk_id| {
             any = true;
             let v = crate::bstate::migrate(blk_id);
             let mut y = (a[1] as usize).max(lo);
@@ -1464,6 +1469,8 @@ struct Pen<'a> {
     n: usize,
     leaf: [u32; 3],
     bark: u32,
+    /// Half a crown's width along the screen, in the world's x and z.
+    turn: (i32, i32),
 }
 
 /// Build the far view's packets. Call with the camera's rotation in the GTE; it
@@ -1491,6 +1498,7 @@ pub fn draw(cam: &Camera, rows: &[[i32; 3]; 3], arena: usize, haze: (u8, u8, u8)
             n: 0,
             leaf: [LIT[0][leaf], LIT[1][leaf], LIT[2][leaf]],
             bark: LIT[1][BARK as usize],
+            turn: (cam.cy * CROWN >> 12, -cam.sy * CROWN >> 12),
         };
         let (px, pz) = (floor_div(floor_div(cam.x, BLOCK), CW), floor_div(floor_div(cam.z, BLOCK), CW));
         let n = SIDE as i32;
@@ -1711,10 +1719,13 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
     }
 }
 
-/// Trees: the crown as a box, and near enough to tell a trunk turned to the eye.
+/// Half a crown's width.
+const CROWN: i32 = 2 * BLOCK + BLOCK / 8;
+
+/// Trees: the crown as a box, or far off turned to the eye, and near enough to tell a trunk turned to the eye.
 #[inline(never)]
 fn stand<const NEAR: bool>(f: *const u32, n: usize, level: u8, eye: (i32, i32, i32), pen: &mut Pen) {
-    const HALF: i32 = 2 * BLOCK + BLOCK / 8;
+    const HALF: i32 = CROWN;
     // A crown reaches over its chunk's edge by a little, so x is signed.
     let sx = |v: i32| v as u32 & 0xFFFF;
     let mut i = 0;
@@ -1730,6 +1741,13 @@ fn stand<const NEAR: bool>(f: *const u32, n: usize, level: u8, eye: (i32, i32, i
         if ((y1 >> 16) as i32) < eye.1 {
             emit::<NEAR>([y1 | x0, y1 | x1, y1 | x0, y1 | x1], [z0, z0, z1, z1], leaf[0], pen);
         }
+        if level > 1 {
+            let (h, k) = pen.turn;
+            let (l, r) = (sx(x - h), sx(x + h));
+            let (m, q) = (sx(z - k), sx(z + k));
+            emit::<NEAR>([y1 | l, y1 | r, y0 | l, y0 | r], [m, q, m, q], leaf[1], pen);
+            continue;
+        }
         let (dx, dz) = (eye.0 - x, eye.2 - z);
         if dx.abs() > HALF {
             let v = if dx > 0 { x1 } else { x0 };
@@ -1739,7 +1757,7 @@ fn stand<const NEAR: bool>(f: *const u32, n: usize, level: u8, eye: (i32, i32, i
             let v = if dz > 0 { z1 } else { z0 };
             emit::<NEAR>([y1 | x0, y1 | x1, y0 | x0, y0 | x1], [v, v, v, v], leaf[2], pen);
         }
-        if level == 1 {
+        {
             let (yb, b) = (y << 16, 40);
             let (l, r, m, q) = if dx.abs() > dz.abs() {
                 (x as u32, x as u32, (z - b) as u32, (z + b) as u32)
