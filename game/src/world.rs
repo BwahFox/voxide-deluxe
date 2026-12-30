@@ -8194,26 +8194,16 @@ fn fc_flush() {
     }
 }
 
-/// Can a chunk be on screen whose middle is `zc` ahead and `xc` aside?
-#[cfg(target_arch = "mips")]
+/// viewrect::chunk_seen for this camera and screen.
 #[inline(always)]
-fn chunk_drawn(_cam: &Camera, zc: i32, xc: i32, reach: i32) -> bool {
-    let chunk_r = 12 * BLOCK;
-    zc >= -chunk_r
-        && zc - chunk_r <= reach
-        && (zc <= 0 || (xc.abs() - chunk_r) <= zc * crate::proj_cx() as i32 / PROJ_H)
-}
-/// The same, but right for a camera high up that looks down (or low and up): its
-/// view is wider on the ground than straight ahead. `deep` is the depth no part
-/// of the chunk lies beyond.
-#[cfg(not(target_arch = "mips"))]
-fn chunk_drawn(cam: &Camera, zc: i32, xc: i32, reach: i32) -> bool {
-    let chunk_r = 12 * BLOCK;
-    let tall = cam.y.abs().max((CH * BLOCK - cam.y).abs());
-    let deep = ((zc + chunk_r) * cam.cp + tall * cam.sp.abs()) >> 12;
-    deep >= 0
-        && ((zc - chunk_r) * cam.cp - tall * cam.sp.abs()) >> 12 <= reach
-        && xc.abs() - chunk_r <= deep * crate::proj_cx() as i32 / PROJ_H
+fn chunk_seen(cam: &Camera, zc: i32, xc: i32) -> bool {
+    crate::viewrect::chunk_seen(
+        (zc, xc),
+        (cam.y, CH * BLOCK - cam.y),
+        (cam.sp, cam.cp),
+        (crate::proj_cx() as i32, PROJ_H),
+        BLOCK,
+    )
 }
 
 /// Emit every cached face of every loaded chunk that passes a cheap distance
@@ -8221,6 +8211,7 @@ fn chunk_drawn(cam: &Camera, zc: i32, xc: i32, reach: i32) -> bool {
 /// chunk_faces). Returns the number of faces iterated.
 pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
     let mut face_work = 0usize;
+    let chunk_r = 12 * BLOCK; // horizontal half-extent of a chunk, world units
     if CAVE_CULL {
         update_vis(cam);
     }
@@ -8243,7 +8234,7 @@ pub fn for_visible_faces(cam: &Camera, count: &mut usize) -> usize {
             let dzb = ccz - cam.z;
             let zc = ((dxb * cam.sy) + (dzb * cam.cy)) >> 12; // forward
             let xc = ((dxb * cam.cy) - (dzb * cam.sy)) >> 12; // right
-            let visible = chunk_drawn(cam, zc, xc, far::z());
+            let visible = zc - chunk_r <= far::z() && chunk_seen(cam, zc, xc);
             // A far-LOD chunk holds only its top plates and the skirts between
             // height steps: few faces, and the skirts ARE its silhouette, so
             // they draw to the far plane. A near chunk's terrain sides stop at
@@ -8696,6 +8687,7 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, shapes: bool, mut e
     #[cfg(not(target_arch = "mips"))]
     #[allow(non_snake_case)]
     let PLANT_FAR = far::z().max(20 * BLOCK);
+    let chunk_r = 12 * BLOCK;
     let mut s = 0;
     while s < chunks() {
         let fslot = unsafe { CHUNKS[s].face_slot };
@@ -8717,7 +8709,7 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, shapes: bool, mut e
                 let zc = ((dxb * cam.sy) + (dzb * cam.cy)) >> 12; // forward depth
                 let xc = ((dxb * cam.cy) - (dzb * cam.sy)) >> 12; // right
                                                                   // Near, ahead, and within the horizontal FOV cone (+ chunk half-extent).
-                if chunk_drawn(cam, zc, xc, PLANT_FAR) {
+                if zc - chunk_r <= PLANT_FAR && chunk_seen(cam, zc, xc) {
                     let ox = cx * CW * BLOCK;
                     let oz = cz * CW * BLOCK;
                     let mut k = 0;

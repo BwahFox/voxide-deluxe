@@ -23,6 +23,8 @@
 - **CALIBRATE STICKS** in STICK SETTINGS, for a worn pad that turns faster one
   way than the other. Also, a stick held a little while the game started was
   taken as centred, which slowed one side for the whole session.
+- **No more missing ground at the edge of the view** when you look down from high
+  up, such as from a tower or while flying.
 - **No more slow drift after being hit or blown up.** The last bit of a shove to
   the east or south never died away.
 - **Fishing you can see.** The rod throws a float on a line, up to 12 blocks. A

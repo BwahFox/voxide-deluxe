@@ -104,3 +104,26 @@ pub fn build(t: &mut Table, spans: &mut Spans, eye: [i32; 3], corners: &[[i32; 3
         axis += 1;
     }
 }
+
+/// Can a chunk be on screen whose middle is `zc` ahead and `xc` aside, on the
+/// ground? `below` and `above` are the camera's height over the world's floor and
+/// under its top; `sp` and `cp` the pitch (q12, `sp` < 0 looks down), `t` the
+/// view's half width over its distance as a fraction. All in one unit, of which
+/// a chunk is 16 * `block`. A camera that looks down from high up sees wider on
+/// the ground than its cone straight ahead: the pitch turns height into depth.
+#[inline(always)]
+pub fn chunk_seen(
+    (zc, xc): (i32, i32),
+    (below, above): (i32, i32),
+    (sp, cp): (i32, i32),
+    t: (i32, i32),
+    block: i32,
+) -> bool {
+    let r = 12 * block; // from its middle to a corner, and some
+    let tall = if sp < 0 { below } else { above }.max(0);
+    let deep = (zc * cp + tall * sp.abs()) >> 12;
+    // The most its round outline reaches over the cone's side:
+    // sqrt(1 + t * t) <= 1 + t * t / 2.
+    let side = r + r * t.0 / t.1 * t.0 / (2 * t.1);
+    deep >= -r && xc.abs() - side <= deep * t.0 / t.1
+}
