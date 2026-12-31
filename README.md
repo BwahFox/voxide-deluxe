@@ -503,6 +503,8 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
+**1.5.2** (2026-12-30): land near a player who stands still no longer goes missing. Saves are unchanged.
+
 **1.5.1** (2026-12-30): fixes for 1.5.0. Fewer faces missing in the land near you, a steadier 30 fps when building near a lot of building, and splitscreen on the console loads land further ahead. Saves are unchanged.
 
 **1.5.0** (2026-12-30): the splitscreen and far view release. It is the same game as 1.5.0-pre3, played on a real console, and has everything in the three prereleases below.

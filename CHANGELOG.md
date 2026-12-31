@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2 | 2026-12-30
+
+One more fix for missing land. Saves are unchanged.
+
+- Chunks near a player who stands still no longer lose faces, or vanish, until
+  somebody walks off. A chunk that was built again was put in beside its old self;
+  without room for both it was cut short. It now takes the old one's place, and what
+  does not fit is tried again as soon as there is room.
+- The title's REINSERT GAME DISC no longer lies over the Splitscreen button.
+
 ## 1.5.1 | 2026-12-30
 
 Fixes for 1.5.0. Saves are unchanged.
