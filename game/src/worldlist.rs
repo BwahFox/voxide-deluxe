@@ -1210,6 +1210,53 @@ fn demos_menu(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {
     }
 }
 
+/// The demos on the disc, to play one by hand: SELECT held on the title's
+/// ATTRACT MODE. The index `demo_run::AttractDemo::Cd` takes, or None to back out.
+#[inline(never)]
+#[optimize(size)]
+pub fn disc_demos(font: &FontAtlas, fb: &mut screen::Screen) -> Option<usize> {
+    unsafe { FROM_TITLE = true };
+    crate::settle_gpu();
+    let count = crate::music::cd_demo_count();
+    let mut sel = 0usize;
+    let mut prev = crate::poll_pad().buttons;
+    loop {
+        sfx::tick();
+        crate::music::tick();
+        let pad = crate::poll_pad().buttons;
+        if pad.pressed_since(prev, button::CIRCLE) {
+            sfx::blip();
+            return None;
+        }
+        if pad.pressed_since(prev, button::CROSS) {
+            return Some(sel);
+        }
+        if pad.pressed_since(prev, button::UP) {
+            sel = if sel == 0 { count - 1 } else { sel - 1 };
+            sfx::blip();
+        } else if pad.pressed_since(prev, button::DOWN) {
+            sel = (sel + 1) % count;
+            sfx::blip();
+        }
+        prev = pad;
+        backdrop();
+        panel_frame(font, "DISC DEMOS");
+        let x = hint(font, LIST_X + 8, 26, "X", crate::PS_CROSS, "PLAY");
+        let _ = hint(font, x, 26, "O", crate::PS_CIRCLE, "BACK");
+        let top = list_top(sel);
+        let mut r = top;
+        while r < count && r < top + LIST_PAGE {
+            let (title, file) = (crate::music::cd_demo_title(r), crate::music::cd_demo_name(r));
+            list_row(font, list_row_y(r - top), title, file, r == sel);
+            r += 1;
+        }
+        scroll_marks(font, top, count, LIST_PAGE);
+        draw_brightness_now();
+        gpu::draw_sync();
+        fb.swap();
+    }
+}
+
 /// Pick a saved world to load, or None to back out (the in-game menu path).
 #[optimize(size)]
 pub fn pick_load(font: &FontAtlas, fb: &mut screen::Screen) -> Option<u8> {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0 | not released
+
+- A list of the demos on the disc, for testing: hold SELECT and choose ATTRACT MODE
+  on the title.
+
 ## 1.5.3 | 2026-12-31
 
 A crash fix. Saves are unchanged.

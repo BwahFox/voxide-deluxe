@@ -6411,6 +6411,20 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
             sfx::confirm();
             change_program(fb, font);
             set_title_notice("INSERT GAME DISC");
+        } else if go && sel == 4 && pad.is_held(button::SELECT) {
+            // For testing: any demo of the disc, by name, once.
+            if music::disc_is_game() && music::cd_demo_count() != 0 {
+                sfx::confirm();
+                if let Some(i) = worldlist::disc_demos(font, fb) {
+                    request_demo(demo_run::AttractDemo::Cd(i), false);
+                    sfx::confirm();
+                    return;
+                }
+                prev = poll_pad().buttons;
+                continue;
+            }
+            set_title_notice("INSERT GAME DISC");
+            sfx::blip();
         } else if go && sel == 4 {
             let seed = t.wrapping_mul(2_654_435_761) ^ interrupts::vblank_count();
             if request_attract(seed, true, "INSERT GAME DISC") {
