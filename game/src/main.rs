@@ -6680,7 +6680,8 @@ fn main_menu(fb: &mut screen::Screen, font: &FontAtlas) {
                 let x = ((SCREEN_W as i16 - notice.len() as i16 * 8) / 2).max(0);
                 text_now(font, x, if PROGRAMS { title_row_y(0) - 12 } else { 210 }, notice, (0xFF, 0xB8, 0x68));
             }
-            music::draw_disc_notice(font, 220);
+            // Beside the version, clear of the last button.
+            music::draw_disc_notice(font, SCREEN_H as i16 - 12);
             draw_splash_now(font, t, splash_seed);
             text_now(font, 6, SCREEN_H as i16 - 12, VERSION, (0xC8, 0xC8, 0xD0));
         }

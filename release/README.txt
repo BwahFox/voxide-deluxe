@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.5.1
+VoXide Deluxe (PSX)  -  v1.5.2
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -10,7 +10,10 @@ non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
 native PC port ships as a separate Linux x86_64 zip with the map editor and PC
 README.
 
-New in v1.5.1 (fixes for v1.5.0; saves are unchanged):
+New in v1.5.2 (saves are unchanged):
+- Land near you no longer goes missing while you stand still.
+
+Fixes from v1.5.1:
 - Land near you is less likely to have faces missing until the world is loaded
   again.
 - Placing and breaking blocks near a lot of building holds 30 FPS better.
