@@ -1196,6 +1196,8 @@ pub(crate) fn lend_mesh_scratch() -> &'static mut [u8] {
 // direction per rendered frame. The committed pool remains visible until the
 // replacement is complete, avoiding a CPU hitch without exposing half a mesh.
 static mut EDIT_MESH_S: usize = usize::MAX;
+/// The chunk that was in it when the edit began, and its mesh.
+static mut EDIT_MESH_OF: (i32, i32, u16) = (0, 0, 0);
 static mut EDIT_MESH_LX: usize = 0;
 static mut EDIT_MESH_LY: usize = 0;
 static mut EDIT_MESH_LZ: usize = 0;
@@ -7280,6 +7282,7 @@ fn begin_mesh_edit(s: usize, lx: usize, ly: usize, lz: usize, old: u8, new: u8, 
         EDIT_PENDING_FULL = CHUNKS[s].dirty;
         EDIT_SKY_CHANGED = sky_changed;
         EDIT_MESH_S = s;
+        EDIT_MESH_OF = (CHUNKS[s].cx, CHUNKS[s].cz, CHUNKS[s].face_slot);
         EDIT_MESH_LX = lx;
         EDIT_MESH_LY = ly;
         EDIT_MESH_LZ = lz;
@@ -7302,6 +7305,15 @@ fn mesh_edit_tick() {
     unsafe {
         let s = EDIT_MESH_S;
         if s == usize::MAX {
+            return;
+        }
+        // The player may have walked off meanwhile: the chunk is gone or has given
+        // its mesh back, and the planes to copy with it.
+        let c = &CHUNKS[s];
+        if !c.loaded || (c.cx, c.cz, c.face_slot) != EDIT_MESH_OF {
+            CHUNKS[s].dirty = CHUNKS[s].loaded;
+            MESH_SCRATCH_OWNER = usize::MAX;
+            mesh_edit_next();
             return;
         }
 
@@ -7403,6 +7415,14 @@ fn mesh_edit_tick() {
         // this chunk itself.
         CHUNKS[s].dirty =
             EDIT_PENDING_FULL || EDIT_SKY_CHANGED || EDIT_LIGHT_CHANGED || MESH_LIGHT_STALE;
+        mesh_edit_next();
+    }
+}
+
+/// The edit in flight is over: start on the next one that is waiting.
+#[inline(never)]
+fn mesh_edit_next() {
+    unsafe {
         EDIT_MESH_S = usize::MAX;
         EDIT_LIGHT_CHANGED = false;
         EDIT_PLANTS_CHANGED = false;
@@ -7411,7 +7431,7 @@ fn mesh_edit_tick() {
         MESH_LIGHT_STALE = false;
         // Chain the next queued edit; its plane copy reads the mesh this
         // commit just published.
-        if EDIT_Q_LEN > 0 {
+        while EDIT_Q_LEN > 0 && EDIT_MESH_S == usize::MAX {
             let (qs, qlx, qly, qlz, qold, qnew, qsky) = EDIT_Q[0];
             let mut i = 1;
             while i < EDIT_Q_LEN {

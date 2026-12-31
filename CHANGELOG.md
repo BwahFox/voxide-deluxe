@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.3 | 2026-12-31
+
+A crash fix. Saves are unchanged.
+
+- The game no longer stops for good when a block changes in a chunk while a player
+  walks away from it. The change is drawn over a few frames; if the chunk had given
+  its picture back by then, the console halted. Growing farms, flowing water and
+  redstone could all set it off.
+
 ## 1.5.2 | 2026-12-30
 
 One more fix for missing land. Saves are unchanged.
