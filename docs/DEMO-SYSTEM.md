@@ -249,11 +249,16 @@ To keep a 60 Hz take real-time on a console whose render frame is slower than
 one VBlank, playback runs a VBlank-paced display clock: when the recorded tick
 clock is behind the elapsed VBlanks, that recorded frame skips rendering (but
 still steps its input, simulation, actions and deterministic streaming budget,
-and increments `frame`), so the next due frame is shown. When the recorded
+and increments `frame`), so the next due frame is shown. Two limits keep that
+from showing as a freeze: after `PLAY_STILL` VBlanks without a new picture the
+frame is drawn all the same, and a take more than `PLAY_BEHIND` ticks late does not
+make up for the rest (a sign being written, or a stretch of dear land, used to be
+followed by seconds of fast forward behind a still picture). A take can therefore
+run a little longer than it was recorded. Which frames are drawn never reaches the
+simulation. When the recorded
 frame carries `sim_n > 1` and is ahead of the VBlank clock, the previous
 picture is held until it is due. The simulation state therefore remains
-identical to a full render-every-frame playback while the take keeps its
-recorded duration on both PC and PS1; the presenter is capped to 60 Hz during
+identical to a full render-every-frame playback; the presenter is capped to 60 Hz during
 demo playback so a fast frame does not race.
 
 One recorded frame is **one pass of the game loop**, and all per-frame work

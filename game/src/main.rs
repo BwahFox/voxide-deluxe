@@ -1900,6 +1900,13 @@ const STREAM_60: bool = match option_env!("VOXIDE_STREAM_60") {
     Some(v) => v.as_bytes()[0] != b'0',
     None => true,
 };
+/// The vblanks a demo that is behind may go without a new picture, and the most
+/// it tries to make up for.
+const PLAY_STILL: u32 = match option_env!("VOXIDE_PLAY_STILL") {
+    Some(v) => (v.as_bytes()[0] - b'0') as u32,
+    None => 3,
+};
+const PLAY_BEHIND: u32 = 30;
 /// Bench only: stream by the clock during playback, as live play does. A take
 /// can desync under it, so it is for timing walks and not for checking anything.
 const LIVE_STREAM: bool = cfg!(feature = "perf-bench")
@@ -3549,6 +3556,7 @@ pub fn main() {
         let mut play_start_vbl = 0u32;
         let mut play_ticks = 0u32;
         let mut play_shown = 0u32; // play_ticks at the last frame drawn
+        let mut play_drawn = 0u32; // the vblank the last drawn frame of a demo began at
         let mut swing: u32 = 0; // held-item swing countdown in sim ticks (mine/place/attack)
         let mut dig_t: u32 = 0; // sim ticks since the last dig sound
         let mut mine_active = false;
@@ -3753,6 +3761,7 @@ pub fn main() {
                     play_start_vbl = interrupts::vblank_count();
                     play_ticks = 0;
                     play_shown = 0;
+                    play_drawn = play_start_vbl;
                 }
                 let elapsed = interrupts::vblank_count().wrapping_sub(play_start_vbl);
                 if elapsed < play_ticks && !cfg!(feature = "perf-bench") {
@@ -3761,8 +3770,22 @@ pub fn main() {
                 } else {
                     let f = demo_run::next_playback_frame();
                     if let Some(st) = f {
-                        if elapsed > play_ticks && !cfg!(feature = "perf-bench") {
+                        // Behind the recording (a demo builds its land in the
+                        // recorded steps, whatever they cost): leave pictures out,
+                        // but never so many that it stands still.
+                        let now = interrupts::vblank_count();
+                        if elapsed > play_ticks
+                            && now.wrapping_sub(play_drawn) < PLAY_STILL
+                            && !cfg!(feature = "perf-bench")
+                        {
                             play_skip_render = true;
+                        }
+                        // What is further behind than this is not made up for:
+                        // it was a sign being written, or land that would take
+                        // seconds of fast forward.
+                        if elapsed > play_ticks + PLAY_BEHIND {
+                            play_start_vbl =
+                                play_start_vbl.wrapping_add(elapsed - play_ticks - PLAY_BEHIND);
                         }
                         // The 30 fps limit: a take recorded faster is drawn at
                         // every second VBlank, and played in full.
@@ -3774,6 +3797,7 @@ pub fn main() {
                         }
                         if !play_skip_render {
                             play_shown = play_ticks;
+                            play_drawn = now;
                         }
                         play_ticks = play_ticks.wrapping_add(st.sim_n as u32);
                     }
