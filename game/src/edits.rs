@@ -33,6 +33,11 @@
 //!
 //! Plain data with no dependencies, so the host tests include this file as it is.
 
+/// Shapes `sync_chunk` takes out in one call. On the console each one moves up to
+/// the whole table a few times over: a chunk of a dense farm stood still for four
+/// seconds. The rest waits until the chunk is loaded again.
+const SYNC_SHAPES: usize = if cfg!(target_arch = "mips") { 8 } else { usize::MAX };
+
 /// Edit records (boxes) held at once: five times 1.1.3's 4,096. The v27 card
 /// budget is sized so a full store of five-byte world boxes still saves (see
 /// `CARD_MAX`); a store of seven-byte extended records can need more and is
@@ -3025,13 +3030,14 @@ impl Edits {
         mut keep: F,
     ) -> usize {
         let mut dropped = 0usize;
+        let mut shapes = 0;
         let lo_hcx = (cx * 16 - MAX_EXT) >> 4;
         let lo_hcz = (cz * 16 - MAX_EXT) >> 4;
         let hi_hcz = (cz * 16 + 15 + MAX_EXT) >> 4;
         let mut hcx = lo_hcx;
         while hcx <= cx {
         let mut i = self.lower_bound_home(dim, hcx, lo_hcz);
-        while i < self.dim_end(dim) {
+        while i < self.dim_end(dim) && shapes < SYNC_SHAPES {
             let r = self.get_rec(i);
             if (r.x0 >> 4) != hcx || (r.z0 >> 4) > hi_hcz {
                 break;
@@ -3118,6 +3124,7 @@ impl Edits {
                     i += 1;
                     continue;
                 }
+                shapes += 1;
                 self.remove_raw(dim, i);
                 let mut k = 0;
                 while k < np {
@@ -3134,6 +3141,7 @@ impl Edits {
                 i += 1;
                 continue;
             }
+            shapes += 1;
             self.remove_raw(dim, i);
             let mut k = 0;
             while k < np {

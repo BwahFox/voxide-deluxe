@@ -140,6 +140,8 @@ const fn row_of(letter: u32, r: usize) -> u8 {
     ((letter >> (28 - 4 * r) & 15) as u8).reverse_bits() >> 4
 }
 
+// Read once, on its way to VRAM.
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_font")]
 static BITMAP: [u8; 2 * HALF * 8] = GLYPHS;
 
 // No narrow letter may reach the last column of its cell.

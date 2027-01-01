@@ -276,7 +276,8 @@ The layout follows Minecraft Bedrock's PS4/PS5 defaults.
   each play session also calibrates a DualShock's resting stick centre from
   its first near-centre poll so a worn or off-centre pad reads neutral)
   and GAMEPLAY (tutorial, TOGGLE SPRINT, TOGGLE SNEAK, CHEATS and RESET
-  CHUNK...), then SAVE SETTINGS to keep what you changed. The death screen
+  CHUNK...), CARD TEXTURES (a texture pack from the card in slot 1, see
+  [docs/TEXTURE-CARD.md](docs/TEXTURE-CARD.md)), then SAVE SETTINGS to keep what you changed. The death screen
   shows where you died; loading a different world with unsaved changes asks
   for a second Cross press. Cross enters a page or does the row, left/right changes a value,
   Circle goes up one page (and closes the menu from the first), Start closes it
@@ -503,6 +504,8 @@ assets, code or data, and it is not affiliated with, endorsed by or associated
 with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
+
+**1.6.0** (2026-12-31, PS1 only; the PC port stays at 1.5.3 for now): steadier 30 fps, land that arrives sooner, dense cities that load, a much smaller game, and texture packs from a memory card. Saves are unchanged.
 
 **1.5.3** (2026-12-31): fixes a crash when a block changes in a chunk you are walking away from. Saves are unchanged.
 

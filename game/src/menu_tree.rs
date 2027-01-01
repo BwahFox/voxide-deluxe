@@ -5,8 +5,8 @@
 //!   GAME MENU (pause only)   BACK TO GAME, OPTIONS..., CONTROLS, SAVE WORLD,
 //!                            LOAD WORLD, SAVE AND QUIT TO TITLE
 //!   OPTIONS                  VIDEO SETTINGS..., MUSIC & SOUNDS...,
-//!                            STICK SETTINGS..., GAMEPLAY..., SAVE SETTINGS,
-//!                            DONE
+//!                            STICK SETTINGS..., GAMEPLAY..., CARD TEXTURES,
+//!                            SAVE SETTINGS, DONE
 //!
 //! The title screen's SETTINGS card opens the same OPTIONS page and the same
 //! four sub-pages; only the rows that need a world (CHEATS) are left off.
@@ -30,6 +30,8 @@ pub enum Kind {
     Set(usize),
     Tutorial,
     SaveSettings,
+    /// Put a memory card's texture pack on, or take it off (texpack.rs).
+    Textures,
     /// Up one level; from the first page, out of the tree.
     Done,
     Resume,
@@ -131,11 +133,12 @@ const PAUSE: [Row; 8] = [
     row("LOAD WORLD", Kind::LoadWorld),
     apart("SAVE AND QUIT TO TITLE", Kind::SaveQuit),
 ];
-const OPTIONS: [Row; 6] = [
+const OPTIONS: [Row; 7] = [
     row("VIDEO SETTINGS...", Kind::Go(Page::Video)),
     row("MUSIC & SOUNDS...", Kind::Go(Page::Sound)),
     row("STICK SETTINGS...", Kind::Go(Page::Sticks)),
     row("GAMEPLAY...", Kind::Go(Page::Gameplay)),
+    row("CARD TEXTURES", Kind::Textures),
     row("SAVE SETTINGS", Kind::SaveSettings),
     apart("DONE", Kind::Done),
 ];

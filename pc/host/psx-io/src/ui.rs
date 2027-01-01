@@ -174,10 +174,15 @@ pub fn from_title() -> bool {
     voxide_host::from_title()
 }
 
+/// The other program had the card's texture pack on.
+pub fn card_textures() -> bool {
+    voxide_host::card_textures()
+}
+
 /// Start the other game program (one player / splitscreen). Returns only if
-/// there is none.
-pub fn change_program() {
-    voxide_host::change_program();
+/// there is none. `textures`: the card's texture pack is on.
+pub fn change_program(textures: bool) {
+    voxide_host::change_program(textures);
 }
 
 /// The one seat drawn here, -1 for none; None: all of them.

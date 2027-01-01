@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.6.0 | 2026-12-31
+
+PS1 only for now: the PC port stays at 1.5.3 until these changes are brought over.
+
+Faster, steadier and smaller. Saves are unchanged.
+
+- Texture packs from a memory card: CARD TEXTURES in OPTIONS and SETTINGS reads one
+  from the card in slot 1. None comes with the game; `make-texture-card` makes a card
+  from a pack you have (`docs/TEXTURE-CARD.md`).
+- Land near a moving player is built sooner, holes before anything else.
+- The saving screen's "Large world" line is no longer drawn over by the progress bar.
+- A list of the demos on the disc, for testing: hold SELECT and choose ATTRACT MODE
+  on the title.
+- Demos no longer stand still while new land is built or after a sign is written.
+- The 30 FPS limit is steadier: a frame that comes late no longer makes the next one
+  come early, which was most of the stutter when moving through towns.
+- Dense cities load: the land around you takes a third of the memory where buildings
+  are stacked high, and there is room for more of it.
+- The game is much smaller, and 159 KB of memory is free where it was 41.
+- A tree that grows or a large change in a town no longer stops the game for seconds.
+
 ## 1.5.3 | 2026-12-31
 
 A crash fix. Saves are unchanged.

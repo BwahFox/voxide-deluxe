@@ -2,30 +2,36 @@
 //!
 //! Every resident chunk keeps its blocks as runs down each of its 256 columns:
 //! (block, length) byte pairs from y = 127 downwards, the lengths of a column
-//! summing to 128 (a run length fits one byte). Terrain is a few long runs per
+//! summing to 128. Terrain is a few long runs per
 //! column (air, grass, dirt,
 //! stone, the odd cave or ore), so a chunk averages ~3.4 KB here against
 //! 14,337 bytes 7-bit packed, and a read near the surface -- collision, the
 //! pick ray, mobs -- finds its run within the first few pairs.
 //!
 //! The runs of all chunks share one byte arena. A chunk holds one region of it
-//! (RBASE/RCAP, in bytes), its columns packed back to back, with COL_OFF giving
-//! each column's start inside the region and COL_OFF[256] the bytes in use.
-//! An edit re-encodes one column and shifts the rest of the region by the size
-//! change; a region that runs out of room is moved (blk_alloc), sliding the
-//! other regions down to close gaps when it has to.
+//! (RBASE/RCAP, in bytes). Every column is in two parts, the cells from CUT up
+//! and those below it, with runs of their own; COL_OFF gives each part's start
+//! inside the region, 256 upper and then 256 lower ones, and COL_OFF[512] the
+//! bytes in use. Parts that are the same are kept once: their starts are equal.
+//! In a building most of the upper ones are, however the caves and ores run
+//! below it, and a chunk of a tower takes 6 KB instead of 18. A part says itself
+//! where it ends, by its lengths, so only what writes them has to know.
+//!
+//! An edit re-encodes one part. One that shares its runs gets a copy at the
+//! end; for one that does not the rest of the region shifts by the size
+//! change. A region that runs out of room is moved (blk_alloc), sliding the
+//! other regions down to close gaps when it has to, and when the arena is full
+//! the farthest chunk makes way (`shed`).
 
 use super::*;
 
-/// Average bytes per resident chunk. The largest chunk measured was 4,018
-/// bytes plus the 514-byte offset table kept alongside (48 generated chunks
-/// and 250 ring chunks from the train/unseen routes), so 6,016 leaves ~50%
-/// headroom for edits and rougher terrain. (Trimmed from 6,144 to pay for the
-/// extra chest registry without growing the boot-overlay budget.)
+/// Average bytes per resident chunk.
 pub(super) const BLK_BUDGET: usize = if cfg!(feature = "ram-stress-blk") {
     3200
 } else if crate::duo::ON {
     5200 // more chunks to share it, and `duo_shed`
+} else if cfg!(target_arch = "mips") {
+    7168 // nine chunks of towers to the top of the world: 50,000 bytes of 64,512, 56,000 while one is packed
 } else {
     6016
 };
@@ -38,7 +44,13 @@ const SLACK: usize = if cfg!(feature = "ram-stress-blk") {
 };
 
 static mut BLK: [u8; BLK_BYTES] = [0; BLK_BYTES];
-static mut COL_OFF: [[u16; CWU * CWU + 1]; NCHUNKS] = [[0; CWU * CWU + 1]; NCHUNKS];
+/// The lowest cell of a column's upper part: under most of what gets built and
+/// over most of the caves, of the heights tried the one that fitted nine chunks
+/// of towers into the least.
+pub(super) const CUT: usize = 56;
+const COLS: usize = CWU * CWU;
+const PARTS: usize = 2 * COLS;
+static mut COL_OFF: [[u16; PARTS + 1]; NCHUNKS] = [[0; PARTS + 1]; NCHUNKS];
 static mut RBASE: [u32; NCHUNKS] = [0; NCHUNKS];
 /// Region capacity in bytes; 0 = the slot holds no region.
 static mut RCAP: [u32; NCHUNKS] = [0; NCHUNKS];
@@ -69,6 +81,9 @@ pub(super) fn col_mesh_top(s: usize, col: usize) -> u8 {
             }
             top = lo;
             o += 2;
+            if top == CUT {
+                o = RBASE[s] as usize + COL_OFF[s][COLS + col] as usize;
+            }
         }
         0
     }
@@ -79,10 +94,10 @@ pub(super) fn col_mesh_top(s: usize, col: usize) -> u8 {
 pub(super) fn rget(s: usize, i: usize) -> u8 {
     unsafe {
         let y = (i >> 8) as u32;
+        let (part, mut top) = if y >= CUT as u32 { (0, CHU as u32) } else { (COLS, CUT as u32) };
         let mut p = BLK
             .as_ptr()
-            .add(RBASE[s] as usize + COL_OFF[s][i & (CWU * CWU - 1)] as usize);
-        let mut top = CHU as u32;
+            .add(RBASE[s] as usize + COL_OFF[s][part + (i & (COLS - 1))] as usize);
         loop {
             top -= *p.add(1) as u32;
             if y >= top {
@@ -94,9 +109,16 @@ pub(super) fn rget(s: usize, i: usize) -> u8 {
 }
 
 /// The first run (block, length; top down) of column `col` of resident slot `s`.
+/// At height CUT the walk goes on at `low_ptr`.
 #[inline(always)]
 pub(super) fn col_ptr(s: usize, col: usize) -> *const u8 {
     unsafe { BLK.as_ptr().add(RBASE[s] as usize + COL_OFF[s][col] as usize) }
+}
+
+/// The first run below CUT.
+#[inline(always)]
+pub(super) fn low_ptr(s: usize, col: usize) -> *const u8 {
+    col_ptr(s, COLS + col)
 }
 
 /// The first of the `n` cells from `idx` on in chunk `s` that holds `a` or
@@ -111,8 +133,8 @@ pub(super) fn find_either(s: usize, idx: usize, n: usize, a: u8, b: u8) -> usize
         while k < n {
             let i = idx + k;
             let y = (i >> 8) as u32;
-            let mut p = base.add(*offs.add(i & (CWU * CWU - 1)) as usize);
-            let mut top = CHU as u32;
+            let (part, mut top) = if y >= CUT as u32 { (0, CHU as u32) } else { (COLS, CUT as u32) };
+            let mut p = base.add(*offs.add(part + (i & (COLS - 1))) as usize);
             loop {
                 top -= *p.add(1) as u32;
                 if y >= top {
@@ -201,7 +223,7 @@ fn grass_layers_add(s: usize, col: usize) {
             }
             open = b == AIR || super::is_cross_plant(b);
             top = lo;
-            p = p.add(2);
+            p = if top == CUT { low_ptr(s, col) } else { p.add(2) };
         }
     }
 }
@@ -232,14 +254,12 @@ fn grass_layers_build(s: usize) {
     }
 }
 
-/// `blk_alloc`, and in splitscreen another try for every chunk that can be spared.
+/// Room for `n` bytes in resident slot `s`, at the cost of other chunks if need be.
 #[inline(always)]
-fn blk_room(s: usize, n: usize, keep: bool) -> bool {
-    let mut ok = blk_alloc(s, n, keep);
-    if crate::duo::ON {
-        while !ok && duo_shed(s) {
-            ok = blk_alloc(s, n, keep);
-        }
+fn blk_room(s: usize, n: usize) -> bool {
+    let mut ok = blk_alloc(s, n, true);
+    while !ok && shed(s) {
+        ok = blk_alloc(s, n, true);
     }
     ok
 }
@@ -248,7 +268,7 @@ fn blk_room(s: usize, n: usize, keep: bool) -> bool {
 pub(super) fn spare() -> usize {
     let mut used = 0;
     let mut s = 0;
-    while s < NCHUNKS {
+    while s < chunks() {
         used += unsafe { RCAP[s] } as usize;
         s += 1;
     }
@@ -258,6 +278,26 @@ pub(super) fn spare() -> usize {
 /// Slot `s` holds no chunk any more.
 pub(super) fn free(s: usize) {
     unsafe { RCAP[s] = 0 };
+}
+
+/// Does slot `s` hold any of the arena?
+pub(super) fn held(s: usize) -> bool {
+    unsafe { RCAP[s] != 0 }
+}
+
+/// Is the part that starts at `o` these runs? Both end where their lengths
+/// add up, so a shorter one differs before its end.
+#[inline(always)]
+unsafe fn same_runs(o: usize, runs: *const u8, n: usize) -> bool {
+    let p = BLK.as_ptr().add(o);
+    let mut k = 0;
+    while k < n {
+        if *p.add(k) != *runs.add(k) {
+            return false;
+        }
+        k += 1;
+    }
+    true
 }
 
 fn col_unpack(s: usize, col: usize, out: &mut [u8; CHU]) {
@@ -274,18 +314,22 @@ fn col_unpack(s: usize, col: usize, out: &mut [u8; CHU]) {
             }
             top = lo;
             o += 2;
+            if top == CUT {
+                o = RBASE[s] as usize + COL_OFF[s][COLS + col] as usize;
+            }
         }
     }
 }
 
-/// Encode a column (index = y) top-down into `out`; returns bytes written.
-fn col_pack(inp: &[u8; CHU], out: &mut [u8; 2 * CHU]) -> usize {
+/// Encode the cells `lo..hi` of a column (index = y) top-down into `out`;
+/// returns bytes written.
+fn col_pack(inp: &[u8; CHU], lo: usize, hi: usize, out: &mut [u8; 2 * CHU]) -> usize {
     let mut n = 0;
-    let mut y = CHU;
-    while y > 0 {
+    let mut y = hi;
+    while y > lo {
         let b = inp[y - 1];
         let mut k = 1;
-        while k < y && inp[y - 1 - k] == b {
+        while k < y - lo && inp[y - 1 - k] == b {
             k += 1;
         }
         out[n] = b;
@@ -306,7 +350,7 @@ pub(super) fn rset(s: usize, i: usize, b: u8) {
         return;
     }
     c[y] = b;
-    col_store(s, col, &c);
+    part_store(s, col, y < CUT, &c);
 }
 
 /// Write block `b` into every cell of column `col` whose bit is set in `ymask`
@@ -330,45 +374,89 @@ pub(super) fn rset_mask(s: usize, col: usize, y0: i32, mask: u32, b: u8) -> bool
         }
     }
     if changed {
-        col_store(s, col, &c);
+        if y0 + 31 >= CUT as i32 {
+            part_store(s, col, false, &c);
+        }
+        if y0 < CUT as i32 {
+            part_store(s, col, true, &c);
+        }
     }
     changed
 }
 
-/// Replace column `col` of slot `s` with the unpacked column `c`.
-fn col_store(s: usize, col: usize, c: &[u8; CHU]) {
+/// Replace the upper or the lower part of column `col` of slot `s` with that of
+/// the unpacked column `c`.
+fn part_store(s: usize, col: usize, low: bool, c: &[u8; CHU]) {
     let mut enc = [0u8; 2 * CHU];
-    let n = col_pack(c, &mut enc);
+    let (first, lo, hi) = if low { (COLS, 0, CUT) } else { (0, CUT, CHU) };
+    let n = col_pack(c, lo, hi, &mut enc);
     unsafe {
-        let o0 = COL_OFF[s][col] as usize;
-        let o1 = COL_OFF[s][col + 1] as usize;
-        let old = o1 - o0;
-        let len = COL_OFF[s][CWU * CWU] as usize;
-        if n != old {
-            let newlen = len + n - old;
-            if newlen > RCAP[s] as usize && !blk_room(s, newlen + SLACK, true) {
-                BLK_SHORT += 1;
-                return;
+        let o0 = COL_OFF[s][first + col] as usize;
+        if same_runs(RBASE[s] as usize + o0, enc.as_ptr(), n) {
+            return;
+        }
+        let len = COL_OFF[s][PARTS] as usize;
+        let mut old = 0;
+        let mut left = hi - lo;
+        while left > 0 {
+            left -= BLK[RBASE[s] as usize + o0 + old + 1] as usize;
+            old += 2;
+        }
+        let mut shared = false;
+        let mut k = 0;
+        while k < COLS {
+            if COL_OFF[s][first + k] as usize == o0 && k != col {
+                shared = true;
+                break;
             }
-            let base = RBASE[s] as usize;
-            // Slide the columns after this one over, as one copy.
+            k += 1;
+        }
+        // The columns beside it are the likely ones to have become the same.
+        let mut same = usize::MAX;
+        for k in [col.wrapping_sub(1), col + 1, col.wrapping_sub(CWU), col + CWU] {
+            if k < COLS && same_runs(RBASE[s] as usize + COL_OFF[s][first + k] as usize, enc.as_ptr(), n) {
+                same = COL_OFF[s][first + k] as usize;
+                break;
+            }
+        }
+        // What the part's own place has to hold now, and what is new at the end.
+        let (new, more) = match (same != usize::MAX, shared) {
+            (true, true) => (old, 0),
+            (true, false) => (0, 0),
+            (false, true) => (old, n),
+            (false, false) => (n, 0),
+        };
+        let newlen = len + new + more - old;
+        if newlen > len && newlen > RCAP[s] as usize && !blk_room(s, newlen + SLACK) {
+            BLK_SHORT += 1;
+            return;
+        }
+        let base = RBASE[s] as usize;
+        if same != usize::MAX {
+            COL_OFF[s][first + col] = same as u16;
+        }
+        if new != old {
+            // Slide what is behind it over, as one copy.
             let blk = (&raw mut BLK) as *mut u8;
-            core::ptr::copy(
-                blk.add(base + o1),
-                blk.add(base + o1 + n).sub(old),
-                len - o1,
-            );
-            let mut k = col + 1;
-            while k <= CWU * CWU {
-                COL_OFF[s][k] = (COL_OFF[s][k] as usize + n - old) as u16;
+            core::ptr::copy(blk.add(base + o0 + old), blk.add(base + o0 + new), len - o0 - old);
+            let mut k = 0;
+            while k < PARTS {
+                let o = COL_OFF[s][k] as usize;
+                if o > o0 {
+                    COL_OFF[s][k] = (o + new - old) as u16;
+                }
                 k += 1;
             }
         }
-        let base = RBASE[s] as usize + o0;
-        let mut k = 0;
-        while k < n {
-            BLK[base + k] = enc[k];
-            k += 1;
+        COL_OFF[s][PARTS] = newlen as u16;
+        if same == usize::MAX {
+            let at = if shared { len } else { o0 };
+            COL_OFF[s][first + col] = at as u16;
+            let mut k = 0;
+            while k < n {
+                BLK[base + at + k] = enc[k];
+                k += 1;
+            }
         }
         if s == GRASS_SLOT {
             grass_layers_add(s, col);
@@ -377,7 +465,7 @@ fn col_store(s: usize, col: usize, c: &[u8; CHU]) {
 }
 
 /// Give slot `s` a region of at least `need` bytes. With `keep` its current
-/// contents (COL_OFF[s][256] bytes) move along; without, the old region is
+/// contents (COL_OFF[s][PARTS] bytes) move along; without, the old region is
 /// dropped. Returns false when the arena is full even after compacting (the
 /// slot then keeps its old region if `keep`, or none).
 fn blk_alloc(s: usize, need: usize, keep: bool) -> bool {
@@ -402,7 +490,7 @@ fn blk_alloc(s: usize, need: usize, keep: bool) -> bool {
             q += 1;
         }
         let len = if keep {
-            COL_OFF[s][CWU * CWU] as usize
+            COL_OFF[s][PARTS] as usize
         } else {
             0
         };
@@ -497,7 +585,7 @@ fn reverse(mut a: usize, mut b: usize) {
 }
 
 /// Run starts of each generator column, bit y (word y / 32) set when cell y
-/// differs from the cell above it; y = 127 always starts a run. Built once per
+/// differs from the cell above it; y = 127 and the cell below CUT always start one. Built once per
 /// chunk by gen_bounds, then read by every pack batch of that chunk.
 static mut GEN_BOUND: [[u32; 4]; CWU * CWU] = [[0; 4]; CWU * CWU];
 
@@ -509,10 +597,10 @@ fn gen_bounds() -> usize {
     unsafe {
         let mut col = 0;
         while col < CWU * CWU {
-            GEN_BOUND[col] = [0, 0, 0, 1 << 31];
+            GEN_BOUND[col] = [0, 1 << (CUT - 1 - 32), 0, 1 << 31];
             col += 1;
         }
-        let mut runs = CWU * CWU;
+        let mut runs = PARTS; // counted twice where the blocks differ at CUT
         let base = core::ptr::addr_of!(GEN_SCRATCH) as *const u8;
         let mut y = 0;
         while y < CHU - 1 {
@@ -542,9 +630,16 @@ fn gen_bounds() -> usize {
     }
 }
 
+/// The columns packed so far by a hash of their runs, for either part: the
+/// latest with each, and in GEN_BOUND, which is done with a column once it is
+/// packed, the one before it. 0 ends a chain, and stands for column 0 as well.
+static mut PACK_LAST: [[u8; 128]; 2] = [[0; 128]; 2];
+
 /// Pack generator columns `c0..c1` of GEN_SCRATCH into slot `s`. The first
-/// call (c0 == 0) finds the run boundaries, sizes the whole chunk and
-/// allocates its region; returns false if that failed.
+/// call (c0 == 0) finds the run boundaries and allocates a region: one for
+/// every column apart, or what there is, since many turn out to be the same;
+/// the last gives back what is left over. Returns false if the chunk did not
+/// fit; `shed` may have made room for another try.
 pub(super) fn pack_cols(s: usize, c0: usize, c1: usize) -> bool {
     unsafe {
         if s == GRASS_SLOT {
@@ -552,13 +647,16 @@ pub(super) fn pack_cols(s: usize, c0: usize, c1: usize) -> bool {
         }
         if c0 == 0 {
             let runs = gen_bounds();
-            if !blk_room(s, 2 * runs + SLACK, false) {
-                BLK_SHORT += 1;
-                return false;
+            if !blk_alloc(s, 2 * runs + SLACK, false) {
+                // All but a little for edits meanwhile.
+                blk_alloc(s, spare().saturating_sub(8 * SLACK), false);
             }
-            COL_OFF[s][0] = 0;
+            COL_OFF[s][PARTS] = 0;
+            PACK_LAST = [[0; 128]; 2];
         }
         let base = RBASE[s] as usize;
+        let end = base + RCAP[s] as usize;
+        let mut o = base + COL_OFF[s][PARTS] as usize;
         let mut col = c0;
         while col < c1 {
             // Run starts in ascending y, then written top-down.
@@ -577,17 +675,58 @@ pub(super) fn pack_cols(s: usize, c0: usize, c1: usize) -> bool {
                 }
                 half += 1;
             }
-            let mut o = base + COL_OFF[s][col] as usize;
-            while n > 0 {
-                n -= 1;
-                let y = starts[n] as usize;
-                let below = if n > 0 { starts[n - 1] as usize + 1 } else { 0 };
-                BLK[o] = GEN_SCRATCH[y * CWU * CWU + col];
-                BLK[o + 1] = (y + 1 - below) as u8;
-                o += 2;
+            if o + 2 * n > end {
+                RCAP[s] = 0;
+                BLK_SHORT += 1;
+                if !shed(s) {
+                    gen_give_up();
+                }
+                return false;
             }
-            COL_OFF[s][col + 1] = (o - base) as u16;
+            let mut part = 0;
+            while part < 2 {
+                let first = part * COLS;
+                let lo = if part == 0 { CUT } else { 0 };
+                let mut at = o;
+                let mut h = 0u32;
+                while n > 0 && starts[n - 1] as usize >= lo {
+                    n -= 1;
+                    let y = starts[n] as usize;
+                    let below = if n > 0 { starts[n - 1] as usize + 1 } else { 0 };
+                    let b = GEN_SCRATCH[y * CWU * CWU + col];
+                    let k = (y + 1 - below) as u8;
+                    BLK[at] = b;
+                    BLK[at + 1] = k;
+                    h = (h ^ b as u32 ^ (k as u32) << 8).wrapping_mul(0x9E37_79B1);
+                    at += 2;
+                }
+                let h = (h >> 25) as usize;
+                let mut k = PACK_LAST[part][h] as usize;
+                GEN_BOUND[col][part] = k as u32;
+                PACK_LAST[part][h] = col as u8;
+                COL_OFF[s][first + col] = (o - base) as u16;
+                if col != 0 {
+                    loop {
+                        let p = COL_OFF[s][first + k];
+                        if same_runs(base + p as usize, BLK.as_ptr().add(o), at - o) {
+                            COL_OFF[s][first + col] = p;
+                            at = o;
+                            break;
+                        }
+                        if k == 0 {
+                            break;
+                        }
+                        k = GEN_BOUND[k][part] as usize;
+                    }
+                }
+                o = at;
+                part += 1;
+            }
             col += 1;
+        }
+        COL_OFF[s][PARTS] = (o - base) as u16;
+        if c1 == COLS {
+            RCAP[s] = RCAP[s].min(((o - base + SLACK + 3) & !3) as u32);
         }
         true
     }
@@ -611,6 +750,9 @@ pub(super) fn col_span(s: usize, col: usize, y0: i32, out: &mut [u8]) {
             }
             top = lo;
             o += 2;
+            if top == CUT as i32 {
+                o = RBASE[s] as usize + COL_OFF[s][COLS + col] as usize;
+            }
         }
     }
 }
@@ -632,6 +774,9 @@ pub(super) fn col_open(s: usize, col: usize, y0: i32, y1: i32) -> u32 {
             }
             top = lo;
             o += 2;
+            if top == CUT as i32 {
+                o = RBASE[s] as usize + COL_OFF[s][COLS + col] as usize;
+            }
         }
         mask
     }
@@ -643,6 +788,8 @@ pub(super) fn col_open(s: usize, col: usize, y0: i32, y1: i32) -> u32 {
 /// once the last column is in, light sources and plants in ascending index
 /// order (the SPEC bitmap is cleared by the first batch).
 #[inline(never)]
+#[optimize(speed)]
+#[optimize(speed)]
 pub(super) fn decode_cols<const FULL: bool>(s: usize, c0: usize, c1: usize, top: &mut usize) {
     unsafe {
         if c0 == 0 {
@@ -699,6 +846,9 @@ pub(super) fn decode_cols<const FULL: bool>(s: usize, c0: usize, c1: usize, top:
                     see = see.or(bits);
                 }
                 y1 = y0;
+                if y1 == CUT {
+                    o = region + COL_OFF[s][COLS + col] as usize;
+                }
             }
             COL_MESH[col] = COL_MESH[col].or(mesh);
             COL_SEE[col] = COL_SEE[col].or(see);
@@ -805,7 +955,7 @@ fn self_test() {
         let short0 = BLK_SHORT;
         let mut bad = 0u32;
         // Stripe 12 columns in the first loaded slot: a column of
-        // alternating blocks is 128 runs, 256 bytes, so each chunk grows ~3 KB.
+        // short runs is up to 256 bytes, and no two next to each other are the same.
         let mut saved = [[0u8; CHU]; 12];
         let mut done = 0;
         let mut s = 0;
@@ -819,7 +969,7 @@ fn self_test() {
                         rset(
                             s,
                             y * CWU * CWU + c * 16 + 3,
-                            if y & 1 == 0 { STONE } else { DIRT },
+                            if (y ^ y >> (c % 6)) & 1 == 0 { STONE } else { DIRT },
                         );
                         y += 1;
                     }
@@ -831,7 +981,7 @@ fn self_test() {
                     let mut y = 0;
                     while y < CHU {
                         if rget(s, y * CWU * CWU + c * 16 + 3)
-                            != if y & 1 == 0 { STONE } else { DIRT }
+                            != if (y ^ y >> (c % 6)) & 1 == 0 { STONE } else { DIRT }
                         {
                             bad += 1;
                         }

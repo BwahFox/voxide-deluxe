@@ -32,6 +32,7 @@ pub mod profile;
 pub mod save;
 pub mod sfx;
 pub mod tapes;
+pub mod texcard;
 pub mod tutorial;
 
 /// The repository root (this crate sits in `tools/voxide-tools`).

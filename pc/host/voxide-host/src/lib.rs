@@ -184,6 +184,8 @@ pub struct Config {
     pub connect: Option<online::Connect>,
     /// Started by the other program.
     pub from_title: bool,
+    /// Put the card's texture pack on at the start: the other program had it on.
+    pub card_textures: bool,
     /// The clock counts frames instead of time: one tick a frame, however long
     /// it took. Scripts go by it too, so a run is the same every time.
     pub fixed_ticks: bool,
@@ -233,6 +235,7 @@ impl Default for Config {
             serve: None,
             connect: None,
             from_title: false,
+            card_textures: false,
             fixed_ticks: false,
             new_world: None,
             load_slot: None,
@@ -2597,10 +2600,16 @@ pub fn from_title() -> bool {
     host().cfg.from_title
 }
 
+/// The other program had the card's texture pack on.
+pub fn card_textures() -> bool {
+    host().cfg.card_textures
+}
+
 /// Play the other game in this one's place: in the same window (switch.rs), or
 /// where that cannot be, by starting the other program, `voxide-pc` or
-/// `voxide-pc-split`, beside this one. Returns if there is neither.
-pub fn change_program() {
+/// `voxide-pc-split`, beside this one. Returns if there is neither. `textures`:
+/// the card's texture pack is on.
+pub fn change_program(textures: bool) {
     let Ok(me) = std::env::current_exe() else { return };
     let to_split = host().cfg.players != 2;
     #[cfg(target_os = "linux")]
@@ -2620,12 +2629,15 @@ pub fn change_program() {
     while let Some(a) = given.next() {
         match a.as_str() {
             "--load-slot" | "--demo" | "--seed" => drop(given.next()),
-            "--new-world" | "--flat" | "--sky" | "--alpha" | "--classic" | "--from-title" => {}
+            "--new-world" | "--flat" | "--sky" | "--alpha" | "--classic" | "--from-title" | "--card-textures" => {}
             _ if ["--load-slot=", "--demo=", "--seed="].iter().any(|p| a.starts_with(p)) => {}
             _ => args.push(a),
         }
     }
     args.push("--from-title".into());
+    if textures {
+        args.push("--card-textures".into());
+    }
     args.retain(|a| a != "--servers");
     if host().cfg.servers {
         args.push("--servers".into());

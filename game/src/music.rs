@@ -264,8 +264,7 @@ pub fn volume_pct() -> i32 {
 
 /// Root names of the CD demo files, scanned once at boot.
 /// Root `DEMO<n>.VXD` names, in slot order. Slot 5 (Sky Citadel) was retired
-/// in 1.3 and has no file, so the boot scan simply does not find it; the
-/// attract pool is DEMO1..4 and DEMO6..8.
+/// in 1.3; the tutorial's demo has it now.
 const CD_DEMO_NAMES: [&str; 8] = [
     "DEMO1.VXD",
     "DEMO2.VXD",
@@ -279,9 +278,9 @@ const CD_DEMO_NAMES: [&str; 8] = [
 /// Boot-cached extents of the root's CD demos (at most 8).
 static mut CD_DEMO_LBA: [u32; 8] = [0; 8];
 static mut CD_DEMO_SIZE: [u32; 8] = [0; 8];
-/// The root name slot each cached demo came from, so the demo audit can say
-/// which `DEMO<n>.VXD` it is without re-reading the directory.
-#[cfg(any(feature = "demo-audit", feature = "prints"))]
+/// The root name slot each cached demo came from, so the demo audit
+/// and the title's disc list can say which `DEMO<n>.VXD` it is without
+/// re-reading the directory.
 static mut CD_DEMO_SLOT: [u8; 8] = [0; 8];
 static mut CD_DEMO_COUNT: usize = 0;
 
@@ -303,19 +302,37 @@ pub fn cd_demo_extent(i: usize) -> Option<(u32, u32)> {
     }
 }
 
-/// Root name of cached CD demo `i` (`DEMO<n>.VXD`), or the first name when the
+/// The slot (`DEMO<slot + 1>.VXD`) of cached CD demo `i`, or the first when the
 /// index is out of range.
-#[cfg(any(feature = "demo-audit", feature = "prints"))]
-#[inline]
+#[inline(never)]
+#[optimize(size)]
+fn cd_demo_slot(i: usize) -> usize {
+    if i < cd_demo_count() {
+        unsafe { CD_DEMO_SLOT[i] as usize & 7 }
+    } else {
+        0
+    }
+}
+
+/// Root name of cached CD demo `i` (`DEMO<n>.VXD`).
 pub fn cd_demo_name(i: usize) -> &'static str {
-    let slot = unsafe {
-        if i < CD_DEMO_COUNT {
-            CD_DEMO_SLOT[i] as usize
-        } else {
-            0
-        }
-    };
-    CD_DEMO_NAMES[slot]
+    CD_DEMO_NAMES[cd_demo_slot(i)]
+}
+
+/// What cached CD demo `i` is of. Kept here, not read from the disc: the list
+/// comes up at once.
+pub fn cd_demo_title(i: usize) -> &'static str {
+    const TITLES: [&str; 8] = [
+        "CASTLE TOWN",
+        "METROPOLIS",
+        "CATHEDRAL",
+        "SUN PYRAMID",
+        "TUTORIAL",
+        "HARBOR",
+        "THE WORLD",
+        "DEEP MINE",
+    ];
+    TITLES[cd_demo_slot(i)]
 }
 
 /// Find the song file on the disc and switch the SPU's CD input on. Call
@@ -323,6 +340,7 @@ pub fn cd_demo_name(i: usize) -> &'static str {
 /// `tick`.
 #[inline(never)]
 #[optimize(size)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_music.init")]
 pub fn init() {
     let x = m();
     x.files = find_song_files();
@@ -342,6 +360,8 @@ pub fn init() {
 
 /// The song files' places in the root directory, looked up by name so no LBA
 /// is baked in.
+#[inline(never)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_music.files")]
 fn find_song_files() -> [Option<File>; FILES] {
     let mut files = [None; FILES];
     // The reader owns the drive until `stop`; the music player does not run
@@ -379,10 +399,7 @@ fn find_song_files() -> [Option<File>; FILES] {
                 unsafe {
                     CD_DEMO_LBA[count] = lba;
                     CD_DEMO_SIZE[count] = size;
-                    #[cfg(feature = "demo-audit")]
-                    {
-                        CD_DEMO_SLOT[count] = d as u8;
-                    }
+                    CD_DEMO_SLOT[count] = d as u8;
                 }
                 count += 1;
             }

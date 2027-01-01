@@ -326,6 +326,7 @@ pub fn run_cli(args: &[String], prog: &str) {
             // The next seat's tape, from the third on.
             a if a.starts_with("--script-more=") => cfg.more_scripts.push(PathBuf::from(&a[14..])),
             "--from-title" => cfg.from_title = true,
+            "--card-textures" => cfg.card_textures = true,
             "--fixed-ticks" => cfg.fixed_ticks = true,
             "--servers" => cfg.servers = true,
             // `--connect=HOST[:PORT]`, with `--name=` and `--password=`.

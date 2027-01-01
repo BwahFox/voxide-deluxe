@@ -40,6 +40,7 @@ pub type Spans = [(i32, i32); 3];
 /// `eye` and the far `corners` (in order around the pyramid), in ONEths of a
 /// block from the camera's block corner.
 #[inline(never)]
+#[cfg_attr(target_arch = "mips", optimize(speed))]
 pub fn build(t: &mut Table, spans: &mut Spans, eye: [i32; 3], corners: &[[i32; 3]; 4]) {
     let mut axis = 0;
     while axis < 3 {
