@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.6.0 | not released
+## 1.6.0 | pre-release 1.6.0-pre2, 2026-12-31
 
 Faster, steadier and smaller. Saves are unchanged.
 
