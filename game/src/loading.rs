@@ -318,7 +318,13 @@ static mut SLOW_SAVE: bool = false;
 /// Whether the saving screen should warn that this write is a long one.
 #[optimize(size)]
 pub fn set_slow_save(slow: bool) {
-    unsafe { SLOW_SAVE = slow };
+    unsafe {
+        if SLOW_SAVE != slow {
+            // The bar moves: paint over the old one in both buffers.
+            FULL_PAINTS = 2;
+        }
+        SLOW_SAVE = slow;
+    }
 }
 
 /// Text with the one-pixel dark drop shadow the game's menus use, centred on

@@ -395,6 +395,13 @@ pub fn input(
             save_shared_settings(fb, font);
             Out::None
         }
+        Kind::Textures => {
+            clear_msg();
+            present_card_work(fb, font, "READING THE CARD");
+            let said = if crate::texpack::on() { crate::texpack::drop_pack() } else { crate::texpack::load() };
+            unsafe { OPT_MSG = said };
+            Out::None
+        }
         Kind::SaveWorld => {
             if world.is_some() {
                 unsafe { OPT_MSG = "" };
@@ -565,6 +572,10 @@ pub fn draw(ink: &dyn Ink, font: &FontAtlas) {
         let value: Option<(usize, (u8, u8, u8))> = match r.kind {
             Kind::Set(i) => Some((setting_value(i, &mut buf), (0x70, 0xE0, 0x70))),
             Kind::SaveSettings => Some((setting_value(tree::S_SAVE, &mut buf), (0x70, 0xE0, 0x70))),
+            Kind::Textures if crate::texpack::on() => {
+                buf[..2].copy_from_slice(b"ON");
+                Some((2, (0x70, 0xE0, 0x70)))
+            }
             Kind::Tutorial => {
                 let (s, tint) = if unsafe { TUT_ENABLED } {
                     (&b"ON"[..], (0x70, 0xE0, 0x70))

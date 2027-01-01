@@ -1449,14 +1449,6 @@ static mut SLOW_SAVE: bool = false;
 /// i.e. around a minute and a half at eight vblanks a frame.
 const SLOW_SAVE_BYTES: usize = 60_000;
 
-/// While the payload is being packed there are no card frames yet, so the
-/// store size is the only estimate of the warning: past this many records a
-/// pack is expected to take a noticeable stretch of CPU and the warning shows
-/// from the first frame instead of appearing after the pack. The card write
-/// itself is judged later, in `plan`, on the **stored** bytes: a large world
-/// that packs small writes in a block and must not claim it takes a minute.
-const PREP_SLOW_EDITS: usize = 12_000;
-
 /// Before the card job can start, the store is compacted and packed into BUF.
 /// On a 20,000-record world that is tens of seconds of CPU in one call, so it
 /// reports through the same bar: the packing owns the first quarter, the card
@@ -1625,7 +1617,8 @@ fn start(p: &Player, day: u32, with_region: bool, tick: &mut dyn FnMut(usize, us
         PREP = true;
         PREP_SPLIT = PREP_UNITS;
         PREP_DONE = 0;
-        SLOW_SAVE = crate::edit_count() >= PREP_SLOW_EDITS;
+        // Not known before the world is packed: `plan` goes by the stored size.
+        SLOW_SAVE = false;
     }
     let mut prep = PrepTick {
         units: 0,

@@ -2,6 +2,13 @@
 
 ## 1.6.0 | not released
 
+Faster, steadier and smaller. Saves are unchanged.
+
+- Texture packs from a memory card: CARD TEXTURES in OPTIONS and SETTINGS reads one
+  from the card in slot 1. None comes with the game; `make-texture-card` makes a card
+  from a pack you have (`docs/TEXTURE-CARD.md`).
+- Land near a moving player is built sooner, holes before anything else.
+- The saving screen's "Large world" line is no longer drawn over by the progress bar.
 - A list of the demos on the disc, for testing: hold SELECT and choose ATTRACT MODE
   on the title.
 - Demos no longer stand still while new land is built or after a sign is written.

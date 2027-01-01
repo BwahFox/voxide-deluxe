@@ -262,7 +262,7 @@ pub fn remember_tiles() {
 }
 
 fn tile_rgb(material: u8) -> [u8; 3] {
-    unsafe { AVERAGE[material as usize] }
+    crate::texpack::average(material).unwrap_or(unsafe { AVERAGE[material as usize] })
 }
 
 #[inline(always)]
@@ -375,6 +375,18 @@ fn hold() -> bool {
 /// Where in the card buffer the faces begin, if they are there.
 pub fn held_from() -> Option<usize> {
     unsafe { if ON && CAP != 0 { Some(FACES as usize - crate::save::buf_at() as usize) } else { None } }
+}
+
+/// The blocks have other pictures: work their colours out again. The shapes that
+/// had the old ones have to be gone (`evicted`).
+#[optimize(size)]
+pub fn repaint() {
+    if ON {
+        unsafe {
+            NCOL = 0;
+            TILE_COL.fill(0);
+        }
+    }
 }
 
 /// The card buffer is wanted whole: the faces are gone.

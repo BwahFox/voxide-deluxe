@@ -4191,6 +4191,46 @@ pub fn material_tile(material: u8) -> u8 {
     }
 }
 
+/// Where the built-in tiles and their CLUTs are kept while a texture pack is on, from and to:
+/// the code that draws them is gone after boot, and so is the intro whose pictures were here.
+pub const KEPT: [((u16, u16), (u16, u16), (u16, u16)); 3] = [
+    ((TPAGE_X, TPAGE_Y), (KEEP_X, 0), ((ATLAS_W / 4) as u16, (TILE_COUNT.div_ceil(TILES_PER_ROW) * TILE) as u16)),
+    ((CLUT_X, CLUT_Y), (KEEP_X, 200), (16, 2 * BASE_TILES as u16)),
+    ((EXTRA_CLUT_X, EXTRA_CLUT_Y), (KEEP_X - 256, 508), (16 * (TILE_COUNT - BASE_TILES) as u16, 2)),
+];
+const KEEP_X: u16 = 896;
+
+/// Where the opaque and the blended CLUT of tile `t` are.
+fn clut_places(t: usize) -> [(u16, u16); 2] {
+    if t < BASE_TILES {
+        let y = CLUT_Y + t as u16;
+        [(CLUT_X, y), (CLUT_X, y + BASE_TILES as u16)]
+    } else {
+        let x = EXTRA_CLUT_X + 16 * (t - BASE_TILES) as u16;
+        [(x, EXTRA_CLUT_Y), (x, EXTRA_CLUT_Y + 1)]
+    }
+}
+
+/// Another picture for tile `t`: 16 colours of 15 bits, and its texels, four bits
+/// each. The portal's colours turn, so it keeps its own.
+#[optimize(size)]
+pub fn replace(t: usize, colours: &[u8], texels: &[u8]) {
+    if t >= TILE_COUNT || t == T_PORTAL as usize {
+        return;
+    }
+    let (u, v) = tile_uv(t as u8);
+    upload_bytes(VramRect::new(TPAGE_X + u as u16 / 4, TPAGE_Y + v as u16, TILE as u16 / 4, TILE as u16), texels);
+    let mut clut = [0u8; 32];
+    clut.copy_from_slice(colours);
+    for (blended, (x, y)) in clut_places(t).into_iter().enumerate() {
+        // The top bit is what blends.
+        for c in clut.chunks_exact_mut(2) {
+            c[1] = c[1] & 0x7F | (blended as u8) << 7;
+        }
+        upload_bytes(VramRect::new(x, y, 16, 1), &clut);
+    }
+}
+
 /// Build the atlas + CLUT and upload both to VRAM. Call once at boot.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
 #[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.upload")]
@@ -4260,22 +4300,12 @@ pub fn upload() -> BlockTex {
             clut_a[i * 2 + 1] = (a >> 8) as u8;
             i += 1;
         }
-        if t < BASE_TILES {
-            let ny = CLUT_Y + t as u16;
-            let ay = CLUT_Y + BASE_TILES as u16 + t as u16;
-            upload_bytes(VramRect::new(CLUT_X, ny, 16, 1), &clut);
-            upload_bytes(VramRect::new(CLUT_X, ay, 16, 1), &clut_a);
-            bt.clut[t] = Clut::new(CLUT_X, ny).uv_word();
-            bt.clut_alpha[t] = Clut::new(CLUT_X, ay).uv_word();
-        } else if t < TILE_COUNT {
-            let e = (t - BASE_TILES) as u16;
-            let nx = EXTRA_CLUT_X + 16 * e;
-            let ny = EXTRA_CLUT_Y;
-            let ay = EXTRA_CLUT_Y + 1;
+        if t < TILE_COUNT {
+            let [(nx, ny), (ax, ay)] = clut_places(t);
             upload_bytes(VramRect::new(nx, ny, 16, 1), &clut);
-            upload_bytes(VramRect::new(nx, ay, 16, 1), &clut_a);
+            upload_bytes(VramRect::new(ax, ay, 16, 1), &clut_a);
             bt.clut[t] = Clut::new(nx, ny).uv_word();
-            bt.clut_alpha[t] = Clut::new(nx, ay).uv_word();
+            bt.clut_alpha[t] = Clut::new(ax, ay).uv_word();
         } else {
             // Colored wool is opaque only; reuse the opaque CLUT for alpha
             // material word construction and park the rows clear of the page.

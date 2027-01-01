@@ -115,6 +115,7 @@ mod profiles;
 mod telemetry;
 mod tex;
 mod texdata;
+mod texpack;
 mod tnt;
 mod vehicle;
 mod viewrect;
@@ -3421,6 +3422,10 @@ pub fn main() {
     // After the intro, not before: it reads the disc twice, which would shift
     // the splash's timing, and the splash is checked at a fixed tick.
     music::init();
+    #[cfg(target_arch = "mips")]
+    if texpack::reload_missed() {
+        set_title_notice("TEXTURE CARD NOT FOUND");
+    }
     #[cfg(feature = "hwtest")]
     {
         hwtest::run(&mut fb, &font);
@@ -6194,7 +6199,7 @@ fn change_program(fb: &mut screen::Screen, font: &FontAtlas) {
     {
         // Header, two scene rows and two image rows (scenes.manifest).
         let mut table = [0u32; 16 + 8 * 4];
-        let _ = psx_core::link::switch(!duo::ON as u32, &[FROM_TITLE, 0, 0, 0], &mut table);
+        let _ = psx_core::link::switch(!duo::ON as u32, &[FROM_TITLE, texpack::on() as u32, 0, 0], &mut table);
     }
 }
 
@@ -6922,10 +6927,19 @@ fn save_shared_settings(fb: &mut screen::Screen, font: &FontAtlas) {
 }
 
 /// The screen shown while SAVE SETTINGS formats a blank card in one blocking
-/// call. Immediate-mode, like `present_loading`: no display list is in flight.
+/// call.
+#[optimize(size)]
 fn present_formatting(fb: &mut screen::Screen, font: &FontAtlas) {
+    present_card_work(fb, font, "FORMATTING THE CARD");
+}
+
+/// The screen shown during one blocking call to the card. Immediate-mode, like
+/// `present_loading`: no display list is in flight.
+#[inline(never)]
+#[optimize(size)]
+fn present_card_work(fb: &mut screen::Screen, font: &FontAtlas, head: &str) {
+    settle_gpu();
     gpu::draw_rect_flat(0, 0, screen_w() as u16, 240, 14, 14, 22);
-    let head = "FORMATTING THE CARD";
     text_now(
         font,
         (320 - head.len() as i16 * 8) / 2,
@@ -7538,9 +7552,8 @@ pub(crate) fn present_saving(fb: &mut screen::Screen, font: &FontAtlas) {
         loading::set_kind(loading::Kind::Save);
         unsafe { SAVING_SCREEN = true };
     }
-    // The first saving frame is drawn before `save::begin` packs the payload, so
-    // the payload size (and with it the "large world" warning) is only known
-    // from the next frame on: keep the flag in step with the job.
+    // Whether the save is a long one is only known once the world is packed:
+    // keep the "large world" warning in step with the job.
     loading::set_slow_save(save::slow_save());
     let view = duo::whole();
     loading::draw(
