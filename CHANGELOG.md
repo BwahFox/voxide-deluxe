@@ -16,7 +16,7 @@ Faster, steadier and smaller. Saves are unchanged.
   come early, which was most of the stutter when moving through towns.
 - Dense cities load: the land around you takes a third of the memory where buildings
   are stacked high, and there is room for more of it.
-- The game is much smaller, and 165 KB of memory is free where it was 41.
+- The game is much smaller, and 159 KB of memory is free where it was 41.
 - A tree that grows or a large change in a town no longer stops the game for seconds.
 
 ## 1.5.3 | 2026-12-31
