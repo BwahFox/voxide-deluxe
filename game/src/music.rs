@@ -340,6 +340,7 @@ pub fn cd_demo_title(i: usize) -> &'static str {
 /// `tick`.
 #[inline(never)]
 #[optimize(size)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_music.init")]
 pub fn init() {
     let x = m();
     x.files = find_song_files();
@@ -359,6 +360,8 @@ pub fn init() {
 
 /// The song files' places in the root directory, looked up by name so no LBA
 /// is baked in.
+#[inline(never)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_music.files")]
 fn find_song_files() -> [Option<File>; FILES] {
     let mut files = [None; FILES];
     // The reader owns the drive until `stop`; the music player does not run

@@ -5749,6 +5749,7 @@ const CLS_SPECIAL: u8 = 4;
 /// Lets light through: what can be seen through, leaves and glass.
 const CLS_LIGHT: u8 = 8;
 
+#[inline(never)]
 fn init_block_class() {
     unsafe {
         let mut i = 0usize;
@@ -7457,6 +7458,7 @@ fn mesh_edit_next() {
 /// machinery every frame, so the world assembles behind the menu instead of
 /// behind a blocking loading bar.
 #[inline(never)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_world.prepare")]
 pub fn boot_prepare(wx: i32, wz: i32) {
     init_block_class();
     unsafe {

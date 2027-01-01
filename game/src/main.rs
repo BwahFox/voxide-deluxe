@@ -2006,6 +2006,8 @@ fn cave_amount(py: i32, bx: i32, bz: i32) -> u8 {
 }
 
 /// Build the boot-time material word tables (after tex::upload).
+#[inline(never)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_mat_tables")]
 fn init_mat_tables() {
     let bt = unsafe { &BLOCK_TEX };
     let mut t = 0;
@@ -3368,6 +3370,10 @@ pub fn main() {
     unsafe {
         BLOCK_TEX = tex::upload();
     }
+    // What the game still asks of the tiles later: their painter runs from boot
+    // memory.
+    world::lod::remember_tiles();
+    card_icon::remember();
     init_mat_tables();
     refresh_mat_ccmd();
     // ORDER MATTERS: enable analog BEFORE turning on interrupts. The DualShock
@@ -6747,6 +6753,8 @@ fn ui_brightness() {
 }
 
 #[optimize(size)]
+#[inline(never)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_settings")]
 fn load_shared_settings() {
     if let Some(loaded) = settings_menu::load_from_card(&mut save::card(), SETTINGS_FILE) {
         unsafe { SETTINGS_PROFILE = loaded };

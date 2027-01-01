@@ -245,9 +245,28 @@ fn colour(c: [u8; 3]) -> u8 {
     }
 }
 
-/// The average colour of a tile.
-#[optimize(size)]
+/// The average colour of each tile, taken at boot: the code that draws the tiles
+/// is gone after it.
+static mut AVERAGE: [[u8; 3]; if ON { tex::MATERIAL_COUNT } else { 1 }] = [[0; 3]; if ON { tex::MATERIAL_COUNT } else { 1 }];
+
+/// Fill `AVERAGE`. Once, at boot.
+#[inline(never)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.average")]
+pub fn remember_tiles() {
+    let kept = unsafe { &mut *core::ptr::addr_of_mut!(AVERAGE) };
+    if ON {
+        for (i, c) in kept.iter_mut().enumerate() {
+            *c = average(i as u8);
+        }
+    }
+}
+
 fn tile_rgb(material: u8) -> [u8; 3] {
+    unsafe { AVERAGE[material as usize] }
+}
+
+#[inline(always)]
+fn average(material: u8) -> [u8; 3] {
     let pal = tex::tile_palette(material);
     let tile = tex::material_tile(material);
     let (mut s, mut n) = ([0u32; 3], 0);

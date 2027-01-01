@@ -338,6 +338,7 @@ fn ramp(a: (u8, u8, u8), b: (u8, u8, u8), i: usize, n: usize) -> (u8, u8, u8) {
     )
 }
 /// Fill p[base..base+n] with a gradient a->b.
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.fill")]
 fn fill(p: &mut [(u8, u8, u8); 16], base: usize, a: (u8, u8, u8), b: (u8, u8, u8), n: usize) {
     let mut i = 0;
     while i < n {
@@ -349,6 +350,7 @@ fn fill(p: &mut [(u8, u8, u8); 16], base: usize, a: (u8, u8, u8), b: (u8, u8, u8
 /// The 16-colour palette (one CLUT) for a tile. Tiles the CC0 pack covers use its
 /// quantised palette (crate::texdata); the rest fall back to procedural ramps.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.palette_for")]
 fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
     let ti = tile as usize;
     if ti < 32 && crate::texdata::PACK_HAS[ti] {
@@ -935,6 +937,7 @@ fn palette_for(tile: u8) -> [(u8, u8, u8); 16] {
 }
 
 /// Copy a 9-entry mob-face palette into slots 0..8 (9.. stay black; unused).
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.face_pal")]
 fn face_pal(p: &mut [(u8, u8, u8); 16], src: [(u8, u8, u8); 9]) {
     let mut i = 0;
     while i < 9 {
@@ -965,6 +968,7 @@ fn ore(x: i32, y: i32, speck: u8, salt: i32) -> u8 {
 
 /// Cross-sprite flower: stem + two side leaves + a small blossom head. Shared by
 /// the red and yellow flowers (they differ only in CLUT). 0 = transparent.
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.flower_texel")]
 fn flower_texel(x: i32, y: i32) -> u8 {
     if (7..=8).contains(&x) && (6..=14).contains(&y) {
         return if (x + y) % 2 == 0 { 1 } else { 2 }; // stem
@@ -1000,6 +1004,7 @@ fn flower_texel(x: i32, y: i32) -> u8 {
 /// 0 = transparent. Blade x is `8 + (top_x-8)*(15-y)/(15-top_y)` in 1/16 units.
 /// Three flame tongues, wide and hot at the bottom, narrowing and cooling as
 /// they rise. Same shape logic as the grass blades, run upside down.
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.fire_texel")]
 fn fire_texel(x: i32, y: i32) -> u8 {
     if y < 3 {
         return 0; // clear at the very top
@@ -1046,12 +1051,14 @@ const SIN16: [i32; 16] = [0, 3, 6, 7, 8, 7, 6, 3, 0, -3, -6, -7, -8, -7, -6, -3]
 /// Seamless across blocks: the diagonal term grows by exactly 15 phases over
 /// a tile's 16 texels and the waves repeat every 16, so the sheet reads as
 /// one surface rather than a grid of tiles.
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.portal_texel")]
 fn portal_texel(x: i32, y: i32) -> u8 {
     let warp = SIN16[(y & 15) as usize] * 6 + SIN16[((x * 2 + y) & 15) as usize] * 5;
     let t = (x + y) * 15 + warp + 240 * 4; // the offset keeps t positive
     (1 + (t / 16) % PORTAL_FRAMES as i32) as u8
 }
 
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.tallgrass_texel")]
 fn tallgrass_texel(x: i32, y: i32) -> u8 {
     if !(2..=15).contains(&y) {
         return 0;
@@ -1087,6 +1094,7 @@ fn tallgrass_texel(x: i32, y: i32) -> u8 {
 /// white tile, scaled from the color's bright representative. White (color 0)
 /// keeps the tile's existing palette so its look is unchanged.
 #[optimize(size)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.wool_palette")]
 fn wool_palette(color: usize) -> [(u8, u8, u8); 16] {
     if color == 0 || color >= WOOL_COLORS {
         return palette_for(T_WOOL);
@@ -1115,6 +1123,7 @@ fn wool_palette(color: usize) -> [(u8, u8, u8); 16] {
 /// match the classic Minecraft block art -- grass drips, log rings, cobble stones,
 /// plank seams -- now over a full per-block shade ramp. Pure: the capture is the test.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.texel")]
 fn texel(tile: u8, x: usize, y: usize) -> u8 {
     let ti = tile as usize;
     if ti < 32 && crate::texdata::PACK_HAS[ti] {
@@ -1834,6 +1843,7 @@ fn texel(tile: u8, x: usize, y: usize) -> u8 {
 /// Mob face texels: feature rectangles over a subtly dithered skin base.
 /// Checks run in reverse draw order (later features win), mirroring the
 /// python prototype (scratch mobfaces.py) these were designed in.
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.mob_face")]
 fn mob_face(tile: u8, x: usize, y: usize) -> u8 {
     #[inline]
     fn r(x: usize, y: usize, x0: usize, y0: usize, x1: usize, y1: usize) -> bool {
@@ -2156,6 +2166,7 @@ const fn icon(pal: [(u8, u8, u8); 8], rows: [&[u8; 16]; 16]) -> Icon {
 }
 
 /// The icon a tile shows, if it is one of the two icon sets.
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.icon_of")]
 fn icon_of(tile: u8) -> Option<&'static Icon> {
     match tile {
         T_I_COAL..=T_I_BOW => Some(ICONS[(tile - T_I_COAL) as usize]),
@@ -2179,7 +2190,8 @@ fn icon_of(tile: u8) -> Option<&'static Icon> {
     }
 }
 
-const I_COAL: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_COAL")]
+static I_COAL: Icon = icon(
     [
         (18, 18, 22),
         (44, 44, 52),
@@ -2209,7 +2221,8 @@ const I_COAL: Icon = icon(
         b"................",
     ],
 );
-const I_INGOT: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_INGOT")]
+static I_INGOT: Icon = icon(
     [
         (64, 64, 72),
         (150, 150, 160),
@@ -2239,7 +2252,8 @@ const I_INGOT: Icon = icon(
         b"................",
     ],
 );
-const I_STICK: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_STICK")]
+static I_STICK: Icon = icon(
     [
         (58, 38, 18),
         (122, 84, 42),
@@ -2269,7 +2283,8 @@ const I_STICK: Icon = icon(
         b"................",
     ],
 );
-const I_STRING: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_STRING")]
+static I_STRING: Icon = icon(
     [
         (150, 150, 158),
         (226, 226, 232),
@@ -2299,7 +2314,8 @@ const I_STRING: Icon = icon(
         b"................",
     ],
 );
-const I_BONE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BONE")]
+static I_BONE: Icon = icon(
     [
         (120, 118, 104),
         (208, 204, 186),
@@ -2329,7 +2345,8 @@ const I_BONE: Icon = icon(
         b"................",
     ],
 );
-const I_POWDER: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_POWDER")]
+static I_POWDER: Icon = icon(
     [
         (40, 40, 44),
         (78, 78, 84),
@@ -2359,7 +2376,8 @@ const I_POWDER: Icon = icon(
         b"................",
     ],
 );
-const I_ARROW: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_ARROW")]
+static I_ARROW: Icon = icon(
     [
         (64, 64, 70),
         (170, 170, 178),
@@ -2389,7 +2407,8 @@ const I_ARROW: Icon = icon(
         b"................",
     ],
 );
-const I_RAW_MEAT: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_RAW_MEAT")]
+static I_RAW_MEAT: Icon = icon(
     [
         (96, 24, 28),
         (178, 46, 52),
@@ -2419,7 +2438,8 @@ const I_RAW_MEAT: Icon = icon(
         b"................",
     ],
 );
-const I_STEAK: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_STEAK")]
+static I_STEAK: Icon = icon(
     [
         (56, 30, 16),
         (112, 64, 34),
@@ -2449,7 +2469,8 @@ const I_STEAK: Icon = icon(
         b"................",
     ],
 );
-const I_BREAD: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BREAD")]
+static I_BREAD: Icon = icon(
     [
         (110, 66, 24),
         (196, 136, 64),
@@ -2479,7 +2500,8 @@ const I_BREAD: Icon = icon(
         b"................",
     ],
 );
-const I_SEEDS: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_SEEDS")]
+static I_SEEDS: Icon = icon(
     [
         (44, 96, 34),
         (98, 150, 58),
@@ -2509,7 +2531,8 @@ const I_SEEDS: Icon = icon(
         b"................",
     ],
 );
-const I_ARMOR: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_ARMOR")]
+static I_ARMOR: Icon = icon(
     [
         (40, 40, 48),
         (120, 120, 132),
@@ -2539,7 +2562,8 @@ const I_ARMOR: Icon = icon(
         b"................",
     ],
 );
-const I_BOW: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BOW")]
+static I_BOW: Icon = icon(
     [
         (58, 38, 18),
         (122, 84, 42),
@@ -2569,7 +2593,8 @@ const I_BOW: Icon = icon(
         b"................",
     ],
 );
-const I_BUCKET: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BUCKET")]
+static I_BUCKET: Icon = icon(
     [
         (56, 56, 62),
         (168, 168, 176),
@@ -2599,7 +2624,8 @@ const I_BUCKET: Icon = icon(
         b"................",
     ],
 );
-const I_WATER_BUCKET: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_WATER_BUCKET")]
+static I_WATER_BUCKET: Icon = icon(
     [
         (56, 56, 62),
         (168, 168, 176),
@@ -2629,7 +2655,8 @@ const I_WATER_BUCKET: Icon = icon(
         b"................",
     ],
 );
-const I_LAVA_BUCKET: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_LAVA_BUCKET")]
+static I_LAVA_BUCKET: Icon = icon(
     [
         (56, 56, 62),
         (168, 168, 176),
@@ -2659,7 +2686,8 @@ const I_LAVA_BUCKET: Icon = icon(
         b"................",
     ],
 );
-const I_TORCH: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_TORCH")]
+static I_TORCH: Icon = icon(
     [
         (58, 38, 18),
         (122, 84, 42),
@@ -2689,7 +2717,8 @@ const I_TORCH: Icon = icon(
         b"................",
     ],
 );
-const I_FLINT: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_FLINT")]
+static I_FLINT: Icon = icon(
     [
         (62, 62, 70),
         (190, 190, 198),
@@ -2719,7 +2748,8 @@ const I_FLINT: Icon = icon(
         b"................",
     ],
 );
-const I_BOTTLE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BOTTLE")]
+static I_BOTTLE: Icon = icon(
     [
         (132, 150, 172),
         (206, 222, 238),
@@ -2749,7 +2779,8 @@ const I_BOTTLE: Icon = icon(
         b"................",
     ],
 );
-const I_POT_AWKWARD: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_POT_AWKWARD")]
+static I_POT_AWKWARD: Icon = icon(
     [
         (132, 150, 172),
         (206, 222, 238),
@@ -2779,7 +2810,8 @@ const I_POT_AWKWARD: Icon = icon(
         b"................",
     ],
 );
-const I_POT_SPEED: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_POT_SPEED")]
+static I_POT_SPEED: Icon = icon(
     [
         (132, 150, 172),
         (206, 222, 238),
@@ -2809,7 +2841,8 @@ const I_POT_SPEED: Icon = icon(
         b"................",
     ],
 );
-const I_POT_STRENGTH: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_POT_STRENGTH")]
+static I_POT_STRENGTH: Icon = icon(
     [
         (132, 150, 172),
         (206, 222, 238),
@@ -2839,7 +2872,8 @@ const I_POT_STRENGTH: Icon = icon(
         b"................",
     ],
 );
-const I_POT_REGEN: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_POT_REGEN")]
+static I_POT_REGEN: Icon = icon(
     [
         (132, 150, 172),
         (206, 222, 238),
@@ -2869,7 +2903,8 @@ const I_POT_REGEN: Icon = icon(
         b"................",
     ],
 );
-const I_POT_FIRE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_POT_FIRE")]
+static I_POT_FIRE: Icon = icon(
     [
         (132, 150, 172),
         (206, 222, 238),
@@ -2899,7 +2934,8 @@ const I_POT_FIRE: Icon = icon(
         b"................",
     ],
 );
-const I_BONEMEAL: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BONEMEAL")]
+static I_BONEMEAL: Icon = icon(
     [
         (170, 168, 156),
         (214, 212, 200),
@@ -2929,7 +2965,8 @@ const I_BONEMEAL: Icon = icon(
         b"................",
     ],
 );
-const I_WIRE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_WIRE")]
+static I_WIRE: Icon = icon(
     [
         (110, 14, 10),
         (190, 30, 22),
@@ -2959,7 +2996,8 @@ const I_WIRE: Icon = icon(
         b"................",
     ],
 );
-const I_SUGAR_CANE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_SUGAR_CANE")]
+static I_SUGAR_CANE: Icon = icon(
     [
         (96, 160, 62),
         (140, 200, 86),
@@ -2989,7 +3027,8 @@ const I_SUGAR_CANE: Icon = icon(
         b"................",
     ],
 );
-const I_WHEAT: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_WHEAT")]
+static I_WHEAT: Icon = icon(
     [
         (110, 70, 30),
         (196, 164, 70),
@@ -3019,7 +3058,8 @@ const I_WHEAT: Icon = icon(
         b"................",
     ],
 );
-const I_FISHING_ROD: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_FISHING_ROD")]
+static I_FISHING_ROD: Icon = icon(
     [
         (58, 38, 18),
         (122, 84, 42),
@@ -3049,7 +3089,8 @@ const I_FISHING_ROD: Icon = icon(
         b"................",
     ],
 );
-const I_EMBER_CAP: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_EMBER_CAP")]
+static I_EMBER_CAP: Icon = icon(
     [
         (84, 24, 12),
         (196, 70, 30),
@@ -3079,7 +3120,8 @@ const I_EMBER_CAP: Icon = icon(
         b"................",
     ],
 );
-const I_EMBER_ROD: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_EMBER_ROD")]
+static I_EMBER_ROD: Icon = icon(
     [
         (150, 70, 10),
         (246, 170, 40),
@@ -3109,7 +3151,8 @@ const I_EMBER_ROD: Icon = icon(
         b"................",
     ],
 );
-const I_WAILER_TEAR: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_WAILER_TEAR")]
+static I_WAILER_TEAR: Icon = icon(
     [
         (110, 160, 182),
         (198, 234, 244),
@@ -3139,7 +3182,8 @@ const I_WAILER_TEAR: Icon = icon(
         b"................",
     ],
 );
-const I_MAGMA_PASTE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_MAGMA_PASTE")]
+static I_MAGMA_PASTE: Icon = icon(
     [
         (110, 30, 10),
         (220, 90, 20),
@@ -3169,7 +3213,8 @@ const I_MAGMA_PASTE: Icon = icon(
         b"................",
     ],
 );
-const I_VOID_PEARL: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_VOID_PEARL")]
+static I_VOID_PEARL: Icon = icon(
     [
         (12, 42, 44),
         (34, 112, 104),
@@ -3199,7 +3244,8 @@ const I_VOID_PEARL: Icon = icon(
         b"................",
     ],
 );
-const I_VOID_EYE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_VOID_EYE")]
+static I_VOID_EYE: Icon = icon(
     [
         (20, 40, 20),
         (70, 140, 70),
@@ -3229,7 +3275,8 @@ const I_VOID_EYE: Icon = icon(
         b"................",
     ],
 );
-const I_FURNACE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_FURNACE")]
+static I_FURNACE: Icon = icon(
     [
         (62, 62, 68),
         (132, 132, 138),
@@ -3259,7 +3306,8 @@ const I_FURNACE: Icon = icon(
         b"1111111111111111",
     ],
 );
-const I_BED: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BED")]
+static I_BED: Icon = icon(
     [
         (60, 40, 22),
         (130, 92, 52),
@@ -3289,7 +3337,8 @@ const I_BED: Icon = icon(
         b"................",
     ],
 );
-const I_PISTON: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_PISTON")]
+static I_PISTON: Icon = icon(
     [
         (96, 70, 40),
         (182, 144, 90),
@@ -3320,7 +3369,8 @@ const I_PISTON: Icon = icon(
     ],
 );
 /// A sticky piston, the paste over its face.
-const I_STICKY: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_STICKY")]
+static I_STICKY: Icon = icon(
     [
         (96, 70, 40),
         (182, 144, 90),
@@ -3351,7 +3401,8 @@ const I_STICKY: Icon = icon(
     ],
 );
 /// A sticky piston's face: the plate with slime on it.
-const I_STICKY_FACE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_STICKY_FACE")]
+static I_STICKY_FACE: Icon = icon(
     [
         (96, 70, 40),
         (182, 144, 90),
@@ -3382,7 +3433,8 @@ const I_STICKY_FACE: Icon = icon(
     ],
 );
 /// A stone pressure plate.
-const I_PLATE_S: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_PLATE_S")]
+static I_PLATE_S: Icon = icon(
     [
         (180, 180, 180),
         (146, 146, 146),
@@ -3413,7 +3465,8 @@ const I_PLATE_S: Icon = icon(
     ],
 );
 /// A lodestone: a border of cut stone, a groove, and iron in the middle.
-const I_LODESTONE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_LODESTONE")]
+static I_LODESTONE: Icon = icon(
     [
         (170, 170, 172),
         (140, 140, 143),
@@ -3444,7 +3497,8 @@ const I_LODESTONE: Icon = icon(
     ],
 );
 /// A raw fish.
-const I_RAW_FISH: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_RAW_FISH")]
+static I_RAW_FISH: Icon = icon(
     [
         (34, 60, 78),
         (74, 122, 142),
@@ -3475,7 +3529,8 @@ const I_RAW_FISH: Icon = icon(
     ],
 );
 /// A compass.
-const I_COMPASS: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_COMPASS")]
+static I_COMPASS: Icon = icon(
     [
         (206, 210, 216),
         (150, 154, 162),
@@ -3506,7 +3561,8 @@ const I_COMPASS: Icon = icon(
     ],
 );
 /// A wooden pressure plate.
-const I_PLATE_W: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_PLATE_W")]
+static I_PLATE_W: Icon = icon(
     [
         (206, 170, 110),
         (178, 140, 86),
@@ -3536,7 +3592,8 @@ const I_PLATE_W: Icon = icon(
         b"................",
     ],
 );
-const I_ENCHANT: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_ENCHANT")]
+static I_ENCHANT: Icon = icon(
     [
         (100, 60, 30),
         (236, 230, 210),
@@ -3566,7 +3623,8 @@ const I_ENCHANT: Icon = icon(
         b"................",
     ],
 );
-const I_FENCE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_FENCE")]
+static I_FENCE: Icon = icon(
     [
         (84, 60, 34),
         (170, 132, 80),
@@ -3597,7 +3655,8 @@ const I_FENCE: Icon = icon(
     ],
 );
 /// A fence gate: the two frame posts and three bars between them.
-const I_GATE: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_GATE")]
+static I_GATE: Icon = icon(
     [
         (84, 60, 34),
         (170, 132, 80),
@@ -3629,7 +3688,8 @@ const I_GATE: Icon = icon(
 );
 /// The top of a repeater, the signal running down the tile (v grows to the
 /// front): Java's stone plate with a line of dust along it.
-const I_REPEATER_TOP: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_REPEATER_TOP")]
+static I_REPEATER_TOP: Icon = icon(
     [
         (172, 172, 172),
         (156, 156, 156),
@@ -3660,7 +3720,8 @@ const I_REPEATER_TOP: Icon = icon(
     ],
 );
 /// A repeater seen a little from above: the plate, its line and two torches.
-const I_REPEATER: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_REPEATER")]
+static I_REPEATER: Icon = icon(
     [
         (176, 176, 176),
         (146, 146, 146),
@@ -3691,7 +3752,8 @@ const I_REPEATER: Icon = icon(
     ],
 );
 /// A stone button.
-const I_BUTTON: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BUTTON")]
+static I_BUTTON: Icon = icon(
     [
         (180, 180, 180),
         (146, 146, 146),
@@ -3721,7 +3783,8 @@ const I_BUTTON: Icon = icon(
         b"................",
     ],
 );
-const I_GLASS: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_GLASS")]
+static I_GLASS: Icon = icon(
     [
         (186, 210, 226),
         (242, 248, 255),
@@ -3751,7 +3814,8 @@ const I_GLASS: Icon = icon(
         b"1111111111111111",
     ],
 );
-const I_SLAB: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_SLAB")]
+static I_SLAB: Icon = icon(
     [
         (52, 52, 58),
         (150, 150, 156),
@@ -3781,7 +3845,8 @@ const I_SLAB: Icon = icon(
         b"1111111111111111",
     ],
 );
-const I_STAIRS: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_STAIRS")]
+static I_STAIRS: Icon = icon(
     [
         (52, 52, 58),
         (150, 150, 156),
@@ -3811,7 +3876,8 @@ const I_STAIRS: Icon = icon(
         b"1111111111111111",
     ],
 );
-const I_HELMET: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_HELMET")]
+static I_HELMET: Icon = icon(
     [
         (40, 40, 48),
         (120, 120, 132),
@@ -3841,7 +3907,8 @@ const I_HELMET: Icon = icon(
         b"................",
     ],
 );
-const I_LEGGINGS: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_LEGGINGS")]
+static I_LEGGINGS: Icon = icon(
     [
         (40, 40, 48),
         (120, 120, 132),
@@ -3871,7 +3938,8 @@ const I_LEGGINGS: Icon = icon(
         b"................",
     ],
 );
-const I_BOOTS: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BOOTS")]
+static I_BOOTS: Icon = icon(
     [
         (40, 40, 48),
         (120, 120, 132),
@@ -3901,7 +3969,8 @@ const I_BOOTS: Icon = icon(
         b"................",
     ],
 );
-const I_BOAT: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_BOAT")]
+static I_BOAT: Icon = icon(
     [
         (58, 36, 20),
         (132, 90, 48),
@@ -3931,7 +4000,8 @@ const I_BOAT: Icon = icon(
         b"................",
     ],
 );
-const I_MINECART: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_MINECART")]
+static I_MINECART: Icon = icon(
     [
         (44, 46, 54),
         (118, 122, 132),
@@ -3961,7 +4031,8 @@ const I_MINECART: Icon = icon(
         b"................",
     ],
 );
-const I_RAIL: Icon = icon(
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.I_RAIL")]
+static I_RAIL: Icon = icon(
     [
         (56, 40, 24),
         (136, 98, 54),
@@ -3991,8 +4062,10 @@ const I_RAIL: Icon = icon(
         b"................",
     ],
 );
-const EXTRA_ICONS: [&Icon; 3] = [&I_BOAT, &I_MINECART, &I_RAIL];
-const ICONS: [&Icon; 47] = [
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.EXTRA_ICONS")]
+static EXTRA_ICONS: [&Icon; 3] = [&I_BOAT, &I_MINECART, &I_RAIL];
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.ICONS")]
+static ICONS: [&Icon; 47] = [
     &I_COAL,
     &I_INGOT,
     &I_STICK,
@@ -4056,11 +4129,13 @@ const MINI_DIGITS: [u16; 10] = [
     0b111_101_111_001_111,
 ];
 
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.mini_on")]
 fn mini_on(d: usize, x: i32, y: i32) -> bool {
     x >= 0 && x < 3 && y >= 0 && y < 5 && MINI_DIGITS[d] >> ((4 - y) * 3 + (2 - x)) & 1 != 0
 }
 
 /// Digit tiles: 1 = white glyph, 2 = its shadow one texel down-right.
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.digit_texel")]
 fn digit_texel(tile: u8, x: usize, y: usize) -> u8 {
     let d = (tile - T_DIGITS) as usize * 8 + (y / 6) * 4 + x / 4;
     let (cx, cy) = ((x % 4) as i32, (y % 6) as i32);
@@ -4118,6 +4193,7 @@ pub fn material_tile(material: u8) -> u8 {
 
 /// Build the atlas + CLUT and upload both to VRAM. Call once at boot.
 #[optimize(size)] // boot-time, once: its bytes are worth more than its cycles
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.upload")]
 pub fn upload() -> BlockTex {
     // Pack 4-bit indices: even x -> low nibble, odd x -> high nibble. Two tile
     // rows now, so iterate the full atlas height and pick the tile from (x,y).
@@ -4217,6 +4293,7 @@ pub fn upload() -> BlockTex {
 /// The portal's blended CLUT banks 1.. sit to the right of its bank 0 in the
 /// same row (x = CLUT_X + 16 * bank), in the CLUT band nothing else uses past
 /// x = CLUT_X + 16.
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.upload_portal_banks")]
 fn upload_portal_banks() {
     let ay = CLUT_Y + BASE_TILES as u16 + T_PORTAL as u16;
     let mut b = 1;

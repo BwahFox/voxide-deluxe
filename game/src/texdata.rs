@@ -8,7 +8,8 @@ pub const PACK_HAS: [bool; 32] = [
     false, false, false,
 ];
 
-pub const PACK_PAL: [[(u8, u8, u8); 16]; 32] = [
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.PACK_PAL")]
+pub static PACK_PAL: [[(u8, u8, u8); 16]; 32] = [
     [
         (148, 173, 57),
         (132, 154, 51),
@@ -587,7 +588,8 @@ pub const PACK_PAL: [[(u8, u8, u8); 16]; 32] = [
     ],
 ];
 
-pub const PACK_IDX: [[u8; 256]; 32] = [
+#[cfg_attr(target_arch = "mips", link_section = ".rodata.boot_only.voxide_tex.PACK_IDX")]
+pub static PACK_IDX: [[u8; 256]; 32] = [
     [
         4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 3, 2, 2, 2, 3, 2, 3, 1, 3, 3, 3, 1,
         2, 3, 4, 1, 1, 0, 3, 1, 2, 2, 2, 2, 1, 2, 2, 2, 2, 3, 4, 2, 3, 3, 1, 0, 3, 1, 2, 2, 2, 2,

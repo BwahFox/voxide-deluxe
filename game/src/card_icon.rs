@@ -14,9 +14,28 @@ fn bgr555(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 >> 3) | ((g as u16 >> 3) << 5) | ((b as u16 >> 3) << 10)) & 0x7fff
 }
 
+/// The icon, painted at boot: the code that draws the tiles is gone after it.
+static mut KEPT: SaveIcon = SaveIcon::new([0; 16], [0; FRAME_SIZE]);
+
+/// Paint the icon and keep it. Once, at boot.
+#[inline(never)]
+#[cfg_attr(target_arch = "mips", link_section = ".text.boot_only.voxide_tex.icon")]
+pub fn remember() {
+    unsafe { KEPT = paint() };
+}
+
 /// The grass-block-side save icon for this game's memory-card files.
-#[optimize(size)]
+#[inline]
 pub fn grass_block() -> SaveIcon {
+    if cfg!(target_arch = "mips") {
+        unsafe { KEPT }
+    } else {
+        paint()
+    }
+}
+
+#[inline(always)]
+fn paint() -> SaveIcon {
     let tile = tex::T_GRASS_SIDE;
     let pal = tex::tile_palette(tile);
     let mut palette = [0u16; 16];
