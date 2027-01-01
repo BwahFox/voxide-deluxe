@@ -1,12 +1,15 @@
 # Changelog
 
-## Next | not released
+## 1.6.1 | 2026-12-31
+
+The PC port has everything from 1.6.0. Saves are unchanged.
 
 - Splitscreen: the jukebox takes the whole screen. Its list slid off the top before.
+- PC: a texture pack stays on between one player and splitscreen.
 
 ## 1.6.0 | 2026-12-31
 
-PS1 only for now: the PC port stays at 1.5.3 until these changes are brought over.
+PS1 only; the PC port has these changes from 1.6.1.
 
 Faster, steadier and smaller. Saves are unchanged.
 
