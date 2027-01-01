@@ -44,6 +44,8 @@ const MARK: u16 = 0xFFFD;
 const ALL: u8 = 0xFF;
 /// Chunks the window reaches past the player's own.
 const WIN: i32 = 3;
+/// Records kept free when the window is chosen, for what is edited in it.
+const SPARE: usize = 500;
 /// Frames a page in the window may wait for one with time for it.
 const PATIENCE: u8 = 12;
 
@@ -529,6 +531,8 @@ pub struct Store {
     at: (i32, i32, u8),
     waited: u8,
     settled: bool,
+    /// Chunks the window falls short of `WIN`, where all of it is too much for `hot`.
+    short: u8,
     /// Counts what would trip up a `Peek`: pages moved, the coder used.
     stamp: u32,
     /// Sorts blocks into the kinds `for_kinds` can ask for. None is all of them.
@@ -590,6 +594,7 @@ impl Store {
             at: (0, 0, 0),
             waited: 0,
             settled: false,
+            short: 0,
             stamp: 0,
             tag: None,
             odds: [0; ODDS],
@@ -981,6 +986,28 @@ impl Store {
 
     // ---- Following the player ----
 
+    /// The area `tick` keeps unpacked.
+    fn window(&self) -> Area {
+        let r = (WIN - self.short as i32) * 16;
+        let (x, z) = (self.at.0 * 16, self.at.1 * 16);
+        Area { dim: self.at.2.wrapping_sub(1), x0: x - r, x1: x + 15 + r, z0: z - r, z1: z + 15 + r }
+    }
+
+    /// Records of the pages that reach an area.
+    #[inline(never)]
+    #[optimize(size)]
+    fn records_near(&self, a: &Area) -> usize {
+        let (mut i, end) = self.columns(a);
+        let mut n = 0;
+        while i < end {
+            if self.touches(i, a) {
+                n += self.cnt[i] as usize;
+            }
+            i += 1;
+        }
+        n
+    }
+
     /// Keep the pages around the player unpacked, a page a call: called once a
     /// frame, `work` the records the frame has time for. True while there is
     /// more to do.
@@ -991,6 +1018,13 @@ impl Store {
         if at != self.at {
             self.at = at;
             self.settled = false;
+            // As wide as there is room for, counted before anything is unpacked.
+            // To find out by trying went on for good: `hold` threw out for its
+            // area what this had unpacked for the window, every frame.
+            self.short = 0;
+            while (self.short as i32) < WIN && self.records_near(&self.window()) + SPARE > self.cap() {
+                self.short += 1;
+            }
         }
         if self.settled {
             return false;
@@ -1003,9 +1037,7 @@ impl Store {
         if work == 0 {
             return true;
         }
-        let r = WIN * 16;
-        let (x, z) = (at.0 * 16, at.1 * 16);
-        let a = Area { dim, x0: x - r, x1: x + 15 + r, z0: z - r, z1: z + 15 + r };
+        let a = self.window();
         let (mut i, end) = self.columns(&a);
         let mut late = false;
         while i < end {
@@ -1019,8 +1051,12 @@ impl Store {
                     self.win_on = false;
                     let n = self.cnt[i] as usize;
                     self.make_room(n, &a);
-                    // Too dense to unpack whole: reads go through the packed copy.
-                    self.settled = self.hot.n + n > self.cap();
+                    // Only when what has changed since it was packed is more by far.
+                    // Reads past the window go through the packed copy.
+                    if self.hot.n + n > self.cap() {
+                        self.settled = self.short as i32 == WIN;
+                        self.short += !self.settled as u8;
+                    }
                     return !self.settled;
                 }
                 self.load(i);
@@ -1332,6 +1368,10 @@ impl Store {
     /// Unpack what reaches the square `r` blocks around a column.
     #[optimize(size)]
     pub fn hold(&mut self, dim: u8, x: i32, z: i32, r: i32) {
+        // Not past a window that is as large as there is room for.
+        if self.at.2 == dim + 1 && (WIN - self.short as i32) * 16 < r {
+            return;
+        }
         self.need(dim, x - r, x + r, z - r, z + r);
     }
 
@@ -1382,16 +1422,20 @@ impl Store {
             p.left = 0;
             p.stamp = self.stamp;
         }
+        // What a record takes of `work`: one of another chunk is only read.
         let mut give = |r: &Rec| {
-            if let Some(c) = clipped_to_chunk(r, cx, cz) {
+            let c = clipped_to_chunk(r, cx, cz);
+            let cost = if c.is_some() { 4 } else { 1 };
+            if let Some(c) = c {
                 if c.kind == 0 {
                     f([c.x0, c.y0, c.z0], [c.x1, c.y1, c.z1], c.blk);
                 } else {
                     cells(&c, &mut |x, y, z| f([x, y, z], [x, y, z], c.blk));
                 }
             }
+            cost
         };
-        let mut work = work;
+        let mut work = work as i32;
         while p.i < p.end {
             let i = p.i;
             if p.left == 0 {
@@ -1412,18 +1456,15 @@ impl Store {
             let mut io = Take { src: &self.arena[at..at + self.len[i] as usize], at: p.at, code: p.code, range: p.range };
             while p.left > 0 && work > 0 {
                 code(&mut io, &mut self.odds, &mut p.ctx, hcx, hcz, &mut p.rec);
-                if encodable(&p.rec) {
-                    give(&p.rec);
-                }
+                work -= if encodable(&p.rec) { give(&p.rec) } else { 1 };
                 p.left -= 1;
-                work -= 1;
             }
             (p.at, p.code, p.range) = (io.at, io.code, io.range);
             if p.left > 0 {
                 return false;
             }
             p.i += 1;
-            if work == 0 {
+            if work <= 0 {
                 return false;
             }
         }

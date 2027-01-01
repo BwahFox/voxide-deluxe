@@ -878,7 +878,7 @@ fn step(j: &mut Job) -> bool {
                 }
             }
             CLEAR => {
-                if GEN_S != usize::MAX {
+                if gen_busy() {
                     return false;
                 }
                 clear(j, n);

@@ -356,6 +356,7 @@ pub fn prepare_new_world(extra: i32) {
             p += 1;
         }
         GEN_S = usize::MAX;
+        EARLY = false;
         MESH_S = usize::MAX;
         EDIT_MESH_S = usize::MAX;
         MESH_SCRATCH_OWNER = usize::MAX;
@@ -1259,6 +1260,13 @@ static mut GEN_S: usize = usize::MAX; // slot being incrementally generated (MAX
 static mut GEN_CX: i32 = 0;
 static mut GEN_CZ: i32 = 0;
 static mut GEN_COL: usize = 0; // progress cursor within the current GEN_PHASE
+/// The chunk in `GEN_SCRATCH` is one ahead of the ring, made before it is wanted
+/// (`early_start`): it has no slot, and stops before its decoration and edits.
+static mut EARLY: bool = false;
+/// Live play with one player may make one, and no hole near him wants the time.
+static mut EARLY_MAY: (bool, bool) = (false, false);
+/// The player's block at the last `recenter`, and how many he has stood there.
+static mut EARLY_STILL: (i32, i32, u8) = (0, 0, 0);
 static mut GEN_PHASE: u8 = 0; // 0 = columns, 1 = caves, 4 = chambers, 2 = decorate, 3 = pack
 
 // Per-face camera-space view-frustum cull before the costly projection in
@@ -7591,7 +7599,11 @@ pub fn recenter(wx: i32, wz: i32) {
             let s = slot(cx, cz);
             let ok = unsafe { CHUNKS[s].loaded && CHUNKS[s].cx == cx && CHUNKS[s].cz == cz };
             if !ok {
-                let d = chunk_gap(cx, cz);
+                let mut d = chunk_gap(cx, cz);
+                // A demo has to get its land in the order it had.
+                if d < none && unsafe { EARLY_MAY.0 } {
+                    d = d * 2 + behind(cx, cz) as i32 - none;
+                }
                 if d < best_d {
                     best_d = d;
                     best_cx = cx;
@@ -7602,7 +7614,15 @@ pub fn recenter(wx: i32, wz: i32) {
         }
         j += 1;
     }
+    if best_d == i32::MAX {
+        unsafe { early_start() };
+    }
     if best_d != none {
+        // The one made ahead goes first: most of it is done.
+        let early = unsafe { EARLY && (GEN_CX - pcx).abs() <= half && (GEN_CZ - pcz).abs() <= half && !resident(GEN_CX, GEN_CZ) };
+        if early {
+            (best_cx, best_cz) = unsafe { (GEN_CX, GEN_CZ) };
+        }
         // Start amortized gen of the nearest missing chunk (gen_tick fills it a
         // column-batch per frame). With RENDER_R one ring wider than the draw
         // distance, this chunk is beyond the far plane and finishes (gen + mesh)
@@ -7629,15 +7649,63 @@ pub fn recenter(wx: i32, wz: i32) {
             CHUNKS[s].cz = best_cz;
             CHUNK_SRC_N[s] = 0;
             GEN_S = s;
-            GEN_CX = best_cx;
-            GEN_CZ = best_cz;
-            GEN_COL = 0;
-            GEN_PHASE = 0;
+            EARLY = false;
+            if !early {
+                GEN_CX = best_cx;
+                GEN_CZ = best_cz;
+                GEN_COL = 0;
+                GEN_PHASE = 0;
+            }
         }
     }
     // Last, so no line above moves: the PGO profile is keyed by line offsets.
     #[cfg(feature = "ram-stress-blk")]
     rle::self_test_once();
+}
+
+/// Nothing is missing: begin the chunk straight ahead, which is the first the player
+/// will want once he is over the line. It takes no memory, being made in the
+/// generator's own; the far view builds there too, so not for one who stands still.
+#[inline(never)]
+#[optimize(size)]
+unsafe fn early_start() {
+    if crate::duo::ON || !cfg!(target_arch = "mips") {
+        return;
+    }
+    let (x, z, still) = EARLY_STILL;
+    EARLY_STILL = (PLAYER_BX, PLAYER_BZ, if (x, z) == (PLAYER_BX, PLAYER_BZ) { still.saturating_add(1) } else { 0 });
+    if !EARLY_MAY.0 || still > 30 {
+        EARLY = false;
+        return;
+    }
+    let (_, _, sy, cy) = VIEW;
+    let (dx, dz) = if sy.abs() > cy.abs() { (sy.signum(), 0) } else { (0, if cy < 0 { -1 } else { 1 }) };
+    let (cx, cz) = (PLAYER_CX + 2 * dx, PLAYER_CZ + 2 * dz);
+    if EARLY && (GEN_CX, GEN_CZ) == (cx, cz) {
+        return;
+    }
+    // Its near side is 32 blocks off at the most, and 17 at the line.
+    EARLY = chunk_gap(cx, cz) <= EARLY_GAP;
+    (GEN_CX, GEN_CZ) = (cx, cz);
+    (GEN_COL, GEN_PHASE) = (0, 0);
+}
+const EARLY_GAP: i32 = 28;
+
+/// Whether chunks may be made ahead of the ring, and whether to go on with one now.
+pub fn early_may(may: bool, now: bool) {
+    unsafe { EARLY_MAY = (may, now) };
+}
+
+/// Is there work left on the chunk ahead?
+#[inline]
+pub fn early_work() -> bool {
+    unsafe { EARLY && EARLY_MAY.1 && GEN_PHASE != 2 }
+}
+
+/// Does the generator need its memory? The far view may have it otherwise.
+#[inline]
+fn gen_busy() -> bool {
+    unsafe { GEN_S != usize::MAX || EARLY }
 }
 
 /// Recentre on (bx, bz) and finish the chunk under it before returning.
@@ -7667,7 +7735,7 @@ pub fn ensure_loaded(bx: i32, bz: i32) {
 #[inline(never)]
 pub fn gen_tick() {
     unsafe {
-        if GEN_S == usize::MAX {
+        if GEN_S == usize::MAX && !early_work() {
             return;
         }
         let s = GEN_S;
@@ -7746,6 +7814,73 @@ pub fn gen_tick() {
                 }
             }
         }
+    }
+}
+
+/// Kinds of streaming slice (`next_slice`).
+pub const SLICES: usize = 16;
+pub const GEN_IDLE: usize = 0;
+pub const MESH_IDLE: usize = 10;
+
+/// What the next `gen_tick` or, with `mesh`, the next `stream_tick` will do: they
+/// take from nothing to some milliseconds, and the frame has to know which.
+#[inline(never)]
+#[optimize(size)]
+pub fn next_slice(mesh: bool) -> usize {
+    unsafe {
+        if !mesh {
+            return if GEN_S == usize::MAX && !early_work() {
+                GEN_IDLE
+            } else if GEN_PHASE == 0 && GEN_COL == 0 {
+                1
+            } else {
+                2 + GEN_PHASE as usize
+            };
+        }
+        if torchlight::pending() {
+            8
+        } else if EDIT_MESH_S != usize::MAX {
+            9
+        } else if MESH_S == usize::MAX {
+            let mut s = 0;
+            while s < NCHUNKS {
+                if CHUNKS[s].loaded && CHUNKS[s].dirty && in_render_range(s) {
+                    return 11;
+                }
+                s += 1;
+            }
+            MESH_IDLE
+        } else if MESH_PREP == 0 {
+            11
+        } else if MESH_PREP == 1 {
+            12
+        } else if MESH_PREP == 3 {
+            13
+        } else if MESH_DIR == 2 || MESH_DIR == 3 {
+            15
+        } else {
+            14
+        }
+    }
+}
+
+/// Is a chunk being made while the only meshes to do are ones out of date? They can
+/// wait for it when it is a hole near the player: they are on screen as they are.
+#[inline(never)]
+#[optimize(size)]
+pub fn only_stale() -> bool {
+    unsafe {
+        if crate::duo::ON || GEN_S == usize::MAX || MESH_S != usize::MAX || EDIT_MESH_S != usize::MAX {
+            return false;
+        }
+        let mut s = 0;
+        while s < NCHUNKS {
+            if CHUNKS[s].loaded && CHUNKS[s].dirty && CHUNKS[s].face_slot == NO_SLOT && in_render_range(s) {
+                return false;
+            }
+            s += 1;
+        }
+        true
     }
 }
 
@@ -7921,6 +8056,14 @@ fn chunk_gap(cx: i32, cz: i32) -> i32 {
     gap(unsafe { (PLAYER_BX, PLAYER_BZ) })
 }
 
+/// Is most of a chunk behind the player? Of two that are as near, the one he looks at
+/// goes first.
+fn behind(cx: i32, cz: i32) -> bool {
+    let (x, z, sy, cy) = unsafe { VIEW };
+    let (dx, dz) = (cx * CW + CW / 2 - floor_div(x, BLOCK), cz * CW + CW / 2 - floor_div(z, BLOCK));
+    dx * sy + dz * cy < 0
+}
+
 static mut ALLOW_CLAIM: bool = true;
 
 #[inline(never)]
@@ -7958,11 +8101,16 @@ pub fn stream_tick() {
                     && (CLAIM_ONLY == 0 || CLAIM_ONLY >> s & 1 != 0)
                 {
                     let mut d = chunk_gap(CHUNKS[s].cx, CHUNKS[s].cz);
-                    // Two players: a hole goes before any mesh that is only out of
-                    // date. Lava flowing beside one player kept his chunk dirty and
-                    // nearest, and the land before the other was never meshed.
-                    if crate::duo::ON && CHUNKS[s].face_slot != NO_SLOT {
+                    // A hole goes before any mesh that is only out of date. Lava
+                    // flowing beside one player kept his chunk dirty and nearest, and
+                    // the land before the other was never meshed.
+                    // A demo keeps the order it had: how many steps a frame gets goes
+                    // by which meshes are missing.
+                    if CHUNKS[s].face_slot != NO_SLOT && (crate::duo::ON || EARLY_MAY.0) {
                         d += 1 << 16;
+                    }
+                    if EARLY_MAY.0 && !crate::duo::ON {
+                        d = d * 2 + behind(CHUNKS[s].cx, CHUNKS[s].cz) as i32;
                     }
                     if d < best_d {
                         best_d = d;

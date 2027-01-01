@@ -1800,6 +1800,8 @@ fn advance_streaming(budgeted: bool) {
         EDITS.hold(dim, bx, bz, 32);
     }
     let (near, far) = world::stream_backlog();
+    world::early_may(budgeted, near == 0);
+    let far = far + world::early_work() as u32;
     // Slices a frame may take whatever the clock says: a hole the player could
     // see (a chunk within SEE_BLOCKS), then a player's edit, then nothing.
     let guaranteed = if near > 0 {
@@ -1823,6 +1825,10 @@ fn advance_streaming(budgeted: bool) {
     } else {
         1
     };
+    // Past the guaranteed slices the clock says when to stop, and nothing else: a count
+    // held a chunk to a dozen frames however fast the console was.
+    #[cfg(target_arch = "mips")]
+    let stream_slices = if budgeted && (urgent || far > 0) { 64 } else { stream_slices };
     let mut sk = 0;
     while sk < stream_slices {
         // Past its guaranteed slices a frame only streams while the clock says
@@ -1841,7 +1847,14 @@ fn advance_streaming(budgeted: bool) {
         } else {
             STREAM_END
         };
-        if budgeted && sk >= guaranteed && unsafe { slack::used() + STREAM_EST > end } {
+        let next = if budgeted { (world::next_slice(false), world::next_slice(true)) } else { (0, 0) };
+        let wait = budgeted && near > 0 && next.0 != world::GEN_IDLE && world::only_stale();
+        let next = if wait { (next.0, world::MESH_IDLE) } else { next };
+        if budgeted && next == (world::GEN_IDLE, world::MESH_IDLE) && sk > 0 {
+            break;
+        }
+        let est = unsafe { SLICE_EST[next.0] + SLICE_EST[next.1] };
+        if budgeted && sk >= guaranteed && slack::used() + est > end {
             if sk > 0 {
                 break;
             }
@@ -1861,7 +1874,7 @@ fn advance_streaming(budgeted: bool) {
             // before the true frame limit (the tail still has to follow), and
             // goes anyway once STREAM_FORCE_HARD frames have starved.
             if starved < STREAM_FORCE_HARD
-                && unsafe { slack::used() + STREAM_EST }
+                && slack::used() + est
                     > if split { far_share(STREAM_TAIL, 10_000) } else { FRAME_TICKS - STREAM_TAIL }
             {
                 break;
@@ -1870,14 +1883,17 @@ fn advance_streaming(budgeted: bool) {
         unsafe { STREAM_STARVED = 0 };
         let t0 = if budgeted { slack::used() } else { 0 };
         telemetry::stage_begin(ST_GEN);
+        let (gen, mesh) = next;
         world::gen_tick();
+        let t1 = if budgeted { slack::used() } else { 0 };
         telemetry::stage_end(ST_GEN);
-        world::stream_tick_claim(true);
+        if !wait {
+            world::stream_tick_claim(true);
+        }
         if budgeted {
-            // The dearest slice of the last few frames: an 8th of it drains per
-            // slice, so a lone heavy mesh slice is remembered a while.
-            let dt = slack::used() - t0;
-            unsafe { STREAM_EST = dt.max(STREAM_EST - STREAM_EST / 8) };
+            let t2 = slack::used();
+            slice_took(gen, t1 - t0);
+            slice_took(mesh, t2 - t1);
         }
         sk += 1;
     }
@@ -1915,9 +1931,18 @@ const LIVE_STREAM: bool = cfg!(feature = "perf-bench")
         Some(v) => v.as_bytes()[0] != b'0',
         None => false,
     };
-/// What a streaming slice is expected to cost, ticks; follows the measured
-/// dearest of the recent ones.
-static mut STREAM_EST: u32 = 18_000;
+/// What a slice of each kind (`world::next_slice`) is expected to cost, ticks: the
+/// dearest of the recent ones, an eighth of which drains with every other. One figure
+/// for them all left a third of the time unused, since the next was taken for a
+/// tunnel's or a torch's when it was nearly always far less.
+static mut SLICE_EST: [u32; world::SLICES] = [9_000; world::SLICES];
+
+fn slice_took(kind: usize, dt: u32) {
+    unsafe {
+        let e = &mut SLICE_EST[kind];
+        *e = dt.max(*e - *e / 8);
+    }
+}
 /// Consecutive frames whose first slice was held back.
 static mut STREAM_STARVED: u8 = 0;
 const STREAM_FORCE_AFTER: u8 = 6;
