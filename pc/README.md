@@ -72,6 +72,10 @@ Default card path, in order:
 2. `$XDG_DATA_HOME/voxide-pc/memorycard.mcd`
 3. `~/.local/share/voxide-pc/memorycard.mcd`
 
+**CARD TEXTURES** in SETTINGS reads a texture pack from this card file, as on the
+console. `make-texture-card PACK memorycard.mcd` puts one on it beside the saves
+([docs/TEXTURE-CARD.md](../docs/TEXTURE-CARD.md)); close the game first.
+
 A missing/blank card behaves like an empty PS1 card; saves are written
 through the game's normal memory-card job and UI.
 
