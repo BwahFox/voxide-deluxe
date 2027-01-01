@@ -246,7 +246,10 @@ const CHUNK_VOL: usize = CWU * CWU * CHU; // 32768
 pub const GRID: i32 = 3; // 3x3 loaded ring (~48 blocks); render ring is 3x3
 const GRIDU: usize = 3;
 const NCHUNKS: usize = if crate::duo::ON { 12 } else { GRIDU * GRIDU }; // 9 for one player
-const MAX_FACES: usize = 3000; // headroom: meshing the sea floor (faces vs water) adds faces/chunk
+/// Headroom: meshing the sea floor (faces vs water) adds faces/chunk, and what does not fit
+/// is a hole: a chunk of towers has over 3200, and lost every wall of the direction that is
+/// meshed last.
+const MAX_FACES: usize = if crate::duo::ON { 3000 } else { 4800 };
 
 // Blocks are stored as per-column runs (world/rle.rs). They were 7-bit packed,
 // 14,337 bytes a chunk whatever it held.
@@ -335,12 +338,14 @@ pub fn prepare_new_world(extra: i32) {
     duo_forget();
     unsafe {
         SEED_XTRA = extra;
+        FULL.0 = 0;
         let mut s = 0;
         while s < NCHUNKS {
             CHUNKS[s].loaded = false;
             CHUNKS[s].dirty = false;
             CHUNKS[s].face_slot = NO_SLOT;
             CHUNK_SRC_N[s] = 0;
+            rle::free(s);
             s += 1;
         }
         let mut p = 0;
@@ -415,7 +420,9 @@ const ARENA_PER_SLOT: usize = if cfg!(feature = "ram-stress") {
 } else if crate::duo::ON {
     1100 // more chunks to share it: one crowded chunk weighs less, and `duo_shed`
 } else {
-    1150
+    // Land needs 1150. The rest is for cities: halls and farms to the top of the world take
+    // 24,700 faces, towers wall to wall 34,000.
+    3500
 };
 const ARENA_FACES: usize = POOL * ARENA_PER_SLOT;
 static mut ARENA_F: [u32; ARENA_FACES] = [0; ARENA_FACES];
@@ -592,6 +599,7 @@ fn in_render_range(s: usize) -> bool {
 }
 
 /// LOD level for chunk `s`: 0 (near, fine mesh) or 1 (far, coarse mesh).
+#[inline(always)]
 fn chunk_lod(s: usize) -> u8 {
     unsafe {
         let d = (CHUNKS[s].cx - PLAYER_CX)
@@ -769,7 +777,7 @@ fn is_light_source(b: u8) -> bool {
 }
 
 /// Block-light tier (0..=3) of a chunk-local cell, in the two bits above the sky bucket.
-#[inline]
+#[inline(always)]
 fn light_tier(lx: i32, ly: i32, lz: i32) -> u16 {
     unsafe { light::tier(&*core::ptr::addr_of!(LIGHT_MAPS), lx, ly, lz) }
 }
@@ -780,7 +788,7 @@ fn light_tier(lx: i32, ly: i32, lz: i32) -> u16 {
 /// by the brighter of the two. `lit` is whether any tier is set (LIGHT_ANY): the mask build reads
 /// it once for a plane and not once for each cell it asks about, where it costs a load from main
 /// RAM on every face of every mesh.
-#[inline]
+#[inline(always)]
 fn sky_bucket(lit: bool, lx: usize, ly: usize, lz: usize, d: (i32, i32, i32)) -> u16 {
     let top = unsafe { SKY_TOP[lz * CWU + lx] } as i32;
     let depth = top - ly as i32;
@@ -871,6 +879,7 @@ fn collect_neighbour_torches(cx: i32, cz: i32) {
 /// The torches of the chunk (`cx`, `cz`), `dx` and `dz` chunks from the one being meshed, whose
 /// light reaches into it. One copy of the walk over the edit store, not eight.
 #[inline(never)]
+#[optimize(speed)]
 fn collect_torches_of(cx: i32, cz: i32, dx: i32, dz: i32) {
     // A chunk that is not loaded has no blocks for its torches' light to go through: it does not
     // light this one until it is (torchlight::chunk_loaded).
@@ -1262,7 +1271,7 @@ fn lidx(lx: usize, ly: usize, lz: usize) -> usize {
     (ly * CWU + lz) * CWU + lx
 }
 
-#[inline]
+#[inline(always)]
 fn slot(cx: i32, cz: i32) -> usize {
     if crate::duo::ON {
         return duo_slot(cx, cz);
@@ -1329,6 +1338,7 @@ static mut WANT_BASE: usize = 0;
 static mut WANT_MAX: usize = NCHUNKS;
 static mut LOOKS: [(i32, i32); 2] = [(0, 4096); 2];
 
+#[inline(always)]
 fn duo_wanted(cx: i32, cz: i32) -> bool {
     let mut k = 0;
     while k < unsafe { WANT_N } {
@@ -1404,6 +1414,7 @@ fn duo_choose() {
     }
 }
 
+#[inline(always)]
 fn resident(cx: i32, cz: i32) -> bool {
     let s = slot(cx, cz);
     unsafe { CHUNKS[s].loaded && CHUNKS[s].cx == cx && CHUNKS[s].cz == cz }
@@ -1497,6 +1508,13 @@ fn duo_shed(keep: usize) -> bool {
                 return false;
             }
         }
+        evict(v);
+        true
+    }
+}
+
+fn evict(v: usize) {
+    unsafe {
         if MESH_SCRATCH_OWNER == v {
             MESH_SCRATCH_OWNER = usize::MAX;
         }
@@ -1510,8 +1528,59 @@ fn duo_shed(keep: usize) -> bool {
         CHUNKS[v].cz = i32::MIN;
         CHUNK_SRC_N[v] = 0;
         rle::free(v);
-        true
     }
+}
+
+/// There is no block memory left for chunk `keep`: throw something out. First a
+/// chunk still being packed, which holds more than it will need; then, with one
+/// player, the farthest chunk if it is farther than `keep`. False if there is
+/// nothing to spare.
+#[inline(never)]
+#[optimize(size)]
+fn shed(keep: usize) -> bool {
+    unsafe {
+        let g = GEN_S;
+        if g != usize::MAX && g != keep && !CHUNKS[g].loaded && rle::held(g) {
+            rle::free(g);
+            (GEN_S, GEN_PHASE, GEN_COL) = (usize::MAX, 0, 0);
+            return true;
+        }
+        if crate::duo::ON {
+            return duo_shed(keep);
+        }
+        let (mut v, mut far) = (usize::MAX, chunk_gap(CHUNKS[keep].cx, CHUNKS[keep].cz));
+        let mut s = 0;
+        while s < NCHUNKS {
+            if CHUNKS[s].loaded && s != MESH_S && s != EDIT_MESH_S {
+                let d = chunk_gap(CHUNKS[s].cx, CHUNKS[s].cz);
+                if d > far {
+                    (v, far) = (s, d);
+                }
+            }
+            s += 1;
+        }
+        if v != usize::MAX {
+            evict(v);
+        }
+        v != usize::MAX
+    }
+}
+
+/// Chunks this far away do not fit beside the nearer ones, seen from the four by
+/// four blocks at `.1`: `recenter` leaves them out until the player moves on. It
+/// would make the same one over and over, and never any other.
+static mut FULL: (i32, (i32, i32)) = (0, (0, 0));
+
+/// How far away the first such chunk is at present.
+fn full_from() -> i32 {
+    match unsafe { FULL } {
+        (d, at) if d != 0 && !crate::duo::ON && at == unsafe { (PLAYER_BX >> 2, PLAYER_BZ >> 2) } => d,
+        _ => i32::MAX,
+    }
+}
+
+fn gen_give_up() {
+    unsafe { FULL = (chunk_gap(GEN_CX, GEN_CZ), (PLAYER_BX >> 2, PLAYER_BZ >> 2)) };
 }
 
 /// No slot holds a chunk any more: give each a place no lookup asks for.
@@ -1542,7 +1611,7 @@ fn ring(mut f: impl FnMut(i32, i32) -> bool) {
 
 // --- fixed-point value noise ---
 
-#[inline]
+#[inline(always)]
 fn hash2(x: i32, z: i32, seed: i32) -> i32 {
     let mut h = (x
         .wrapping_mul(73856093)
@@ -2749,7 +2818,8 @@ fn gen_column(blk: &mut [u8; CHUNK_VOL], t: &ShapeTiles, lx: usize, lz: usize, w
     };
     let base = lidx(lx, 0, lz);
     const STRIDE: usize = CWU * CWU;
-    let mut put_run = |y0: i32, y1: i32, b: u8| {
+    let mut put_run = #[inline(always)]
+    |y0: i32, y1: i32, b: u8| {
         // half-open [y0, y1), clamped to the column
         let lo = if y0 < 0 { 0 } else { y0 };
         let hi = if y1 > CH { CH } else { y1 };
@@ -3020,12 +3090,14 @@ pub fn set_dimension<F: FnMut(usize, usize)>(dim: u8, bx: i32, bz: i32, mut prog
     fluid_reset();
     // Drop every chunk: they hold the OTHER dimension's terrain.
     unsafe {
+        FULL.0 = 0;
         let mut s = 0;
         while s < NCHUNKS {
             CHUNKS[s].loaded = false;
             CHUNKS[s].dirty = false;
             CHUNKS[s].face_slot = NO_SLOT;
             CHUNK_SRC_N[s] = 0;
+            rle::free(s);
             s += 1;
         }
         let mut p = 0;
@@ -3113,7 +3185,8 @@ fn gen_nether_column(blk: &mut [u8; CHUNK_VOL], lx: usize, lz: usize, wx: i32, w
     }
     let base = lidx(lx, 0, lz);
     const STRIDE: usize = CWU * CWU;
-    let mut put_run = |y0: i32, y1: i32, b: u8| {
+    let mut put_run = #[inline(always)]
+    |y0: i32, y1: i32, b: u8| {
         let lo = if y0 < 0 { 0 } else { y0 };
         let hi = if y1 > CH { CH } else { y1 };
         let mut y = lo;
@@ -3160,7 +3233,8 @@ fn gen_end_column(blk: &mut [u8; CHUNK_VOL], lx: usize, lz: usize, wx: i32, wz: 
     let d2 = wx * wx + wz * wz;
     let base = lidx(lx, 0, lz);
     const STRIDE: usize = CWU * CWU;
-    let mut put_run = |y0: i32, y1: i32, b: u8| {
+    let mut put_run = #[inline(always)]
+    |y0: i32, y1: i32, b: u8| {
         let lo = if y0 < 0 { 0 } else { y0 };
         let hi = if y1 > CH { CH } else { y1 };
         let mut y = lo;
@@ -3474,7 +3548,7 @@ fn replay_edits(cx: i32, cz: i32) {
     }
 }
 
-fn finish_chunk(s: usize, cx: i32, cz: i32) {
+fn decorate_chunk(cx: i32, cz: i32) {
     let blk: &mut [u8; CHUNK_VOL] = unsafe { &mut GEN_SCRATCH };
     if dim_of(cx * CW) == DIM_OVERWORLD && !crate::mode::flat() {
         carve_caves(cx, cz);
@@ -3487,6 +3561,10 @@ fn finish_chunk(s: usize, cx: i32, cz: i32) {
         scatter_ores(blk, cx, cz); // no overworld ores down there
         decorate_columns(cx, cz, 0, CHUNK_AREA);
     }
+}
+
+fn finish_chunk(s: usize, cx: i32, cz: i32) {
+    decorate_chunk(cx, cz);
     replay_edits(cx, cz);
     if pack_blocks(s, 0, CHUNK_VOL) == usize::MAX {
         return; // no block RAM: stays unloaded (rle::BLK_SHORT counts it)
@@ -3522,6 +3600,9 @@ fn set_dirty(cx: i32, cz: i32) {
     unsafe {
         if CHUNKS[s].loaded && CHUNKS[s].cx == cx && CHUNKS[s].cz == cz {
             CHUNKS[s].dirty = true;
+            if EDIT_MESH_S == s {
+                EDIT_PENDING_FULL = true; // the edit's commit would clear it
+            }
         }
     }
 }
@@ -3568,27 +3649,26 @@ const GRASS_CELLS_PER_TICK: u32 = 114;
 const GRASS_SWEEP: u32 = (NCHUNKS * CHUNK_VOL) as u32;
 static mut GRASS_CURSOR: u32 = 0;
 
+/// What bare soil turns into beside the cells around it: grass before snow, or AIR
+/// for neither. One walk down each column: cell by cell, twice, it was 10% of
+/// a frame among stacked farms.
 #[inline(never)]
-#[optimize(size)]
-fn has_neighbour(wx: i32, wy: i32, wz: i32, kind: u8) -> bool {
-    let mut dy = -1;
-    while dy <= 1 {
-        let mut dz = -1;
-        while dz <= 1 {
-            let mut dx = -1;
-            while dx <= 1 {
-                if (dx != 0 || dy != 0 || dz != 0)
-                    && get(wx + dx, wy + dy, wz + dz) == kind
-                {
-                    return true;
-                }
-                dx += 1;
+fn soil_turns(wx: i32, wy: i32, wz: i32) -> u8 {
+    let mut to = AIR;
+    let mut k = 0;
+    while k < 9 {
+        let grass = column_any(wx + k % 3 - 1, wz + k / 3 - 1, wy - 1, wy + 1, |b, _| {
+            if b == SNOW {
+                to = SNOW;
             }
-            dz += 1;
+            b == GRASS
+        });
+        if grass {
+            return GRASS;
         }
-        dy += 1;
+        k += 1;
     }
-    false
+    to
 }
 
 /// Does a leaf cell still belong to a tree? The trunk (WOOD) sits within two
@@ -3694,13 +3774,7 @@ fn grass_cell(s: usize, idx: usize) {
         if above != AIR && !is_cross_plant(above) {
             return;
         }
-        let to = if has_neighbour(wx, ly, wz, GRASS) {
-            GRASS
-        } else if has_neighbour(wx, ly, wz, SNOW) {
-            SNOW
-        } else {
-            AIR
-        };
+        let to = soil_turns(wx, ly, wz);
         if to != AIR && crate::world_rand() % 20 < 5 {
             if crate::record_edit(wx, ly, wz, to) {
                 set(wx, ly, wz, to);
@@ -3738,7 +3812,7 @@ pub fn column_any(wx: i32, wz: i32, y0: i32, y1: i32, mut hit: impl FnMut(u8, i3
             }
         }
         top = lo;
-        p = unsafe { p.add(2) };
+        p = if top == rle::CUT as i32 { rle::low_ptr(s, col) } else { unsafe { p.add(2) } };
     }
     false
 }
@@ -3854,19 +3928,6 @@ fn light_dirty_neighbours(cx: i32, cz: i32, lx: i32, lz: i32) {
             dx += 1;
         }
         dz += 1;
-    }
-}
-
-fn remesh(cx: i32, cz: i32) {
-    let s = slot(cx, cz);
-    unsafe {
-        if CHUNKS[s].loaded && CHUNKS[s].cx == cx && CHUNKS[s].cz == cz {
-            if in_render_range(s) {
-                mesh_chunk(s);
-            } else {
-                CHUNKS[s].dirty = true;
-            }
-        }
     }
 }
 
@@ -4707,13 +4768,19 @@ pub fn blast_remesh_due() -> bool {
 /// remesh, which streams in over the next frames.
 fn blast_finish() {
     unsafe {
-        if BJ_LO.0 == i32::MAX {
-            return;
+        if BJ_LO.0 != i32::MAX {
+            remesh_soon((BJ_LO.0 - 1, BJ_LO.1 - 1), (BJ_HI.0 + 1, BJ_HI.1 + 1));
         }
+    }
+}
+
+/// Mesh the chunks between two columns over the next frames, the ones in view first.
+fn remesh_soon(lo: (i32, i32), hi: (i32, i32)) {
+    unsafe {
         // A chunk's mesh reads one cell into its neighbours (faces and AO), so
         // the chunks around the broken columns' box, one cell out, are redone.
-        let (c0x, c1x) = (floor_div(BJ_LO.0 - 1, CW), floor_div(BJ_HI.0 + 1, CW));
-        let (c0z, c1z) = (floor_div(BJ_LO.1 - 1, CW), floor_div(BJ_HI.1 + 1, CW));
+        let (c0x, c1x) = (floor_div(lo.0, CW), floor_div(hi.0, CW));
+        let (c0z, c1z) = (floor_div(lo.1, CW), floor_div(hi.1, CW));
         // A mesh in flight for one of these chunks is stale: start it over. One
         // for any other chunk goes on (a chain of blasts would otherwise
         // restart the mesh at every blast and never finish one).
@@ -4750,12 +4817,6 @@ fn is_fluid(b: u8) -> bool {
 // travels away from it costs one level until it runs out at 7. Water falls
 // first and only spreads sideways when it cannot; a flow with nothing feeding
 // it (no water above, no lower-level neighbour) dries up.
-//
-// It lives here rather than in main.rs because it MUST batch. `set` remeshes
-// the chunk synchronously, so running a fluid through it would remesh a chunk
-// per block placed and hitch for a second per bucket. This raw-sets, tracks the
-// world rectangle it touched, and remeshes that once per tick -- the same trick
-// `blast` uses.
 //
 // Nothing schedules itself: updates come only from player edits (`wake_fluid`)
 // and from cells a flow just changed. That is also how Java behaves, and it is
@@ -4847,40 +4908,7 @@ fn source_neighbours(x: i32, y: i32, z: i32) -> u8 {
     n
 }
 
-/// The chunks changed this tick. Tracked as a deduped list rather than a
-/// bounding rectangle: `remesh` re-meshes synchronously, so a rect plus the
-/// customary one-chunk ring would pay NINE chunk remeshes per fluid tick where
-/// placing a single block pays one, and flowing water would hitch harder than
-/// anything else in the game.
-const TOUCH_CAP: usize = 16;
-struct Touched {
-    n: usize,
-    cx: [i32; TOUCH_CAP],
-    cz: [i32; TOUCH_CAP],
-}
-
-impl Touched {
-    fn mark(&mut self, cx: i32, cz: i32) {
-        let mut i = 0;
-        while i < self.n {
-            if self.cx[i] == cx && self.cz[i] == cz {
-                return;
-            }
-            i += 1;
-        }
-        if self.n < TOUCH_CAP {
-            self.cx[self.n] = cx;
-            self.cz[self.n] = cz;
-            self.n += 1;
-        }
-        // Over capacity: that chunk keeps a stale mesh until the next edit
-        // touches it. Cannot happen at the current budget (6 cells, each
-        // setting at most 4 blocks, all on one flow front), and a missing
-        // remesh is a cosmetic lag rather than a wrong world.
-    }
-}
-
-fn fluid_put(_t: &mut Touched, x: i32, y: i32, z: i32, b: u8) {
+fn fluid_put(x: i32, y: i32, z: i32, b: u8) {
     // Through `set`, the bounded partial rebuild a player edit gets: only the
     // planes touching the cell are re-meshed and the rest are copied from the
     // committed mesh. The whole-chunk remesh this used to queue per chunk per
@@ -4893,33 +4921,33 @@ fn fluid_put(_t: &mut Touched, x: i32, y: i32, z: i32, b: u8) {
     wake_fluid(x, y, z);
 }
 
-fn fluid_step(t: &mut Touched, x: i32, y: i32, z: i32) {
+fn fluid_step(x: i32, y: i32, z: i32) {
     if y <= 0 || y >= CH {
         return;
     }
     let b = get(x, y, z);
     if is_water(b) {
-        water_step(t, x, y, z, water_level(b));
+        water_step(x, y, z, water_level(b));
     } else if is_lava(b) {
-        lava_step(t, x, y, z, lava_level(b));
+        lava_step(x, y, z, lava_level(b));
     }
 }
 
-fn water_step(t: &mut Touched, x: i32, y: i32, z: i32, level: u8) {
+fn water_step(x: i32, y: i32, z: i32, level: u8) {
     if level > 0 {
         // Java: a flow with two or more SOURCE neighbours becomes a source
         // itself. That single rule is what makes a 2x2 hole an infinite water
         // supply, and it cannot run away -- a channel fed by one source never
         // has two source neighbours.
         if source_neighbours(x, y, z) >= 2 && !fluid_replaceable(get(x, y - 1, z)) {
-            fluid_put(t, x, y, z, WATER);
+            fluid_put(x, y, z, WATER);
             return;
         }
         // Flowing water needs a supply: water directly above, or a horizontal
         // neighbour nearer the source than it is.
         let fed = is_water(get(x, y + 1, z)) || lowest_neighbour_level(x, y, z) < level;
         if !fed {
-            fluid_put(t, x, y, z, AIR);
+            fluid_put(x, y, z, AIR);
             return;
         }
     }
@@ -4927,12 +4955,12 @@ fn water_step(t: &mut Touched, x: i32, y: i32, z: i32, level: u8) {
     // then spreads out, which is what makes Java's fluids read as falling.
     let below = get(x, y - 1, z);
     if fluid_replaceable(below) {
-        fluid_put(t, x, y - 1, z, water_of_level(1));
+        fluid_put(x, y - 1, z, water_of_level(1));
         return;
     }
     if is_lava(below) {
         let made = if below == LAVA { OBSIDIAN } else { COBBLE };
-        fluid_put(t, x, y - 1, z, made);
+        fluid_put(x, y - 1, z, made);
         return;
     }
     if is_water(below) {
@@ -4950,13 +4978,13 @@ fn water_step(t: &mut Touched, x: i32, y: i32, z: i32, level: u8) {
         if is_lava(nb) {
             // Java: a lava SOURCE becomes obsidian, flowing lava becomes cobble.
             let made = if nb == LAVA { OBSIDIAN } else { COBBLE };
-            fluid_put(t, nx, y, nz, made);
+            fluid_put(nx, y, nz, made);
         } else {
             let nl = water_level(nb);
             if fluid_replaceable(nb) || (nl <= WATER_MAX_RUN && nl > next) {
                 // Only air/plants or a weaker water flow can be fed; never a
                 // solid block (water_level returns MAX+1 for those).
-                fluid_put(t, nx, y, nz, water_of_level(next));
+                fluid_put(nx, y, nz, water_of_level(next));
             }
         }
         k += 1;
@@ -4966,21 +4994,21 @@ fn water_step(t: &mut Touched, x: i32, y: i32, z: i32, level: u8) {
 /// Same shape as `water_step`, three differences: the run is 3 blocks not 7,
 /// there is no infinite-source rule (two lava sources never make a third), and
 /// water in the path wins -- lava flowing into water becomes stone.
-fn lava_step(t: &mut Touched, x: i32, y: i32, z: i32, level: u8) {
+fn lava_step(x: i32, y: i32, z: i32, level: u8) {
     if level > 0 {
         let fed = is_lava(get(x, y + 1, z)) || lowest_lava_level(x, y, z) < level;
         if !fed {
-            fluid_put(t, x, y, z, AIR);
+            fluid_put(x, y, z, AIR);
             return;
         }
     }
     let below = get(x, y - 1, z);
     if fluid_replaceable(below) {
-        fluid_put(t, x, y - 1, z, lava_of_level(1));
+        fluid_put(x, y - 1, z, lava_of_level(1));
         return;
     }
     if is_water(below) {
-        fluid_put(t, x, y - 1, z, STONE); // Java: lava onto water makes stone
+        fluid_put(x, y - 1, z, STONE); // Java: lava onto water makes stone
         return;
     }
     if is_lava(below) {
@@ -4996,11 +5024,11 @@ fn lava_step(t: &mut Touched, x: i32, y: i32, z: i32, level: u8) {
         let (nx, nz) = (x + dx, z + dz);
         let nb = get(nx, y, nz);
         if is_water(nb) {
-            fluid_put(t, nx, y, nz, COBBLE);
+            fluid_put(nx, y, nz, COBBLE);
         } else {
             let nl = lava_level(nb);
             if fluid_replaceable(nb) || (nl <= LAVA_MAX_RUN && nl > next) {
-                fluid_put(t, nx, y, nz, lava_of_level(next));
+                fluid_put(nx, y, nz, lava_of_level(next));
             }
         }
         k += 1;
@@ -5042,11 +5070,6 @@ pub fn fluid_tick() {
     #[cfg(not(feature = "duo"))]
     let lava_turn = turn(0);
     unsafe { FLUID_PHASE = FLUID_PHASE.wrapping_add(1) };
-    let mut t = Touched {
-        n: 0,
-        cx: [0; TOUCH_CAP],
-        cz: [0; TOUCH_CAP],
-    };
     let mut n = 0usize;
     let mut deferred = 0usize;
     while n < FLUID_BUDGET {
@@ -5070,15 +5093,9 @@ pub fn fluid_tick() {
             }
             continue;
         }
-        fluid_step(&mut t, x, y, z);
+        fluid_step(x, y, z);
         try_ignite(x, y, z);
         n += 1;
-    }
-    // One remesh per chunk that actually changed, instead of one per block set.
-    let mut i = 0;
-    while i < t.n {
-        remesh(t.cx[i], t.cz[i]);
-        i += 1;
     }
 }
 
@@ -5497,7 +5514,7 @@ pub fn world_stats(wx: i32, wz: i32) -> (u16, u16, u16) {
 }
 
 /// Grow a tree in place of a sapling at (wx, wy, wz): 4-block trunk + a leaf
-/// blob, bulk raw-set then one remesh of the touched chunks (blast's pattern).
+/// blob, bulk raw-set, then the touched chunks meshed over the next frames as after a blast.
 /// Every placed cell is also logged as an edit so the whole tree survives a
 /// save/reload instead of coming back as a stump. False (nothing changed) when
 /// the edit store cannot hold the tree.
@@ -5551,17 +5568,9 @@ pub fn grow_tree(wx: i32, wy: i32, wz: i32) -> bool {
         }
         k += 1;
     }
-    let cx = floor_div(wx, CW);
-    let cz = floor_div(wz, CW);
-    let mut dz = -1;
-    while dz <= 1 {
-        let mut dx = -1;
-        while dx <= 1 {
-            remesh(cx + dx, cz + dz);
-            dx += 1;
-        }
-        dz += 1;
-    }
+    // The crown reaches one block out, and a mesh one further. Meshing all nine
+    // chunks around on the spot stood a dense farm still for two seconds.
+    remesh_soon((wx - 2, wz - 2), (wx + 2, wz + 2));
     true
 }
 
@@ -5643,13 +5652,18 @@ pub fn surface_y(wx: i32, wz: i32) -> i32 {
     if !column_loaded(wx, wz) {
         return height_at(wx, wz) + 1;
     }
-    let mut y = CH - 1;
-    while y > 0 {
-        let b = get(wx, y, wz);
+    // Down the column's runs, whose tops are the only blocks that can be the answer.
+    let (cx, cz) = (floor_div(wx, CW), floor_div(wz, CW));
+    let (s, col) = (slot(cx, cz), (wz - cz * CW) as usize * CWU + (wx - cx * CW) as usize);
+    let mut run = rle::col_ptr(s, col);
+    let mut top = CH;
+    while top > 1 {
+        let (b, n) = unsafe { (*run, *run.add(1)) };
         if b != AIR && !is_water(b) && b != LEAVES && b != WOOD {
-            return y + 1;
+            return top;
         }
-        y -= 1;
+        top -= n as i32;
+        run = if top == rle::CUT as i32 { rle::low_ptr(s, col) } else { unsafe { run.add(2) } };
     }
     1
 }
@@ -6089,7 +6103,8 @@ fn face_ao(
     w: usize,
     h: usize,
 ) -> u8 {
-    let occ = |a: i32, b: i32| -> u32 {
+    let occ = #[inline(always)]
+    |a: i32, b: i32| -> u32 {
         if a < 0 || b < 0 || a as usize >= a_dim || b as usize >= b_dim {
             return 0;
         }
@@ -6141,6 +6156,7 @@ fn cell_to_local(dir: usize, plane: usize, a: usize, b: usize) -> (usize, usize,
 /// 2D greedy merge of one `dir`-plane into maximal rectangles (capped MAX_MERGE
 /// per axis), appended to the MESH_FACES scratch. The packed (w,h) is
 /// (a-extent, b-extent); cell_to_local + emit_face agree on the axis mapping.
+#[optimize(speed)]
 fn greedy_plane(
     s: usize,
     dir: usize,
@@ -7554,7 +7570,8 @@ pub fn recenter(wx: i32, wz: i32) {
     // Pick the NEAREST missing chunk so the chunks the player is about to see are
     // generated before the ones at the far edge of the ring.
     let half = if crate::duo::ON { -1 } else { GRID / 2 };
-    let mut best_d = i32::MAX;
+    let none = full_from();
+    let mut best_d = none;
     let (mut best_cx, mut best_cz) = (0, 0);
     if crate::duo::ON {
         ring(|cx, cz| {
@@ -7585,7 +7602,7 @@ pub fn recenter(wx: i32, wz: i32) {
         }
         j += 1;
     }
-    if best_d != i32::MAX {
+    if best_d != none {
         // Start amortized gen of the nearest missing chunk (gen_tick fills it a
         // column-batch per frame). With RENDER_R one ring wider than the draw
         // distance, this chunk is beyond the far plane and finishes (gen + mesh)
@@ -7607,6 +7624,7 @@ pub fn recenter(wx: i32, wz: i32) {
                 CHUNKS[s].face_slot = NO_SLOT;
             }
             CHUNKS[s].loaded = false; // air / unrendered until gen completes
+            rle::free(s);
             CHUNKS[s].cx = best_cx;
             CHUNKS[s].cz = best_cz;
             CHUNK_SRC_N[s] = 0;
@@ -7802,6 +7820,7 @@ pub fn stream_backlog() -> (u32, u32) {
             return (near, far);
         }
         let half = GRID / 2;
+        let full = full_from();
         let mut j = -half;
         while j <= half {
             let mut i = -half;
@@ -7813,9 +7832,9 @@ pub fn stream_backlog() -> (u32, u32) {
                 // A re-mesh in flight (MESH_S) keeps its old face_slot visible
                 // and clears dirty at claim; count it so it cannot stall at the
                 // idle tier mid-build.
-                let pending = !resident
+                let pending = (!resident && chunk_gap(cx, cz) < full)
                     || mesh_s == s
-                    || (in_render_range(s) && (CHUNKS[s].dirty || CHUNKS[s].face_slot == NO_SLOT));
+                    || (resident && in_render_range(s) && (CHUNKS[s].dirty || CHUNKS[s].face_slot == NO_SLOT));
                 if pending {
                     // URGENT means a hole the player could see: no mesh at all
                     // within one chunk. A re-dirty that still displays its old
@@ -8738,6 +8757,37 @@ fn chunk_faces(
 /// the shared quad pool nears the cross-plant budget). Built shapes ignore it.
 pub(crate) static mut PLANT_SPRITE_FAR_LIMIT: i32 = 11 * BLOCK;
 
+/// The cells `for_plants` looks at, first and last on each axis: the box around
+/// the view (viewrect.rs), so that what is outside it goes before the caller's
+/// transforms, and for the near shapes only those. Not on the stack: under
+/// `render_plants` that is the scratchpad, and full.
+static mut PLANT_BOX: ([i32; 3], [i32; 3]) = ([0; 3], [0; 3]);
+
+#[inline(never)]
+#[optimize(size)]
+fn plant_box(cam: &Camera, near: bool) {
+    let eye = [cam.x, cam.y, cam.z];
+    let mut axis = 0;
+    while axis < 3 {
+        let (mut lo, mut hi) = (i32::MIN / 2, i32::MAX / 2);
+        if VIEW_RECTS {
+            let (at, span) = (floor_div(eye[axis], BLOCK), unsafe { VIEW_SPANS[axis] });
+            lo = at + span.0 - 1;
+            hi = at + span.1;
+        }
+        if near {
+            // Most chunks have none of those.
+            lo = lo.max(floor_div(eye[axis] - crate::NEAR_SHAPE, BLOCK) - 1);
+            hi = hi.min(floor_div(eye[axis] + crate::NEAR_SHAPE, BLOCK));
+        }
+        unsafe {
+            PLANT_BOX.0[axis] = lo;
+            PLANT_BOX.1[axis] = hi;
+        }
+        axis += 1;
+    }
+}
+
 /// Iterate visible cross-sprite plants near the camera, calling
 /// `emit(block, world_x, world_y, world_z)` at each cell's min corner. Plants
 /// are tiny on screen, so only chunks whose centre is within PLANT_FAR are
@@ -8746,17 +8796,9 @@ pub(crate) static mut PLANT_SPRITE_FAR_LIMIT: i32 = 11 * BLOCK;
 ///
 /// `shapes` stops at each chunk's first plant: built shapes are listed first.
 pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, shapes: bool, mut emit: F) {
-    // The box around the view, in cells (viewrect.rs): what is outside it goes
-    // before the caller's transforms.
-    let spans = unsafe { VIEW_SPANS };
-    let at = [
-        floor_div(cam.x, BLOCK),
-        floor_div(cam.y, BLOCK),
-        floor_div(cam.z, BLOCK),
-    ];
-    let seen = |v: i32, axis: usize| {
-        !VIEW_RECTS || (v - at[axis] >= spans[axis].0 - 1 && v - at[axis] <= spans[axis].1)
-    };
+    plant_box(cam, shapes);
+    let (lo, hi) = unsafe { (&*core::ptr::addr_of!(PLANT_BOX.0), &*core::ptr::addr_of!(PLANT_BOX.1)) };
+    let (y0, y1) = (lo[1], hi[1]);
     let sprite_far = unsafe { PLANT_SPRITE_FAR_LIMIT };
     // Built shapes (slabs, fences) have to survive as far as the terrain does;
     // cross sprites do not, and main drops those per block past PLANT_SPRITE_FAR.
@@ -8771,8 +8813,11 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, shapes: bool, mut e
             if npl != 0 {
                 let cx = unsafe { CHUNKS[s].cx };
                 let cz = unsafe { CHUNKS[s].cz };
+                // The same box in the chunk's own cells.
+                let (x0, x1) = ((lo[0] - cx * CW).max(0), (hi[0] - cx * CW).min(CW - 1));
+                let (z0, z1) = ((lo[2] - cz * CW).max(0), (hi[2] - cz * CW).min(CW - 1));
                 let secs = vis_mask(cx, cz);
-                if !crate::regions::chunk_shown(cx, cz) {
+                if x0 > x1 || z0 > z1 || y0 > y1 || !crate::regions::chunk_shown(cx, cz) {
                     s += 1;
                     continue;
                 }
@@ -8799,9 +8844,7 @@ pub fn for_plants<F: FnMut(u8, i32, i32, i32)>(cam: &Camera, shapes: bool, mut e
                             break;
                         }
                         if secs >> (ly >> 4) & 1 == 0
-                            || !seen(ly, 1)
-                            || !seen(cx * CW + lx, 0)
-                            || !seen(cz * CW + lz, 2)
+                            || (ly < y0) | (ly > y1) | (lx < x0) | (lx > x1) | (lz < z0) | (lz > z1)
                         {
                             continue;
                         }

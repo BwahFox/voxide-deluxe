@@ -261,7 +261,8 @@ pub type Work = [u32; GRID * GRID];
 /// block), and keep what the first 3, 6 and 9 steps reach. A column of heights is a word, so a
 /// step is a few operations a column and not a visit a cell. `work` is overwritten; it lives
 /// outside the function because the stream mesher runs on a scratchpad stack of one kilobyte.
-#[optimize(size)]
+#[inline(never)]
+#[optimize(speed)]
 pub fn reflow(open: &OpenMap, work: &mut Work, out: &mut FloodBits) {
     *out = [0; FLOOD_WORDS];
     *work = [0; GRID * GRID];
@@ -325,6 +326,7 @@ fn or_heights(col: &mut [u32; 4], mut v: u32, mut base: i32) {
 /// Or the light of a torch worked out by [`reflow`] into the tier maps of a chunk, the torch at
 /// chunk-local (`sx`, `sy`, `sz`), coordinates that may lie outside the chunk. Returns whether
 /// any cell was set.
+#[optimize(speed)]
 pub fn apply(cols: &mut Cols, bits: &FloodBits, sx: i32, sy: i32, sz: i32) -> bool {
     let mut any = false;
     let mut k = 0;

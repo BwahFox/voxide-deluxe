@@ -24,6 +24,12 @@ build-std-features = ["compiler-builtins-mem"]
 # this list, so a caller that sets one has to carry both flags itself;
 # `--config target.mipsel-sony-psx.rustflags=[...]` appends to it.
 rustflags = [
+    # A panic is a bare `break`: no messages, no source places, which nobody can read on a
+    # console. The SDK records where (`__psx_rt_fault_epc`).
+    "-Zunstable-options",
+    "-Cpanic=immediate-abort",
+    # One copy of functions whose code came out the same.
+    "-Clink-arg=--icf=all",
     "-Cllvm-args=-disable-mips-df-succbb-search=false",
     "-Cllvm-args=-disable-mips-df-forward-search=false",
 ]

@@ -10,6 +10,7 @@
 #![allow(static_mut_refs)]
 #![feature(asm_experimental_arch)]
 #![feature(core_intrinsics)]
+#![feature(stmt_expr_attributes)] // `inline(always)` on a closure
 #![feature(optimize_attribute)] // menu code is built for size (inv.rs) // psx_gte::mtc2!/mfc2! expand to MIPS asm
 
 extern crate psx_rt;
@@ -10175,6 +10176,7 @@ fn at_ladder(cx: i32, feet: i32, cz: i32) -> bool {
 
 /// True if an AABB at (centre x, feet y, centre z) with the given half-width and
 /// height overlaps any solid block. Water and lava are non-solid (you sink).
+#[optimize(speed)]
 pub fn aabb_collides_dims(cx: i32, feet: i32, cz: i32, halfw: i32, height: i32) -> bool {
     let bx0 = world_to_block_x(cx - halfw);
     let bx1 = world_to_block_x(cx + halfw);
@@ -10295,6 +10297,7 @@ static mut BOX_BIAS: i32 = 0;
 /// emit_box with a direction bitmask (bit d = draw dir d); mob heads mask out
 /// the +Z front (bit 4) because it wears a textured FACE quad instead.
 #[allow(clippy::too_many_arguments)]
+#[optimize(speed)]
 fn emit_box_masked(
     cam: &Camera,
     x0: i32,
@@ -10793,6 +10796,11 @@ static mut BODY_QUADS: [[QuadTexturedMaterial; 24]; RENDER_ARENAS] =
     [[EMPTY_QUAD; 24], [EMPTY_QUAD; 24]];
 static mut BODY_N: usize = 0;
 
+/// The corners of each face of a box, top left, top right, bottom left, bottom
+/// right: bit 0 is the far x, bit 1 the far y, bit 2 the far z.
+const BOX_CORNERS: [[u8; 4]; 6] =
+    [[3, 7, 1, 5], [6, 2, 4, 0], [2, 3, 6, 7], [4, 5, 0, 1], [7, 6, 5, 4], [2, 3, 0, 1]];
+
 /// Textured box for a mob BODY: every visible face wears the shared T_HIDE
 /// mottle tile through the mob's own face-tile CLUT (indices 0..3 are that
 /// palette's skin ramp), so bodies read as kind-coloured hide -- one tile,
@@ -10812,25 +10820,26 @@ fn emit_body_box(
 ) {
     let hide = tex::T_HIDE as usize;
     let ft = face_tile_of_kind as usize;
+    let facing = (cam.x > x1 - 8) as u32
+        | ((cam.x < x0 + 8) as u32) << 1
+        | ((cam.y > y1 - 8) as u32) << 2
+        | ((cam.y < y0 + 8) as u32) << 3
+        | ((cam.z > z1 - 8) as u32) << 4
+        | ((cam.z < z0 + 8) as u32) << 5;
     let mut dir = 0;
     while dir < 6 {
-        let facing = match dir {
-            0 => cam.x > x1 - 8,
-            1 => cam.x < x0 + 8,
-            2 => cam.y > y1 - 8,
-            3 => cam.y < y0 + 8,
-            4 => cam.z > z1 - 8,
-            _ => cam.z < z0 + 8,
-        };
-        if facing && unsafe { BODY_N } < 24 {
-            let verts = match dir {
-                0 => [(x1, y1, z0), (x1, y1, z1), (x1, y0, z0), (x1, y0, z1)],
-                1 => [(x0, y1, z1), (x0, y1, z0), (x0, y0, z1), (x0, y0, z0)],
-                2 => [(x0, y1, z0), (x1, y1, z0), (x0, y1, z1), (x1, y1, z1)],
-                3 => [(x0, y0, z1), (x1, y0, z1), (x0, y0, z0), (x1, y0, z0)],
-                4 => [(x1, y1, z1), (x0, y1, z1), (x1, y0, z1), (x0, y0, z1)],
-                _ => [(x0, y1, z0), (x1, y1, z0), (x0, y0, z0), (x1, y0, z0)],
+        if facing >> dir & 1 != 0 && unsafe { BODY_N } < 24 {
+            // A table and not a `match`: that came out as a jump the stack guard
+            // cannot follow.
+            let at = |i: usize| {
+                let c = BOX_CORNERS[dir][i];
+                (
+                    if c & 1 != 0 { x1 } else { x0 },
+                    if c & 2 != 0 { y1 } else { y0 },
+                    if c & 4 != 0 { z1 } else { z0 },
+                )
             };
+            let verts = [at(0), at(1), at(2), at(3)];
             let Some(p) = project_quad_gte(cam, &verts) else {
                 dir += 1;
                 continue;
@@ -11918,7 +11927,7 @@ fn cell_in_view(cam: &Camera, wx: i32, wy: i32, wz: i32) -> bool {
 }
 
 /// Shaped blocks this close (in all three axes) get the quad budget first.
-const NEAR_SHAPE: i32 = 6 * BLOCK;
+pub(crate) const NEAR_SHAPE: i32 = 6 * BLOCK;
 
 #[inline]
 fn near_shape(cam: &Camera, wx: i32, wy: i32, wz: i32) -> bool {
@@ -11942,7 +11951,6 @@ fn render_plants(cam: &Camera, tick: u32) {
         SHAPE_LIMIT = SHAPE_QUADS;
     }
     render_drops(cam, tick);
-    let bt = unsafe { &BLOCK_TEX };
     let tint = face_tint(2); // top-face shade -> plants track day/night light
     let mut cross_n = 0usize;
     // Pass 0: nearby shapes only. Pass 1: everything else.
@@ -12007,81 +12015,91 @@ fn render_plants(cam: &Camera, tick: u32) {
         if cross_n + 2 > CROSS_PLANT_QUADS {
             return;
         }
-        // Sphere-vs-frustum on the cell centre, one GTE MVMVA (the rotation is
-        // loaded, TR is zero). A plant behind the camera or off to the side
-        // used to be projected corner by corner and, if a corner sat inside
-        // the GTE near band, handed to the software clipper; in a meadow that
-        // is most of the plants around you. Same bounds as the face cull.
-        {
-            let c = scene::transform_vertex_scheduled(Vec3I16::new(
-                cdx as i16,
-                (wy + BLOCK / 2 - cam.y) as i16,
-                cdz as i16,
-            ));
-            let r = BLOCK;
-            if c.z + r < 0 {
-                return;
-            }
-            let zs = c.z + r;
-            if (c.y.abs() - r) * PROJ_H > zs * cull_y() || (c.x.abs() - r) * PROJ_H > zs * proj_cx() as i32 {
-                return;
-            }
-        }
-        let tile = plant_tile(blk);
-        let (tux, tuy) = tex::tile_uv(tile);
-        let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
-        let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint)
-            .with_texture_window(win);
-        let (x0, x1) = (wx, wx + BLOCK);
-        let (y0, y1) = (wy, wy + BLOCK);
-        let (z0, z1) = (wz, wz + BLOCK);
-        // Two vertical quads on the cell diagonals. Corner order
-        // (top-left, top-right, bottom-left, bottom-right) matches the UVs.
-        let mut c = 0;
-        while c < ncross {
-            let verts = if c == 0 {
-                [(x0, y1, z0), (x1, y1, z1), (x0, y0, z0), (x1, y0, z1)]
-            } else {
-                [(x0, y1, z1), (x1, y1, z0), (x0, y0, z1), (x1, y0, z0)]
-            };
-            let Some(p) = project_quad_gte(cam, &verts) else {
-                c += 1;
-                continue;
-            };
-            let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
-            // Backstop the near-cull: skip any quad still spanning far more than
-            // a sane close billboard (would draw as a full-screen explosion).
-            if depth < FAR_Z && !quad_exploded(&p) {
-                let slot = depth_slot(depth);
-                let packet = QuadTexturedMaterial::with_material(
-                    [
-                        (p[0].x, p[0].y),
-                        (p[1].x, p[1].y),
-                        (p[2].x, p[2].y),
-                        (p[3].x, p[3].y),
-                    ],
-                    [(0, 0), (16, 0), (0, 16), (16, 16)],
-                    mat,
-                );
-                unsafe {
-                    let n = PLANT_N;
-                    PLANT_QUADS[RENDER_ARENA][n] = packet;
-                    OT[RENDER_ARENA].insert(
-                        slot,
-                        &mut PLANT_QUADS[RENDER_ARENA][n] as *mut QuadTexturedMaterial as *mut u32,
-                        QuadTexturedMaterial::WORDS,
-                    );
-                    PLANT_N = n + 1;
-                    SHAPE_LIMIT += 1;
-                }
-                cross_n += 1;
-            }
-            c += 1;
-        }
+        emit_cross(cam, blk, (wx, wy, wz), ncross, tint, &mut cross_n);
     });
         pass += 1;
     }
     unsafe { PLANT_CROSS_N = cross_n };
+}
+
+/// One cross sprite, `ncross` quads of it. Out of line, so that its packet is not on
+/// the scratchpad stack under the shapes, which go deepest.
+#[inline(never)]
+#[optimize(speed)]
+fn emit_cross(cam: &Camera, blk: u8, (wx, wy, wz): (i32, i32, i32), ncross: usize, tint: (u8, u8, u8), cross_n: &mut usize) {
+    let bt = unsafe { &BLOCK_TEX };
+    let (cdx, cdz) = (wx + BLOCK / 2 - cam.x, wz + BLOCK / 2 - cam.z);
+    // Sphere-vs-frustum on the cell centre, one GTE MVMVA (the rotation is
+    // loaded, TR is zero). A plant behind the camera or off to the side
+    // used to be projected corner by corner and, if a corner sat inside
+    // the GTE near band, handed to the software clipper; in a meadow that
+    // is most of the plants around you. Same bounds as the face cull.
+    {
+        let c = scene::transform_vertex_scheduled(Vec3I16::new(
+            cdx as i16,
+            (wy + BLOCK / 2 - cam.y) as i16,
+            cdz as i16,
+        ));
+        let r = BLOCK;
+        if c.z + r < 0 {
+            return;
+        }
+        let zs = c.z + r;
+        if (c.y.abs() - r) * PROJ_H > zs * cull_y() || (c.x.abs() - r) * PROJ_H > zs * proj_cx() as i32 {
+            return;
+        }
+    }
+    let tile = plant_tile(blk);
+    let (tux, tuy) = tex::tile_uv(tile);
+    let win = TextureWindow::power_of_two_tile(tux, tuy, 16, 16);
+    let mat = TextureMaterial::opaque(bt.clut[tile as usize], bt.tpage, tint)
+        .with_texture_window(win);
+    let (x0, x1) = (wx, wx + BLOCK);
+    let (y0, y1) = (wy, wy + BLOCK);
+    let (z0, z1) = (wz, wz + BLOCK);
+    // Two vertical quads on the cell diagonals. Corner order
+    // (top-left, top-right, bottom-left, bottom-right) matches the UVs.
+    let mut c = 0;
+    while c < ncross {
+        let verts = if c == 0 {
+            [(x0, y1, z0), (x1, y1, z1), (x0, y0, z0), (x1, y0, z1)]
+        } else {
+            [(x0, y1, z1), (x1, y1, z0), (x0, y0, z1), (x1, y0, z0)]
+        };
+        let Some(p) = project_quad_gte(cam, &verts) else {
+            c += 1;
+            continue;
+        };
+        let depth = (p[0].z + p[1].z + p[2].z + p[3].z) >> 2;
+        // Backstop the near-cull: skip any quad still spanning far more than
+        // a sane close billboard (would draw as a full-screen explosion).
+        if depth < FAR_Z && !quad_exploded(&p) {
+            let slot = depth_slot(depth);
+            let packet = QuadTexturedMaterial::with_material(
+                [
+                    (p[0].x, p[0].y),
+                    (p[1].x, p[1].y),
+                    (p[2].x, p[2].y),
+                    (p[3].x, p[3].y),
+                ],
+                [(0, 0), (16, 0), (0, 16), (16, 16)],
+                mat,
+            );
+            unsafe {
+                let n = PLANT_N;
+                PLANT_QUADS[RENDER_ARENA][n] = packet;
+                OT[RENDER_ARENA].insert(
+                    slot,
+                    &mut PLANT_QUADS[RENDER_ARENA][n] as *mut QuadTexturedMaterial as *mut u32,
+                    QuadTexturedMaterial::WORDS,
+                );
+                PLANT_N = n + 1;
+                SHAPE_LIMIT += 1;
+            }
+            *cross_n += 1;
+        }
+        c += 1;
+    }
 }
 
 /// Where the sheet's two faces sit across the frame's cell, in world units.
@@ -12296,6 +12314,7 @@ static mut FENCE_SHAPE_PARTS: [shape::Part; shape::FENCE_PARTS] =
 /// Not `emit_box`: that one is flat-shaded (it draws mobs), and a grey cuboid
 /// sitting in textured terrain reads as a placeholder.
 #[inline(never)]
+#[optimize(speed)]
 fn emit_shape(cam: &Camera, blk: u8, wx: i32, wy: i32, wz: i32) {
     // A fence joins the fences and gates beside it, so its boxes depend on the
     // world, not just its own cell byte. The plant list already visited this
@@ -12504,11 +12523,12 @@ fn turned_uv(u: (u8, u8), v: (u8, u8), t: u8) -> [(u8, u8); 4] {
     [tex[order[0]], tex[order[1]], tex[order[2]], tex[order[3]]]
 }
 
-/// One box of a shape: each face that points at the camera.
-#[inline(never)]
+/// One box of a shape: each face that points at the camera. In its one caller:
+/// a frame of its own is more than the scratchpad stack has left under it.
+#[inline(always)]
 fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32, bias: i32) {
     let mut dir = 0usize;
-    // The same test as emit_part_face's, for all six faces before any is set up.
+    // The backface test the cube pass uses, for all six faces before any is set up.
     let edge = |axis: usize| {
         let (o, c) = match axis {
             0 => (wx, cam.x),
@@ -12528,8 +12548,9 @@ fn emit_part(cam: &Camera, p: &shape::Part, wx: i32, wy: i32, wz: i32, bias: i32
     }
 }
 
-/// One face of a box, if the camera is on its side of it, cut from its tile.
+/// One face of a box, cut from its tile. The caller knows the camera is on its side.
 #[inline(never)]
+#[optimize(speed)]
 fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, wz: i32, bias: i32) {
     let [bx0, by0, bz0, bx1, by1, bz1] = p.b;
     let (x0, y0, z0) = (
@@ -12542,18 +12563,6 @@ fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, w
         wy + by1 as i32 * 4,
         wz + bz1 as i32 * 4,
     );
-    // Same backface test the cube pass uses: keep only the faces pointing at us.
-    let facing = match dir {
-        0 => cam.x > x1 - 8,
-        1 => cam.x < x0 + 8,
-        2 => cam.y > y1 - 8,
-        3 => cam.y < y0 + 8,
-        4 => cam.z > z1 - 8,
-        _ => cam.z < z0 + 8,
-    };
-    if !facing {
-        return;
-    }
     let verts = match dir {
         0 => [(x1, y1, z1), (x1, y1, z0), (x1, y0, z1), (x1, y0, z0)],
         1 => [(x0, y1, z0), (x0, y1, z1), (x0, y0, z0), (x0, y0, z1)],
@@ -12596,7 +12605,7 @@ fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, w
     let tint = if tile == tex::T_TORCH || tile == tex::T_RSTORCH {
         (128, 128, 128)
     } else {
-        face_tint(dir)
+        kept_tint(dir)
     };
     // The GPU drops a primitive more than 511 lines tall, which is what half a
     // door is with the player up against it: send such a face in quarters.
@@ -12609,11 +12618,15 @@ fn emit_part_face(cam: &Camera, p: &shape::Part, dir: usize, wx: i32, wy: i32, w
         _ => z0 - cam.z,
     };
     if away < SPLIT_NEAR && (y1 - y0 > 32 || dir == 2 || dir == 3) {
-        push_quarters(cam, &verts, &uvs, tile, tint, bias);
+        push_quarters(cam, &verts, &uvs, (tile, tint), bias);
     } else {
-        push_world_quad(cam, &verts, uvs, tile, tint, bias);
+        push_world_quad(cam, &verts, uvs, (tile, tint), bias);
     }
 }
+
+/// A tile and its colour. One word: these calls run deep on the scratchpad stack,
+/// where an argument past the fourth has to be found room.
+type Skin = (u8, (u8, u8, u8));
 
 /// Nearer than this a face a block tall is too much for one primitive.
 const SPLIT_NEAR: i32 = 40;
@@ -12625,8 +12638,7 @@ fn push_quarters(
     cam: &Camera,
     v: &[(i32, i32, i32); 4],
     uv: &[(u8, u8); 4],
-    tile: u8,
-    tint: (u8, u8, u8),
+    skin: Skin,
     bias: i32,
 ) {
     // Corner i of quarter q is halfway from corner q to corner i.
@@ -12642,7 +12654,7 @@ fn push_quarters(
             su[i].1 = (uv[q].1 + uv[i].1) / 2;
             i += 1;
         }
-        push_world_quad(cam, &sv, su, tile, tint, bias);
+        push_world_quad(cam, &sv, su, skin, bias);
         q += 1;
     }
 }
@@ -12655,8 +12667,7 @@ fn push_world_quad(
     cam: &Camera,
     verts: &[(i32, i32, i32); 4],
     uvs: [(u8, u8); 4],
-    tile: u8,
-    tint: (u8, u8, u8),
+    (tile, tint): Skin,
     bias: i32,
 ) {
     if unsafe { PLANT_N >= SHAPE_LIMIT } {
@@ -12739,8 +12750,7 @@ fn emit_wire(cam: &Camera, wx: i32, wy: i32, wz: i32) {
         cam,
         &[(x0, y, z0), (x1, y, z0), (x0, y, z1), (x1, y, z1)],
         [(0, 0), (16, 0), (0, 16), (16, 16)],
-        tex::T_WIRE_DOT,
-        tint,
+        (tex::T_WIRE_DOT, tint),
         40,
     );
     let mut d = 0;
@@ -12764,7 +12774,7 @@ fn emit_wire(cam: &Camera, wx: i32, wy: i32, wz: i32) {
                 let (ua, ub) = if d == 0 { (8, 16) } else { (0, 8) };
                 [(ua, 0), (ua, 16), (ub, 0), (ub, 16)]
             };
-            push_world_quad(cam, &verts, uvs, tex::T_WIRE_LINE, tint, 40);
+            push_world_quad(cam, &verts, uvs, (tex::T_WIRE_LINE, tint), 40);
             if links[d] == 2 {
                 // Up the side of the block it leans on, one unit off the face.
                 let e = 1;
@@ -12785,8 +12795,7 @@ fn emit_wire(cam: &Camera, wx: i32, wy: i32, wz: i32) {
                     cam,
                     &verts,
                     [(0, 0), (0, 16), (16, 0), (16, 16)],
-                    tex::T_WIRE_LINE,
-                    tint,
+                    (tex::T_WIRE_LINE, tint),
                     40,
                 );
             }
@@ -14413,7 +14422,7 @@ fn clip_near_cell(
     }
 }
 
-#[inline]
+#[inline(always)]
 fn ao_factor(level: u8) -> i32 {
     match level & 3 {
         3 => 256,
@@ -14432,11 +14441,12 @@ fn tint_factor(rgb: u32, factor: i32) -> (i32, i32, i32) {
     )
 }
 
-#[inline]
+#[inline(always)]
 fn camera_space_world(cam: &Camera, p: (i32, i32, i32)) -> (i32, i32, i32) {
     let rows = unsafe { CAM_ROWS };
     let d = (p.0 - cam.x, p.1 - cam.y, p.2 - cam.z);
-    let dot = |row: [i32; 3]| -> i32 { (row[0] * d.0 + row[1] * d.1 + row[2] * d.2) >> 12 };
+    let dot = #[inline(always)]
+    |row: [i32; 3]| -> i32 { (row[0] * d.0 + row[1] * d.1 + row[2] * d.2) >> 12 };
     (dot(rows[0]), dot(rows[1]), dot(rows[2]))
 }
 
@@ -14555,7 +14565,8 @@ fn render_near_block_shell(cam: &Camera, held_torch: bool) {
                             }
                             // Drop cells the clipper would throw away before
                             // shading their corners or resolving material.
-                            let code = |i: usize| clip_code(camera[i].0, camera[i].1, camera[i].2);
+                            let code = #[inline(always)]
+                            |i: usize| clip_code(camera[i].0, camera[i].1, camera[i].2);
                             let (k0, k1, k2, k3) = (code(0), code(1), code(2), code(3));
                             let verdict = cell_verdict(k0 & k1 & k2 & k3, k0 | k1 | k2 | k3);
                             if verdict == CELL_DROP {
@@ -15246,7 +15257,9 @@ fn emit_face(
 fn clip_quad_near(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj; 4]> {
     let mut cx4 = [0i32; 4];
     let mut cy4 = [0i32; 4];
-    let mut cz4 = [0i32; 4];
+    // The camera-space depths wait in here: this runs at the bottom of the
+    // scratchpad stack.
+    let mut out = [Proj { x: 0, y: 0, z: 0 }; 4];
     let mut front: Option<usize> = None;
     let mut i = 0;
     while i < 4 {
@@ -15259,20 +15272,21 @@ fn clip_quad_near(cam: &Camera, verts: &[(i32, i32, i32); 4]) -> Option<[Proj; 4
         let z1 = ((dx * cam.sy) + (dz * cam.cy)) >> 12;
         cx4[i] = x1;
         cy4[i] = ((dy * cam.cp) - (z1 * cam.sp)) >> 12;
-        cz4[i] = ((dy * cam.sp) + (z1 * cam.cp)) >> 12;
-        if cz4[i] >= NEAR_Z && front.is_none() {
+        let z2 = ((dy * cam.sp) + (z1 * cam.cp)) >> 12;
+        out[i].z = z2;
+        if z2 >= NEAR_Z && front.is_none() {
             front = Some(i);
         }
         i += 1;
     }
     let f = front?;
-    let mut out = [Proj { x: 0, y: 0, z: 0 }; 4];
+    let zf = out[f].z;
     let mut i = 0;
     while i < 4 {
-        let (mut x, mut y, mut z) = (cx4[i], cy4[i], cz4[i]);
+        let (mut x, mut y, mut z) = (cx4[i], cy4[i], out[i].z);
         if z < NEAR_Z {
             let num = NEAR_Z - z;
-            let den = cz4[f] - z; // > 0: cz4[f] >= NEAR_Z > z
+            let den = zf - z; // > 0: zf >= NEAR_Z > z
             // SAFETY: den > 0 and the numerator difference stays in range.
             x += (cx4[f] - x) * unsafe { core::intrinsics::unchecked_div(num, den) };
             y += (cy4[f] - y) * unsafe { core::intrinsics::unchecked_div(num, den) };
@@ -16143,6 +16157,7 @@ fn cloud_color(tod: u32, light: u8) -> (u8, u8, u8) {
 /// Depth-to-OT-slot for world geometry. Slot 0 is reserved for the HUD -- it
 /// is the slot the DMA walker reaches last, so anything in it paints over
 /// everything else -- which confines terrain to `1..=OT_LEN - 1`.
+#[inline(always)]
 fn depth_slot(depth: i32) -> usize {
     if depth <= NEAR_Z {
         return 1;
@@ -16948,7 +16963,7 @@ fn ui_reset() {
 /// Reserve one packet with `words` data words after its tag, returning the tag
 /// pointer. Null when the arena is full: the primitive is then dropped, which
 /// is a missing HUD pip rather than a corrupted DMA chain.
-#[inline]
+#[inline(always)]
 fn ui_alloc(words: usize) -> *mut u32 {
     unsafe {
         let off = UI_POOL_N;
@@ -18947,6 +18962,32 @@ fn face_tile(block: u8, dir: usize) -> u8 {
         FLOWER_Y => tex::T_FLOWER_Y,
         TALL_GRASS => tex::T_TALLGRASS,
         _ => tex::T_STONE,
+    }
+}
+
+/// `face_tint`, worked out once for as long as the light stays: a
+/// street of fences and torches asks for hundreds a frame.
+#[inline(always)]
+fn kept_tint(dir: usize) -> (u8, u8, u8) {
+    unsafe {
+        if TINT_KEY != (LIGHT, NIGHT_BIAS, SUN_WARMTH) {
+            keep_tints();
+        }
+        TINTS[dir]
+    }
+}
+
+static mut TINTS: [(u8, u8, u8); 6] = [(0, 0, 0); 6];
+static mut TINT_KEY: (u8, u8, u8) = (0xFF, 0xFF, 0xFF);
+
+#[inline(never)]
+#[cold]
+fn keep_tints() {
+    unsafe {
+        TINT_KEY = (LIGHT, NIGHT_BIAS, SUN_WARMTH);
+        for dir in 0..6 {
+            TINTS[dir] = face_tint(dir);
+        }
     }
 }
 

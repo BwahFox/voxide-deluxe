@@ -339,220 +339,185 @@ fn redstone_parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
     n
 }
 
+/// A box and the tile on all its faces.
+type Row = ([u8; 6], u8);
+
+/// Push `rows`, each turned by `f`, with the texture laid out as `uv`. A shape
+/// is a table and one call: built in code, every box is a copy on the stack,
+/// and this runs on the scratchpad's.
+#[inline(never)]
+#[cfg_attr(not(test), optimize(size))]
+fn boxes(out: &mut [Part; MAX_PARTS], n: &mut usize, rows: &[Row], uv: Uv, f: u8) {
+    for &(b, tile) in rows {
+        push(out, n, turned(Part { uv, ..part(b, all(tile)) }, f));
+    }
+}
+
 #[inline(never)]
 #[cfg_attr(not(test), optimize(size))]
 fn plain_parts(b: u8, out: &mut [Part; MAX_PARTS]) -> usize {
+    const COBBLE: u8 = tex::T_COBBLE;
+    const PLANK: u8 = tex::T_PLANK;
+    const WOOD: u8 = tex::T_WOOD_SIDE;
+    const STICK: Uv = Uv::Strip { u0: 7, u1: 9, top_v: 0 };
+    const TORCH_UV: Uv = Uv::Strip { u0: 7, u1: 9, top_v: 6 };
     let mut n = 0;
     let k = kind_of(b);
     let s = state_of(b);
-    match k {
-        SLAB => push(out, &mut n, part([0, 0, 0, 16, 8, 16], all(tex::T_COBBLE))),
-        STAIRS_N | STAIRS_E | STAIRS_S | STAIRS_W => {
-            push(out, &mut n, part([0, 0, 0, 16, 8, 16], all(tex::T_COBBLE)));
-            let step = match k {
-                STAIRS_N => [0, 8, 8, 16, 16, 16],
-                STAIRS_S => [0, 8, 0, 16, 16, 8],
-                STAIRS_E => [8, 8, 0, 16, 16, 16],
-                _ => [0, 8, 0, 8, 16, 16],
-            };
-            push(out, &mut n, part(step, all(tex::T_COBBLE)));
-        }
-        FENCE => n = fence_pick_parts(out),
+    let mut uv = Uv::Auto;
+    let mut f = 0;
+    // Laid out for facing 0, then turned.
+    let rows: &[Row] = match k {
+        SLAB => &[([0, 0, 0, 16, 8, 16], COBBLE)],
+        STAIRS_N => &[([0, 0, 0, 16, 8, 16], COBBLE), ([0, 8, 8, 16, 16, 16], COBBLE)],
+        STAIRS_S => &[([0, 0, 0, 16, 8, 16], COBBLE), ([0, 8, 0, 16, 16, 8], COBBLE)],
+        STAIRS_E => &[([0, 0, 0, 16, 8, 16], COBBLE), ([8, 8, 0, 16, 16, 16], COBBLE)],
+        STAIRS_W => &[([0, 0, 0, 16, 8, 16], COBBLE), ([0, 8, 0, 8, 16, 16], COBBLE)],
+        FENCE => return fence_pick_parts(out),
         FENCE_GATE => {
-            let f = bstate::gate_facing(b);
-            let wood = all(tex::T_WOOD_SIDE);
-            let plank = all(tex::T_PLANK);
-            // Laid out for facing 0: the closed gate spans the cell across
-            // the placer's look, its panel coplanar with the fence line, the
-            // two frame posts at the cell edges. Open, the three bars swing
-            // back against the -X post (the leaf folded into the cell) while
-            // the posts stay put, exactly like a fence gate whose leaf is
-            // swung open.
+            f = bstate::gate_facing(b);
+            // The closed gate spans the cell across the placer's look, its
+            // panel coplanar with the fence line, the two frame posts at the
+            // cell edges. Open, the three bars swing back against the -X post
+            // (the leaf folded into the cell) while the posts stay put, exactly
+            // like a fence gate whose leaf is swung open.
             if bstate::gate_open(b) {
-                push(out, &mut n, turned(part([0, 0, 6, 2, 16, 10], wood), f));
-                push(out, &mut n, turned(part([14, 0, 6, 16, 16, 10], wood), f));
-                push(out, &mut n, turned(part([2, 2, 2, 6, 4, 14], plank), f));
-                push(out, &mut n, turned(part([2, 7, 2, 6, 9, 14], plank), f));
-                push(out, &mut n, turned(part([2, 12, 2, 6, 14, 14], plank), f));
+                &[
+                    ([0, 0, 6, 2, 16, 10], WOOD),
+                    ([14, 0, 6, 16, 16, 10], WOOD),
+                    ([2, 2, 2, 6, 4, 14], PLANK),
+                    ([2, 7, 2, 6, 9, 14], PLANK),
+                    ([2, 12, 2, 6, 14, 14], PLANK),
+                ]
             } else {
-                push(out, &mut n, turned(part([0, 0, 6, 2, 16, 10], wood), f));
-                push(out, &mut n, turned(part([14, 0, 6, 16, 16, 10], wood), f));
-                push(out, &mut n, turned(part([2, 2, 6, 14, 4, 10], plank), f));
-                push(out, &mut n, turned(part([2, 7, 6, 14, 9, 10], plank), f));
-                push(out, &mut n, turned(part([2, 12, 6, 14, 14, 10], plank), f));
+                &[
+                    ([0, 0, 6, 2, 16, 10], WOOD),
+                    ([14, 0, 6, 16, 16, 10], WOOD),
+                    ([2, 2, 6, 14, 4, 10], PLANK),
+                    ([2, 7, 6, 14, 9, 10], PLANK),
+                    ([2, 12, 6, 14, 14, 10], PLANK),
+                ]
             }
         }
         DOOR_C => {
-            let f = bstate::door_facing(b);
             let tile = if bstate::door_upper(b) {
                 tex::T_DOOR_UP
             } else {
                 tex::T_DOOR_LO
             };
-            let edge = tex::T_WOOD_SIDE;
             // Laid out for facing 0, the placer looking along +Z: the closed
             // panel on the near (-Z) edge, the open one on the hinge side
             // (the placer's left, +X).
             let mut p = if bstate::door_open(b) {
-                part([13, 0, 0, 16, 16, 16], [tile, tile, edge, edge, edge, edge])
+                part([13, 0, 0, 16, 16, 16], [tile, tile, WOOD, WOOD, WOOD, WOOD])
             } else {
-                part([0, 0, 0, 16, 16, 3], [edge, edge, edge, edge, tile, tile])
+                part([0, 0, 0, 16, 16, 3], [WOOD, WOOD, WOOD, WOOD, tile, tile])
             };
             if bstate::door_hinge(b) {
                 // Mirror across the facing-0 plane so the leaf opens from the
                 // opposite jamb; the closed panel (full width) stays coplanar.
                 let [x0, y0, z0, x1, y1, z1] = p.b;
                 p.b = [16 - x1, y0, z0, 16 - x0, y1, z1];
-                let tx = p.tile[0];
-                p.tile[0] = p.tile[1];
-                p.tile[1] = tx;
+                p.tile.swap(0, 1);
             }
-            push(out, &mut n, turned(p, f));
+            push(out, &mut n, turned(p, bstate::door_facing(b)));
+            return n;
         }
         BED => {
-            let f = bstate::bed_facing(b);
             let top = if bstate::bed_head(b) {
                 tex::T_BED_HEAD
             } else {
                 tex::T_BED_FOOT
             };
             let side = tex::T_BED_SIDE;
-            let p = part(
-                [0, 0, 0, 16, 9, 16],
-                [side, side, top, tex::T_PLANK, side, side],
-            );
-            push(out, &mut n, turned(p, f));
+            let p = part([0, 0, 0, 16, 9, 16], [side, side, top, PLANK, side, side]);
+            push(out, &mut n, turned(p, bstate::bed_facing(b)));
+            return n;
+        }
+        LADDER => {
+            // Against the -Z wall: a thin panel.
+            let t = tex::T_LADDER_W;
+            let p = part([0, 0, 0, 16, 16, 2], [NO_TILE, NO_TILE, NO_TILE, NO_TILE, t, t]);
+            push(out, &mut n, turned(p, bstate::ladder_facing(b)));
+            return n;
         }
         TORCH | RSTORCH => {
-            let t = if k == TORCH {
-                tex::T_TORCH
-            } else {
-                tex::T_RSTORCH
-            };
-            let strip = Uv::Strip {
-                u0: 7,
-                u1: 9,
-                top_v: 6,
-            };
-            if s == 0 {
-                push(
-                    out,
-                    &mut n,
-                    Part {
-                        uv: strip,
-                        ..part([7, 0, 7, 9, 10, 9], all(t))
-                    },
-                );
-            } else {
-                // On a wall facing s - 1: laid out for facing 0, against the
-                // -Z wall, then turned.
-                let p = Part {
-                    uv: strip,
-                    ..part([7, 3, 0, 9, 13, 2], all(t))
-                };
-                push(out, &mut n, turned(p, s - 1));
+            uv = TORCH_UV;
+            // On a wall facing s - 1: against the -Z wall.
+            f = s.wrapping_sub(1);
+            match (s == 0, k == TORCH) {
+                (true, true) => {
+                    f = 0;
+                    &[([7, 0, 7, 9, 10, 9], tex::T_TORCH)]
+                }
+                (true, false) => {
+                    f = 0;
+                    &[([7, 0, 7, 9, 10, 9], tex::T_RSTORCH)]
+                }
+                (false, true) => &[([7, 3, 0, 9, 13, 2], tex::T_TORCH)],
+                (false, false) => &[([7, 3, 0, 9, 13, 2], tex::T_RSTORCH)],
             }
         }
         LEVER => {
             let on = bstate::lever_on(b);
             let m = bstate::mount_of(b);
-            let base = all(tex::T_COBBLE);
-            let stick = Uv::Strip {
-                u0: 7,
-                u1: 9,
-                top_v: 0,
-            };
-            if m == 0 {
-                push(out, &mut n, part([4, 0, 5, 12, 3, 11], base));
-                let h = if on {
-                    [7, 3, 8, 9, 11, 10]
-                } else {
-                    [7, 3, 6, 9, 11, 8]
-                };
-                push(
-                    out,
-                    &mut n,
-                    Part {
-                        uv: stick,
-                        ..part(h, all(tex::T_WOOD_SIDE))
-                    },
-                );
+            // The plate, then the stick with its own strip of texture.
+            let (plate, stick): (&[Row], &[Row]) = if m == 0 {
+                (
+                    &[([4, 0, 5, 12, 3, 11], COBBLE)],
+                    if on { &[([7, 3, 8, 9, 11, 10], WOOD)] } else { &[([7, 3, 6, 9, 11, 8], WOOD)] },
+                )
             } else {
-                let f = m - 1;
-                let plate = part([5, 4, 0, 11, 12, 3], base);
-                let h = if on {
-                    [7, 8, 3, 9, 15, 5]
-                } else {
-                    [7, 1, 3, 9, 8, 5]
-                };
-                let hp = Part {
-                    uv: stick,
-                    ..part(h, all(tex::T_WOOD_SIDE))
-                };
-                push(out, &mut n, turned(plate, f));
-                push(out, &mut n, turned(hp, f));
-            }
-        }
-        LADDER => {
-            // Laid out for facing 0, against the -Z wall: a thin panel.
-            let t = tex::T_LADDER_W;
-            let p = part(
-                [0, 0, 0, 16, 16, 2],
-                [NO_TILE, NO_TILE, NO_TILE, NO_TILE, t, t],
-            );
-            push(out, &mut n, turned(p, bstate::ladder_facing(b)));
+                f = m - 1;
+                (
+                    &[([5, 4, 0, 11, 12, 3], COBBLE)],
+                    if on { &[([7, 8, 3, 9, 15, 5], WOOD)] } else { &[([7, 1, 3, 9, 8, 5], WOOD)] },
+                )
+            };
+            boxes(out, &mut n, plate, uv, f);
+            uv = STICK;
+            stick
         }
         SIGN => {
-            // Laid out for facing 0: a board on a post, or flat on the wall
-            // behind it. The words are drawn over the board (draw_sign_text).
-            let face = crate::sign::face(s);
-            if face & crate::sign::WALL != 0 {
-                let p = part([0, 4, 0, 16, 12, 2], all(tex::T_PLANK));
-                push(out, &mut n, turned(p, face));
+            // A board on a post, or flat on the wall behind it. The words are
+            // drawn over the board (draw_sign_text).
+            f = crate::sign::face(s);
+            if f & crate::sign::WALL != 0 {
+                &[([0, 4, 0, 16, 12, 2], PLANK)]
             } else {
-                let post = part([7, 0, 7, 9, 7, 9], all(tex::T_WOOD_SIDE));
-                let board = part([0, 7, 7, 16, 15, 9], all(tex::T_PLANK));
-                push(out, &mut n, turned(post, face));
-                push(out, &mut n, turned(board, face));
+                &[([7, 0, 7, 9, 7, 9], WOOD), ([0, 7, 7, 16, 15, 9], PLANK)]
             }
         }
-        WIRE => {
-            // Only the box the crosshair aims at; dust is drawn by its own pass.
-            push(out, &mut n, part([0, 0, 0, 16, 1, 16], all(NO_TILE)));
+        // Only the box the crosshair aims at; dust is drawn by its own pass.
+        WIRE => &[([0, 0, 0, 16, 1, 16], NO_TILE)],
+        // Two low iron rails on wooden ties: opaque tiles, no cutout ladder
+        // texture (that made rails look like trapdoors). State 0 is the legacy
+        // unoriented flat rail (drawn NS, as 1.0 did); state 1 is flat NS;
+        // state 2 is flat EW; states 3..6 are stepped ramps ascending
+        // +Z/+X/-Z/-X.
+        RAIL if s < 3 => {
+            f = (s == 2) as u8;
+            &[
+                ([2, 0, 0, 4, 2, 16], COBBLE),
+                ([12, 0, 0, 14, 2, 16], COBBLE),
+                ([0, 0, 2, 16, 1, 5], PLANK),
+                ([0, 0, 10, 16, 1, 13], PLANK),
+            ]
         }
         RAIL => {
-            // Two low iron rails on wooden ties: opaque tiles, no cutout
-            // ladder texture (that made rails look like trapdoors). State 0 is
-            // the legacy unoriented flat rail (drawn NS, as 1.0 did); state 1
-            // is flat NS; state 2 is flat EW; states 3..6 are stepped ramps
-            // ascending +Z/+X/-Z/-X.
-            if s < 3 {
-                let p1 = part([2, 0, 0, 4, 2, 16], all(tex::T_COBBLE));
-                let p2 = part([12, 0, 0, 14, 2, 16], all(tex::T_COBBLE));
-                let p3 = part([0, 0, 2, 16, 1, 5], all(tex::T_PLANK));
-                let p4 = part([0, 0, 10, 16, 1, 13], all(tex::T_PLANK));
-                let f = if s == 2 { 1 } else { 0 };
-                push(out, &mut n, turned(p1, f));
-                push(out, &mut n, turned(p2, f));
-                push(out, &mut n, turned(p3, f));
-                push(out, &mut n, turned(p4, f));
-            } else {
-                let f = (s - 3) & 3;
-                // Laid out ascending +Z (low at z=0, high at z=16), then turned.
-                let low_l = part([2, 0, 0, 4, 4, 9], all(tex::T_COBBLE));
-                let high_l = part([2, 8, 7, 4, 12, 16], all(tex::T_COBBLE));
-                let low_r = part([12, 0, 0, 14, 4, 9], all(tex::T_COBBLE));
-                let high_r = part([12, 8, 7, 14, 12, 16], all(tex::T_COBBLE));
-                let tie = part([0, 4, 5, 16, 6, 9], all(tex::T_PLANK));
-                push(out, &mut n, turned(low_l, f));
-                push(out, &mut n, turned(low_r, f));
-                push(out, &mut n, turned(high_l, f));
-                push(out, &mut n, turned(high_r, f));
-                push(out, &mut n, turned(tie, f));
-            }
+            f = s - 3;
+            // Ascending +Z (low at z=0, high at z=16).
+            &[
+                ([2, 0, 0, 4, 4, 9], COBBLE),
+                ([12, 0, 0, 14, 4, 9], COBBLE),
+                ([2, 8, 7, 4, 12, 16], COBBLE),
+                ([12, 8, 7, 14, 12, 16], COBBLE),
+                ([0, 4, 5, 16, 6, 9], PLANK),
+            ]
         }
-        _ => {}
-    }
+        _ => &[],
+    };
+    boxes(out, &mut n, rows, uv, f);
     n
 }
 

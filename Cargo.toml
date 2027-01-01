@@ -20,7 +20,9 @@ exclude  = [".psoxide"]
 # string in .rodata, which on the PS1 means the developer's home directory
 # occupies console RAM and ships on the public disc image.
 trim-paths    = "all"
-opt-level     = 2
+# For size: the profile (pgo/) still makes the hot paths fast. Against 2 it saves 145 KB and
+# play runs no slower (docs/1.6-ROADMAP.md).
+opt-level     = "z"
 panic         = "abort"
 codegen-units = 1
 lto           = true

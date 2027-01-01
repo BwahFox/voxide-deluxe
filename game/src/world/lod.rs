@@ -438,7 +438,7 @@ pub fn touched(cx: i32, cz: i32) {
 fn at(cx: i32, cz: i32) -> usize {
     at_in(if RINGS == 1 { 0 } else { crate::duo::seat() }, cx, cz)
 }
-#[inline]
+#[inline(always)]
 fn at_in(ring: usize, cx: i32, cz: i32) -> usize {
     let n = SIDE as i32;
     ring * SLOTS + (cz.rem_euclid(n) * n + cx.rem_euclid(n)) as usize
@@ -756,6 +756,7 @@ fn compact() {
     }
 }
 
+#[inline(always)]
 fn count(s: &Slot) -> usize {
     let (mut n, mut k) = (0, 0);
     while k < KINDS {
@@ -1347,7 +1348,7 @@ fn sift(y: usize) {
 }
 
 /// The cells of row `y` in plane `p` with a side to show that way, a bit each.
-#[inline]
+#[inline(always)]
 fn bare(y: usize, dir: usize, p: usize) -> u32 {
     unsafe {
         let v = &store().void[y];
@@ -2075,7 +2076,7 @@ fn wide(z: i32) -> i32 {
 /// chunks built, the rings drawn least, the colours.
 #[cfg(feature = "perf-bench")]
 fn tell(rings: i32, since: u32) {
-    static mut P: [u32; 22] = [0; 22];
+    static mut P: [u32; 9 + PHASES] = [0; 9 + PHASES];
     let took = crate::slack::used() - since;
     unsafe {
         P[0] += 1;
@@ -2095,8 +2096,8 @@ fn tell(rings: i32, since: u32) {
             i += 1;
         }
         if P[0] % 100 == 0 {
-            let mut b = *b"LOD 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000";
-            for k in 0..22 {
+            let mut b = *b"LOD 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000";
+            for k in 0..9 + PHASES {
                 let v = if (6..9).contains(&k) { P[k] / 100 } else { P[k] };
                 for d in 0..4 {
                     b[4 + k * 5 + d] = b"0123456789abcdef"[(v >> (12 - d * 4) & 15) as usize];
@@ -2222,6 +2223,10 @@ fn chunk(cam: &Camera, rows: &[[i32; 3]; 3], s: &Slot, near: bool, pen: &mut Pen
         let f = (FACES as *const u32).add(s.start as usize);
         let eye = (-ox, cam.y, -oz);
         if near {
+            // The height that is farthest ahead, for all of them.
+            let at = (t[2] << 12) + (rows[2][1] * s.top as i32 * BLOCK).max(0);
+            hidden(0, at, rows[2][0], rows[2][2]);
+            hidden(1, at, rows[2][2], rows[2][0]);
             chunk_faces::<true>(f, s, eye, pen);
         } else {
             chunk_faces::<false>(f, s, eye, pen);
@@ -2229,9 +2234,50 @@ fn chunk(cam: &Camera, rows: &[[i32; 3]; 3], s: &Slot, near: bool, pen: &mut Pen
     }
 }
 
+/// Which sides of a near chunk are wholly nearer than SKIP, by the sides' axis:
+/// bit p of entry e for the ones in plane p that reach no farther ahead than cell
+/// e. Half of what a near chunk has is, and this is a fifth of a projection.
+static mut HIDDEN: [[u16; 16]; 2] = [[0; 16]; 2];
+/// The end of a side that is farther ahead: its last cell (7) or its first (0).
+static mut FAR_END: [u32; 2] = [0; 2];
+
+/// Fill in HIDDEN for one axis. `at` is the depth of the chunk's corner, `out` and
+/// `along` what a unit across the planes and along them adds, all times 4096.
+#[inline(never)]
+#[optimize(speed)]
+fn hidden(axis: usize, at: i32, out: i32, along: i32) {
+    const PLANES: u32 = 9;
+    // The faces lap over by LAP, and the GTE rounds on its own.
+    const LIMIT: i32 = (SKIP - 16) << 12;
+    let last = along > 0;
+    let mut v = at + if last { along * (128 + LAP as i32) } else { 0 };
+    if out < 0 {
+        v += out * 128 * (PLANES as i32 - 1);
+    }
+    let (step, on) = (out.abs() << 7, along << 7);
+    // `n` planes are too near, counted from the nearest; `v` is the next one's depth.
+    let (mut n, mut e) = (0, 0);
+    while e < 8 {
+        while n < PLANES && v < LIMIT {
+            v += step;
+            n += 1;
+        }
+        while n > 0 && v - step >= LIMIT {
+            v -= step;
+            n -= 1;
+        }
+        let m = (1u32 << n) - 1;
+        unsafe { HIDDEN[axis][e] = if out < 0 { m << (PLANES - n) } else { m } as u16 };
+        v += on;
+        e += 1;
+    }
+    unsafe { FAR_END[axis] = if last { 7 } else { 0 } };
+}
+
 /// A chunk's faces. `eye` is the camera in the chunk's own units; NEAR when some
 /// can be too close to draw.
 #[inline(never)]
+#[optimize(speed)]
 fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), pen: &mut Pen) {
     unsafe {
         let mut f = f;
@@ -2255,9 +2301,14 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
             }
             let lit = core::ptr::addr_of!(LIT[1 + (kind >> 1)]) as *const u32;
             let end = f.add(n);
+            let hid = core::ptr::addr_of!(HIDDEN[kind >> 1]) as *const u16;
+            let far_end = FAR_END[kind >> 1];
             while f < end {
                 let w = *f;
                 f = f.add(1);
+                if NEAR && *hid.add(((w >> 4 & 7) + (w >> 7 & far_end)) as usize) >> (w & 15) & 1 != 0 {
+                    continue;
+                }
                 let p = (w & 15) << 7;
                 if (e > p as i32) != plus {
                     continue;
@@ -2275,8 +2326,9 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
                 };
                 if !NEAR && w >> 17 & 127 > TALL {
                     close(&xy, &z, c, pen);
-                } else {
-                    emit::<NEAR>(xy, z, c, pen);
+                } else if !project::<NEAR>(&xy, &z, c, pen) {
+                    // `close` in place: most of a town's near faces are walls.
+                    cut(&xy, &z, c, pen);
                 }
             }
             kind += 1;
@@ -2295,6 +2347,7 @@ fn chunk_faces<const NEAR: bool>(f: *const u32, s: &Slot, eye: (i32, i32, i32), 
 
 /// Floors, or roofs: `n` of a chunk's level faces.
 #[inline(never)]
+#[optimize(speed)]
 unsafe fn flats<const NEAR: bool>(f: *const u32, n: usize, lit: *const u32, roof: bool, ey: i32, pen: &mut Pen) {
     unsafe {
         let (mut f, end) = (f, f.add(n));
@@ -2433,7 +2486,7 @@ fn project<const NEAR: bool>(xy: &[u32; 4], z: &[u32; 4], colour: u32, pen: &mut
         if (a & b & c & d | past) & 0x8000_8000 != 0 {
             return true;
         }
-        if NEAR && bent([a, b, c, d]) {
+        if NEAR && bent(&[a, b, c, d]) {
             return false;
         }
         psx_gte::ops::average_z4();
@@ -2461,10 +2514,21 @@ fn project<const NEAR: bool>(xy: &[u32; 4], z: &[u32; 4], colour: u32, pen: &mut
 }
 /// Is a corner past what the GTE can say (it stops at -1024 and 1023, which
 /// bends the face), or is the face over the GPU's 1023 by 511?
+#[inline(always)]
+fn bent(p: &[u32; 4]) -> bool {
+    // Hardly ever, and never while all of it is within 512 across and 256 up.
+    let (mut x, mut y) = (0, 0);
+    for &v in p {
+        x |= v.wrapping_add(512);
+        y |= v.wrapping_add(256 << 16);
+    }
+    x & 0xFC00 | y & 0xFE00_0000 != 0 && too_big(p)
+}
+
 #[inline(never)]
-fn bent(p: [u32; 4]) -> bool {
+fn too_big(p: &[u32; 4]) -> bool {
     let (mut x0, mut x1, mut y0, mut y1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
-    for v in p {
+    for &v in p {
         let (x, y) = (v as i16 as i32, v as i32 >> 16);
         x0 = x0.min(x);
         x1 = x1.max(x);
@@ -2498,6 +2562,7 @@ fn next_room(pen: &mut Pen) -> *mut u32 {
 /// A face that comes too near the eye to project: in pieces of up to four
 /// blocks, of which the near ones are left out (`SKIP`) or too near to draw.
 #[inline(never)]
+#[optimize(speed)]
 fn cut(xy: &[u32; 4], z: &[u32; 4], colour: u32, pen: &mut Pen) {
     // Signed: a side that starts at the floor reaches `LAP` under it.
     let c = |i: usize| [xy[i] as i16 as i32, xy[i] as i32 >> 16, z[i] as i16 as i32];
@@ -2509,8 +2574,10 @@ fn cut(xy: &[u32; 4], z: &[u32; 4], colour: u32, pen: &mut Pen) {
     if n * m == 1 {
         return;
     }
-    let at = |i: i32, j: i32| {
-        let p = |k: usize| o[k] + across[k] * i / n + down[k] * j / m;
+    let at = #[inline(always)]
+    |i: i32, j: i32| {
+        let p = #[inline(always)]
+        |k: usize| o[k] + across[k] * i / n + down[k] * j / m;
         ((p(1) as u32) << 16 | p(0) as u32 & 0xFFFF, p(2) as u32)
     };
     let mut j = 0;
