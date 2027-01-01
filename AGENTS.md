@@ -25,6 +25,7 @@ changes, then read the document that owns the area you are changing.
 - **`docs/1.2-ROADMAP.md`** — the released 1.2 scope (128-tall world, VOXS v28,
   title skybox at a random time of day, menu consistency) and what the hardware
   pass proved.
+- **`docs/1.7-ROADMAP.md`** — what is next: fixes and PS1 performance, no features.
 - **`docs/1.6-ROADMAP.md`** — what went into 1.6, its rules and measurements, and
   what is left.
 - **`docs/SPLITSCREEN.md`**, **`docs/FAR-VIEW.md`**, **`docs/EDIT-PAGES.md`** — the

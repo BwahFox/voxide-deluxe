@@ -1,4 +1,4 @@
-VoXide Deluxe (PSX)  -  v1.6.0
+VoXide Deluxe (PSX)  -  v1.6.1
 ===============================
 
 A Minecraft-style survival sandbox for the PlayStation 1, written in Rust on
@@ -7,9 +7,13 @@ top of the PSoXide SDK.
 This public release is built from the repository without the Sony PlayStation
 license/splash screen. It includes the Purring Cat Studios boot intro and its
 non-copyrighted soundtrack from PCSLOGO2001. This package is the PS1 disc; the
-native PC port is a separate download; it is still at v1.5.3.
+native PC port ships as a separate Linux x86_64 zip with the map editor and PC
+README.
 
-New in v1.6.0 (saves are unchanged):
+New in v1.6.1 (saves are unchanged):
+- Splitscreen: the jukebox is no longer cut off at the top.
+
+Includes v1.6.0:
 - Steadier 30 FPS, above all when moving through towns.
 - Land near you arrives sooner, and dense cities load in full.
 - CARD TEXTURES in OPTIONS and SETTINGS puts on a texture pack from a memory

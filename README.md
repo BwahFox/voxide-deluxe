@@ -505,7 +505,9 @@ with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Studios.
 
 ## Recent changes
 
-**1.6.0** (2026-12-31, PS1 only; the PC port stays at 1.5.3 for now): steadier 30 fps, land that arrives sooner, dense cities that load, a much smaller game, and texture packs from a memory card. Saves are unchanged.
+**1.6.1** (2026-12-31): the PC port has everything from 1.6.0, and the splitscreen jukebox is no longer cut off. Saves are unchanged.
+
+**1.6.0** (2026-12-31, PS1 only): steadier 30 fps, land that arrives sooner, dense cities that load, a much smaller game, and texture packs from a memory card. Saves are unchanged.
 
 **1.5.3** (2026-12-31): fixes a crash when a block changes in a chunk you are walking away from. Saves are unchanged.
 
