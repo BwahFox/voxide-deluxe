@@ -4938,7 +4938,9 @@ pub fn main() {
                         // Playback suppresses the modal picker; recorded
                         // jukebox commands were applied for this frame already.
                         if !demo_run::playing() {
+                            let view = duo::whole();
                             jukebox::open(&font, &mut fb, frame);
+                            duo::put_back(view);
                             if demo_run::recording() {
                                 previous = demo_run::prev_buttons();
                             } else {

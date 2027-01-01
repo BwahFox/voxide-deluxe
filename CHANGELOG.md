@@ -1,5 +1,9 @@
 # Changelog
 
+## Next | not released
+
+- Splitscreen: the jukebox takes the whole screen. Its list slid off the top before.
+
 ## 1.6.0 | 2026-12-31
 
 PS1 only for now: the PC port stays at 1.5.3 until these changes are brought over.
