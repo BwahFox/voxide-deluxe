@@ -25,12 +25,17 @@ changes, then read the document that owns the area you are changing.
 - **`docs/1.2-ROADMAP.md`** — the released 1.2 scope (128-tall world, VOXS v28,
   title skybox at a random time of day, menu consistency) and what the hardware
   pass proved.
-- **`docs/1.3-ROADMAP.md`** — open 1.3 wishlist: sprint/analogue feel, the
+- **`docs/1.6-ROADMAP.md`** — what went into 1.6, its rules and measurements, and
+  what is left.
+- **`docs/SPLITSCREEN.md`**, **`docs/FAR-VIEW.md`**, **`docs/EDIT-PAGES.md`** — the
+  two-player program, the land past the detailed blocks, and the packed edits.
+- **`docs/DEMO-SYSTEM.md`** — demos, their tapes and the replay audit.
+- **`docs/TEXTURE-CARD.md`** — texture packs from a memory card.
+- **`docs/1.3-ROADMAP.md`** — the 1.3 wishlist: sprint/analogue feel, the
   intro's audio start, the Alpha-flavoured terrain retune with its measured
   flatness targets, biome regions, VOXS v29 generator identity and 1.18-style
   cave chambers.
-- **`docs/SLOT-INVENTORY.md`** — proposed Minecraft-style slot inventory and
-  VOXS v25 migration plan.
+- **`docs/SLOT-INVENTORY.md`** — the slot inventory and the VOXS v25 migration.
 - **`docs/PC-PARITY.md`** — true-port architecture and PC/PS1 parity matrix.
 - **`docs/QUIT-TO-TITLE.md`** — every piece of state that must reset between
   worlds/sessions.
@@ -62,27 +67,17 @@ changes, then read the document that owns the area you are changing.
      PC-only code into `main`.
    - Remotes: `origin` = `BwahFox/voxide-deluxe` (GitHub; the release workflow
      runs there on `v*` tags), `server` =
-     `user@10.67.67.4:/home/user/git/voxide.git` behind the `lsdomain.org` jump
-     host (this clone sets `core.sshCommand` to `ssh -J root@lsdomain.org`; it
-     is a plain mirror with no CI, so tags pushed there do not build anything),
+     a plain mirror with no CI (tags pushed there do not build anything),
      `upstream` = `EBonura/voxide` (read-only sync source; do not push there).
    - When on `main`, the working tree can show `?? pc/`; leave it alone and do
      not add it.
 
 3. **Keep save format compatibility.**
-   - Current world format on `main` is VOXS **v24** (`game/src/save.rs` and
-     `pc/src/save.rs` must stay byte-compatible); 0.9.x still reads 1..=24
-     except unreleased 14/15.
-   - From **v25** onward (slot inventory), keep a rolling window of the current
-     format plus the **previous two formats** only (v25 reads v24 and v23) and
-     convert them on load; older saves go through `docs/SAVE-CONVERSION.md`
-     (convert in an older build first). Old builds do not need to read newer
-     saves. Drop pre-v23 reader code when v25 lands to save code/RAM rather
-     than carrying every historical reader forever.
-   - **v25 is the locked-in in-development format until 1.0 / the next stable
-     release is done.** Do not name a v26 for big changes while v25 is still
-     in development; fold them into v25 and bump the format only after the
-     stable release freezes v25.
+   - The world format is VOXS **v31** (`VERSION` in `game/src/save.rs`); the PS1
+     game and the PC port must stay byte-compatible. It reads v25, v26 and v28 to v31 (`readable`);
+     older saves go through `docs/SAVE-CONVERSION.md`. Old builds do not need to read newer saves.
+   - Bump the format only when the bytes change, and never reuse a number that a
+     release has written.
    - World files: `BESLES-00000VOXIDE01..99`, card title = the world's own name
      plus its two-digit file number (`save::world_title`), so the BIOS manager
      lists worlds by name. Settings file: `BESLES-00000VOXSET1`, title
