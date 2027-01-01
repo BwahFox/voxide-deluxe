@@ -387,7 +387,7 @@ scaling/input mapping, and the separate map editor/CLI tools.
 ### Release checklist
 
 1. Sync versions: `VERSION`, `game/Cargo.toml`, root `Cargo.lock`,
-   `pc/Cargo.toml`, `pc/Cargo.lock`.
+   `pc/Cargo.toml`, `pc/host/*/Cargo.toml`, `pc/Cargo.lock`.
 2. Update `CHANGELOG.md`, `README.md` “Recent changes”, and
    `release/README.txt` (title/version and notes).
 3. Make sure `main` is merged into `pc-port` and both branches are clean.

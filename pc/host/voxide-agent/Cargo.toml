@@ -1,6 +1,6 @@
 [package]
 name = "voxide-agent"
-version = "1.5.3"
+version = "1.6.1"
 edition = "2021"
 license = "GPL-2.0-or-later"
 publish = false
