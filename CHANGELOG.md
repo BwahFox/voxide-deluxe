@@ -5,6 +5,8 @@
 - A list of the demos on the disc, for testing: hold SELECT and choose ATTRACT MODE
   on the title.
 - Demos no longer stand still while new land is built or after a sign is written.
+- The 30 FPS limit is steadier: a frame that comes late no longer makes the next one
+  come early, which was most of the stutter when moving through towns.
 
 ## 1.5.3 | 2026-12-31
 

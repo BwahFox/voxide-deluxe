@@ -3883,9 +3883,9 @@ pub fn main() {
                 // a third: an even 30 or 20 fps instead of a rate that swings with
                 // the view.
                 let least = if unsafe { SET_FPS30 } { FPS_LIMIT_VBLANKS } else { 1 };
-                // Two views often take most of their three VBlanks, so a frame can
-                // come one late; the next must not come one early to make up for it.
-                #[cfg(all(feature = "duo", target_arch = "mips"))]
+                // A frame that needs most of its VBlanks can come one late; the next
+                // must not come one early to make up for it.
+                #[cfg(target_arch = "mips")]
                 psx_rt::present::set_cap(psx_rt::present::PresentCap::every_vblanks(least as _));
                 let mut n = 0u32;
                 loop {
