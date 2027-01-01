@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.6.0 | pre-release 1.6.0-pre2, 2026-12-31
+## 1.6.0 | 2026-12-31
+
+PS1 only for now: the PC port stays at 1.5.3 until these changes are brought over.
 
 Faster, steadier and smaller. Saves are unchanged.
 
